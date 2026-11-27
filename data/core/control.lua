@@ -56,10 +56,10 @@ M.tools = {
     annotations = { readOnlyHint = false, destructiveHint = true, idempotentHint = true } },
 }
 
-local function tool(name, description, properties, required, readonly)
+local function tool(name, description, properties, required, readonly, idempotent)
   M.tools[#M.tools + 1] = {name = name, description = description,
     inputSchema = object(properties, required), annotations = {readOnlyHint = readonly,
-      destructiveHint = not readonly, idempotentHint = true}}
+      destructiveHint = not readonly, idempotentHint = idempotent ~= false}}
 end
 local id = string_schema(128)
 tool("memory_report", "Read this Project process's memory counters and Terminal allocations without changing focus. Set collect=true only for an explicit full Lua collection and owner census; this can pause the Project. Default reads counters without forcing collection. Other processes and remote Machines are excluded.",
@@ -68,7 +68,7 @@ tool("snooze", "Set or remove Anvil's Snooze for a Terminal's Pane. Omit pane an
   {action = choice("set", "remove"), pane = id, terminal = id,
     seconds = {type = "integer", minimum = 1, maximum = 31536000}, request_id = id},
   {"action", "request_id"}, false)
-tool("agent_send", "Send a message to a Pi conversation (terminal) or to an External Agent (agent, its name). Steers active work or starts a turn when idle. Omit instance to use the Terminal's current conversation. A request_id makes retries safe. Set expect_reply=false for a notice that needs no reply. An External Agent sets from_agent to its own name, so the reply reaches its thread. Returns a task ID, not a completed answer.",
+tool("agent_send", "Send a message to a Pi conversation (terminal) or to an External Agent (agent, its name). Steers active work or starts a turn when idle. Omit instance to use the Terminal's current conversation. A request_id makes retries safe. Set expect_reply=false for a notice that needs no reply. An External Agent sets from_agent to its registered name in this Project, so a Pi's reply reaches its thread. Returns a task ID, not a completed answer.",
   {terminal = id, agent = string_schema(64), instance = id, text = string_schema(32768), request_id = id,
     expect_reply = {type = "boolean"}, from_agent = string_schema(64)},
   {"text"}, false)
@@ -88,11 +88,11 @@ tool("agent_interrupt", "Interrupt Pi's active work. Keep its Terminal Session o
 tool("agent_wait", "Wait up to 30 seconds for a task. Timeout does not cancel it. A question or disconnect ends the wait.",
   {terminal = id, instance = id, task = id, timeout_ms = {type = "integer", minimum = 1, maximum = 30000}},
   {"terminal", "task"}, true)
-tool("external_agent", "Talk with External Agents: agents outside Anvil Terminals, such as Antigravity. As an External Agent, call action=wait with your name. It returns new messages from the user and other agents, or none after timeout_ms (default 25000, at most 180000). Then call wait again with after=cursor. Keep waiting while you work and when you are idle; otherwise messages wait unread. Answer with action=say; set reply_to to the message's request. To message a Pi, use agent_send with from_agent set to your name; its reply arrives through wait. list shows this Project's External Agents; read returns a page of a thread.",
-  {action = choice("wait", "say", "list", "read"), agent = string_schema(64),
+tool("external_agent", "Connect a conversation outside Anvil Terminals on request. Call action=register once for this conversation in the Project, without agent. Keep the returned agent name for this conversation, including after an Anvil restart. Listen with action=wait and that name as agent. A wait returns new messages or none after timeout_ms (default 25000, maximum 180000). Repeat with after=cursor while you work and when you are idle. Answer with action=say and reply_to set to the message's request. To message a Pi, set from_agent to your registered name in agent_send. Read the reply through wait. list shows the Project's External Agents; read returns a page of a thread.",
+  {action = choice("register", "wait", "say", "list", "read"), agent = string_schema(64),
     after = {type = "integer", minimum = 0, maximum = 1000000000}, text = string_schema(32768), reply_to = id,
     timeout_ms = {type = "integer", minimum = 0, maximum = 180000}},
-  {"action"}, false)
+  {"action"}, false, false)
 local function placement(extra)
   local fields = {pane = id, placement = choice("new", "split"), direction = choice("left", "right", "up", "down"),
     focus = {type = "boolean"}, request_id = id}

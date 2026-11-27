@@ -47,9 +47,9 @@ test.describe("External Agent View on a Machine", function()
   end)
 
   local function greet(context)
-    -- The agent's first wait creates it, as Antigravity's first call does.
-    request(context, "external.read", { agent = "agy", listen = true })
-    request(context, "external.post", { agent = "agy", text = "Hello from agy", from = { kind = "self" } })
+    context.agent = request(context, "external.register", {}).agent
+    request(context, "external.read", { agent = context.agent, listen = true })
+    request(context, "external.post", { agent = context.agent, text = "Hello from the agent", from = { kind = "self" } })
   end
 
   test.after_each(function(context)
@@ -67,13 +67,13 @@ test.describe("External Agent View on a Machine", function()
 
   test.it("shows the thread, sends a message and follows the agent's answer", function(context)
     greet(context)
-    local view = external_agents.open("agy")
+    local view = external_agents.open(context.agent)
     context.view = view
     test.ok(view and view:is(external_agents.View), "The command did not open an External Agent View")
-    test.equal(view:get_name(), "agy")
+    test.equal(view:get_name(), context.agent)
     wait_until(function() return #view.messages == 1 end, "The View did not load the thread")
-    test.equal(view.messages[1].text, "Hello from agy")
-    test.equal(view:author(view.messages[1]), "agy")
+    test.equal(view.messages[1].text, "Hello from the agent")
+    test.equal(view:author(view.messages[1]), context.agent)
     test.equal(view.status, "listening")
     -- The root panel sends View.cursor to the system as the mouse cursor name.
     test.equal(type(view.cursor), "string", "The View must keep a mouse cursor name")
@@ -83,7 +83,7 @@ test.describe("External Agent View on a Machine", function()
     test.equal(view.field:get_text(), "")
     local thread
     wait_until(function()
-      thread = request(context, "external.read", { agent = "agy" })
+      thread = request(context, "external.read", { agent = context.agent })
       return #thread.messages == 2
     end, "The message did not reach the Machine")
     test.equal(thread.messages[2].text, "Check the build")
@@ -92,7 +92,7 @@ test.describe("External Agent View on a Machine", function()
     test.equal(view:author(view.messages[2]), "You")
 
     -- The View waits on the Machine, so the answer shows without a new open.
-    request(context, "external.post", { agent = "agy", text = "Build is green", reply_to = thread.messages[2].request,
+    request(context, "external.post", { agent = context.agent, text = "Build is green", reply_to = thread.messages[2].request,
       from = { kind = "self" } })
     wait_until(function() return #view.messages == 3 end, "The View did not show the agent's answer")
     test.equal(view.messages[3].text, "Build is green")
@@ -110,9 +110,9 @@ test.describe("External Agent View on a Machine", function()
     test.equal(system.get_clipboard(), "Check the build")
     system.set_clipboard(clipboard or "")
 
-    test.equal(external_agents.open("agy"), view, "A second open must show the open View")
+    test.equal(external_agents.open(context.agent), view, "A second open must show the open View")
     local restored = external_agents.View.from_state(view:get_state())
-    test.equal(restored.agent, "agy")
+    test.equal(restored.agent, context.agent)
     restored:on_close()
   end)
 
@@ -205,9 +205,9 @@ test.describe("External Agent View on a Machine", function()
       sections[i] = ("## Section %d\n\n- **Result:** %s\n"):format(i, ("a wrapped `value` "):rep(16))
     end
     local body = table.concat(sections, "\n") .. "\nFinal result"
-    request(context, "external.read", { agent = "agy", listen = true })
-    request(context, "external.post", { agent = "agy", text = body, from = { kind = "self" } })
-    local view = external_agents.open("agy")
+    local agent = request(context, "external.register", {}).agent
+    request(context, "external.post", { agent = agent, text = body, from = { kind = "self" } })
+    local view = external_agents.open(agent)
     context.view = view
     wait_until(function()
       local text = view.messages[1] and view.messages[1].text_view
@@ -220,8 +220,8 @@ test.describe("External Agent View on a Machine", function()
 
   test.it("selects a message's text with the mouse and copies it", function(context)
     greet(context)
-    request(context, "external.post", { agent = "agy", text = "Use **bold** text", from = { kind = "self" } })
-    local view = external_agents.open("agy")
+    request(context, "external.post", { agent = context.agent, text = "Use **bold** text", from = { kind = "self" } })
+    local view = external_agents.open(context.agent)
     context.view = view
     wait_until(function() return #view.messages == 2 end, "The View did not load the thread")
     local text
@@ -275,7 +275,7 @@ test.describe("External Agent View on a Machine", function()
       return core.get_log():find("No agents are available", 1, true)
     end, "The user did not get setup guidance")
     test.equal(core.active_view, chat)
-    request(context, "external.read", { agent = "agy", listen = true })
+    local agent = request(context, "external.register", {}).agent
     click_external_agents(chat)
     wait_until(function() return chat.recipient ~= nil end, "The selector did not choose the only agent")
     test.equal(core.active_view, chat)
@@ -283,12 +283,12 @@ test.describe("External Agent View on a Machine", function()
     test.ok(chat:on_key_pressed("return"))
     wait_until(function() return #chat.messages == 1 and chat.field:get_text() == "" end, "The first message did not send")
     test.equal(chat.messages[1].text, "Check the build")
-    test.equal(chat.messages[1].to.name, "agy")
+    test.equal(chat.messages[1].to.name, agent)
     test.is_nil(chat.messages[1].reply_to)
-    local result = request(context, "external.read", { agent = "agy", listen = true })
+    local result = request(context, "external.read", { agent = agent, listen = true })
     test.equal(result.messages[1].text, "Check the build")
     test.equal(open_project_chat(context), chat, "The command must show the open Project Chat")
-    test.equal(chat.recipient.name, "agy")
+    test.equal(chat.recipient.name, agent)
   end)
 
   test.it("restores the Project Chat Pane and its draft from the Workspace", function(context)
@@ -311,23 +311,23 @@ test.describe("External Agent View on a Machine", function()
     local restored = pane.current_view
     test.not_ok(restored == chat, "The Workspace must create a new View")
     test.equal(restored:get_name(), "Project Chat")
-    test.equal(restored.recipient.name, "agy")
+    test.equal(restored.recipient.name, context.agent)
     test.equal(restored.field:get_text(), "And run the tests")
     wait_until(function() return #restored.messages > 0 end, "The restored View did not load messages")
   end)
 
   test.it("switches the composer recipient with the picker or a profile click", function(context)
     greet(context)
-    request(context, "external.read", { agent = "reviewer", listen = true })
+    local reviewer = request(context, "external.register", {}).agent
     local chat = open_project_chat(context)
     test.ok(chat:on_key_pressed("tab"), "Tab did not focus the recipient selector")
     test.ok(chat:on_key_pressed("return"))
     local prompt = core.global_prompt_bar
     wait_until(function() return core.active_view == prompt end, "The agent picker did not open")
-    prompt:set_text("reviewer")
+    prompt:set_text(reviewer)
     prompt:submit()
     test.equal(core.active_view, chat)
-    test.equal(chat.recipient.name, "reviewer")
+    test.equal(chat.recipient.name, reviewer)
     chat:on_text_input("Check the updated tests")
     wait_until(function() return #chat.messages == 1 and chat.messages[1].y end, "The agent's message did not show")
     local x = chat:column() + require("core.ui").metrics().pad_x + 1
@@ -335,11 +335,11 @@ test.describe("External Agent View on a Machine", function()
     chat:on_mouse_pressed("left", x, y, 1)
     chat:on_mouse_released("left", x, y)
     test.equal(chat.field:get_text(), "Check the updated tests")
-    test.equal(chat.recipient.name, "agy")
+    test.equal(chat.recipient.name, context.agent)
     test.ok(chat:send())
     wait_until(function() return #chat.messages == 2 end, "The switched message did not send")
-    test.equal(chat.messages[2].to.name, "agy")
-    test.equal(#request(context, "external.read", { agent = "reviewer" }).messages, 0)
+    test.equal(chat.messages[2].to.name, context.agent)
+    test.equal(#request(context, "external.read", { agent = reviewer }).messages, 0)
   end)
 
   test.it("opens an External Agent thread with View access even when the Project feed is unavailable", function(context)
@@ -357,14 +357,14 @@ test.describe("External Agent View on a Machine", function()
     local chat = open_project_chat(context)
     wait_until(function() return chat.error ~= nil end, "The Project feed did not report the access limit")
     click_external_agents(chat)
-    wait_until(function() return core.active_view:get_name() == "agy" end, "The View device could not open the thread")
+    wait_until(function() return core.active_view:get_name() == context.agent end, "The View device could not open the thread")
     context.view = core.active_view
     wait_until(function() return #context.view.messages == 1 end, "The View device could not read the thread")
-    test.equal(context.view.messages[1].text, "Hello from agy")
+    test.equal(context.view.messages[1].text, "Hello from the agent")
   end)
 
   test.it("replies from a Project result to its author's own thread", function(context)
-    request(context, "external.read", { agent = "reviewer", listen = true })
+    local reviewer = request(context, "external.register", {}).agent
     local project_view = open_project_chat(context)
     click_external_agents(project_view)
     wait_until(function() return project_view.recipient ~= nil end, "The default recipient did not show")
@@ -376,28 +376,29 @@ test.describe("External Agent View on a Machine", function()
     project_view:on_text_input("Check Android")
     test.ok(project_view:send(), "Reply did not choose the message's author")
     wait_until(function() return #project_view.messages == 2 end, "Missing question in Project chat")
-    local thread = request(context, "external.read", {agent = "agy"})
+    local thread = request(context, "external.read", {agent = context.agent})
     test.equal(thread.messages[2].text, "Check Android")
     test.equal(project_view.messages[2].reply_to, answer.request)
     wait_until(function() return project_view.field:get_text() == "" end, "The reply did not finish")
     project_view:on_text_input("Check the build")
     test.ok(project_view:send())
     wait_until(function() return #project_view.messages == 3 end, "The next message did not send")
-    test.equal(project_view.messages[3].to.name, "reviewer")
+    test.equal(project_view.messages[3].to.name, reviewer)
     test.is_nil(project_view.messages[3].reply_to)
     test.equal(answer.kind, "answer")
     test.equal(project_view.messages[2].kind, "user")
     -- An External Agent's answer to a Pi is a message between agents, and names the Pi.
-    local asked = request(context, "external.post", { agent = "agy", text = "Status?",
+    local asked = request(context, "external.post", { agent = context.agent, text = "Status?",
       from = { kind = "agent", name = "brave-otter", terminal = "t1" } })
-    request(context, "external.post", { agent = "agy", text = "Green", reply_to = asked.request, from = { kind = "self" } })
+    request(context, "external.post", { agent = context.agent, text = "Green", reply_to = asked.request, from = { kind = "self" } })
     wait_until(function() return #project_view.messages == 5 end, "Missing messages between agents")
-    test.same({ project_view.messages[4].kind, project_view.messages[4].to.name }, { "agent", "agy" })
+    test.same({ project_view.messages[4].kind, project_view.messages[4].to.name }, { "agent", context.agent })
     test.same({ project_view.messages[5].kind, project_view.messages[5].to.name }, { "agent", "brave-otter" })
   end)
 
   test.it("keeps its Pane when the user opens another View there", function(context)
-    local view = external_agents.open("agy")
+    local agent = request(context, "external.register", {}).agent
+    local view = external_agents.open(agent)
     context.view = view
     local pane = panes.pane_for_view(view)
     -- A Sidebar Terminal row opens its Terminal in the current Pane this way.
@@ -409,7 +410,7 @@ test.describe("External Agent View on a Machine", function()
 
   test.it("writes lines with Shift+Enter, sends them with Enter, and keeps a draft", function(context)
     greet(context)
-    local view = external_agents.open("agy")
+    local view = external_agents.open(context.agent)
     context.view = view
     wait_until(function() return #view.messages == 1 end, "The View did not load the thread")
     view.field:on_text("First line")
@@ -435,7 +436,7 @@ test.describe("External Agent View on a Machine", function()
     test.equal(view.messages[2].text, "First line\nSecond line")
     -- The agent has not read it yet. Its next wait reads it.
     test.equal(view.unread, 1)
-    request(context, "external.read", { agent = "agy", listen = true, after = 1 })
+    request(context, "external.read", { agent = context.agent, listen = true, after = 1 })
     wait_until(function() return view.unread == 0 end, "The View did not learn that the agent read the message")
   end)
 

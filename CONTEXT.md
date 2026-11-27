@@ -696,7 +696,7 @@ The one MCP endpoint of a user folder, opened by the Machine server. Anvil Agent
 _Avoid_: control server, Project endpoint, MCP hub
 
 **External Agent**:
-An agent that runs outside Anvil's Terminal Sessions, such as Antigravity's agent, and talks with the user and Anvil Agents through Anvil's MCP server. It has a name that it chooses, unique in its Project, and one thread of messages on the Project's Machine.
+An agent that runs outside Anvil's Terminal Sessions, such as Antigravity's agent, and talks with the user and Anvil Agents through Anvil's MCP server. Anvil assigns each registered conversation a name, unique in its Project, and one thread of messages on the Project's Machine.
 _Avoid_: outside agent, remote agent, agy session
 
 **Project Chat**:

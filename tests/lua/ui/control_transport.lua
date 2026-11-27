@@ -66,8 +66,9 @@ test.describe("Anvil MCP Server Dialog", function()
     test.ok(system.get_file_info(args[1]), "The setup must name the installed MCP bridge")
     test.same({args[2], args[3], args[4]}, {"--userdir", system.absolute_path(USERDIR), nil},
       "One entry serves all Projects, so it names none")
-    test.contains(text, "external_agent")
-    test.contains(text, core.root_project().path)
+    test.contains(text, "workspace_state")
+    test.not_ok(text:find("agy", 1, true), "Setup must not assign a shared name")
+    test.not_ok(text:find("GEMINI.md", 1, true), "Setup must not write a global agent rule")
     test.not_ok(text:find(string.rep("f", 64), 1, true), "The clipboard must not contain the token")
 
     os.remove(mcp)
@@ -398,10 +399,14 @@ test.describe("External Agents through MCP", function()
     return request
   end
 
-  local function finish(request)
+  local function response(request)
     wait_until(function() return request.done end, "MCP response timed out")
     test.ok(request.ok, request.error)
-    local result = request.body.result
+    return request.body.result
+  end
+
+  local function finish(request)
+    local result = response(request)
     test.not_ok(result.isError, result.content[1].text)
     return result.structuredContent
   end
@@ -416,18 +421,19 @@ test.describe("External Agents through MCP", function()
 
   test.it("carries a Pi's message to a waiting External Agent and its answer back", function(context)
     pi_commands(context)
-    local first = tool(context, "external_agent", {action = "wait", agent = "agy", timeout_ms = 0})
+    local agent = tool(context, "external_agent", {action = "register"}).agent
+    local first = tool(context, "external_agent", {action = "wait", agent = agent, timeout_ms = 0})
     test.equal(#first.messages, 0)
-    local waiting = begin(context, "external_agent", {action = "wait", agent = "agy", after = first.cursor,
+    local waiting = begin(context, "external_agent", {action = "wait", agent = agent, after = first.cursor,
       timeout_ms = 180000})
-    local sent = tool(context, "agent_send", {agent = "agy", text = "Check the tests"}, context.pi.token)
+    local sent = tool(context, "agent_send", {agent = agent, text = "Check the tests"}, context.pi.token)
     test.equal(sent.status, "delivered")
     local page = finish(waiting)
     test.equal(page.messages[1].text, "Check the tests")
     test.equal(page.messages[1].request, sent.task)
     test.equal(page.messages[1].from.name, agent_name.for_terminal("pi-terminal"))
 
-    tool(context, "external_agent", {action = "say", agent = "agy", text = "All green", reply_to = sent.task})
+    tool(context, "external_agent", {action = "say", agent = agent, text = "All green", reply_to = sent.task})
     local reply
     wait_until(function()
       reply = pi_commands(context)[1]
@@ -436,11 +442,11 @@ test.describe("External Agents through MCP", function()
     test.equal(reply.action, "reply")
     test.equal(reply.reply_to, sent.task)
     test.equal(reply.text, "All green")
-    test.equal(reply.sender.name, "agy")
-    test.equal(reply.sender.external, "agy")
+    test.equal(reply.sender.name, agent)
+    test.equal(reply.sender.external, agent)
 
     local listed = tool(context, "external_agent", {action = "list"})
-    test.equal(listed.agents[1].name, "agy")
+    test.equal(listed.agents[1].name, agent)
     test.ok(listed.agents[1].listening)
   end)
 
@@ -456,15 +462,22 @@ test.describe("External Agents through MCP", function()
       test.ok(request.ok, request.error)
       return request.body.result
     end
-    local unnamed = hub({action = "wait", agent = "agy", timeout_ms = 0})
+    local unnamed = hub({action = "register"})
     test.ok(unnamed.isError, "One server serves all Projects, so a call names its Project")
     test.contains(unnamed.content[1].text, "Name the Project")
     pi_commands(context)
-    local first = hub({action = "wait", agent = "agy", timeout_ms = 0, project = context.project}).structuredContent
-    local sent = tool(context, "agent_send", {agent = "agy", text = "Check the tests"}, context.pi.token)
-    local page = hub({action = "wait", agent = "agy", after = first.cursor, project = context.project}).structuredContent
+    local agent = hub({action = "register", project = context.project}).structuredContent.agent
+    local other = hub({action = "register", project = context.project}).structuredContent.agent
+    test.not_equal(agent, other)
+    local unknown = hub({action = "wait", agent = "unknown-name", timeout_ms = 0, project = context.project})
+    test.ok(unknown.isError)
+    local first = hub({action = "wait", agent = agent, timeout_ms = 0, project = context.project}).structuredContent
+    local sent = tool(context, "agent_send", {agent = agent, text = "Check the tests"}, context.pi.token)
+    local page = hub({action = "wait", agent = agent, after = first.cursor, project = context.project}).structuredContent
     test.equal(page.messages[1].request, sent.task)
-    test.not_ok(hub({action = "say", agent = "agy", text = "All green", reply_to = sent.task,
+    local other_page = hub({action = "wait", agent = other, timeout_ms = 0, project = context.project}).structuredContent
+    test.equal(#other_page.messages, 0)
+    test.not_ok(hub({action = "say", agent = agent, text = "All green", reply_to = sent.task,
       project = context.project}).isError)
     local reply
     wait_until(function()
@@ -476,20 +489,26 @@ test.describe("External Agents through MCP", function()
 
   test.it("names an External Agent's message to a Pi and puts the Pi's reply in its thread", function(context)
     pi_commands(context)
-    local first = tool(context, "external_agent", {action = "wait", agent = "agy", timeout_ms = 0})
+    local unknown = response(begin(context, "agent_send", {terminal = "pi-terminal", text = "Do not send",
+      from_agent = "unknown-name"}))
+    test.ok(unknown.isError)
+    test.contains(unknown.content[1].text, "No External Agent")
+    test.equal(#pi_commands(context), 0)
+    local agent = tool(context, "external_agent", {action = "register"}).agent
+    local first = tool(context, "external_agent", {action = "wait", agent = agent, timeout_ms = 0})
     -- No instance or request ID: the message goes to the Terminal's current conversation.
-    local sent = tool(context, "agent_send", {terminal = "pi-terminal", text = "Status?", from_agent = "agy"})
+    local sent = tool(context, "agent_send", {terminal = "pi-terminal", text = "Status?", from_agent = agent})
     local received = pi_commands(context)[1]
     test.equal(received.id, sent.task)
-    test.equal(received.sender.name, "agy")
-    test.equal(received.sender.external, "agy")
+    test.equal(received.sender.name, agent)
+    test.equal(received.sender.external, agent)
     local notice = tool(context, "agent_send", {terminal = "pi-terminal", text = "FYI", expect_reply = false})
     test.equal(pi_commands(context, {receipts = {{id = sent.task, status = "accepted", task = sent.task}}})[1].expect_reply,
       false)
     test.not_equal(notice.task, sent.task)
 
     pi_commands(context, {receipts = {{id = sent.task, status = "completed", result = "Busy with the parser"}}})
-    local page = tool(context, "external_agent", {action = "wait", agent = "agy", after = first.cursor})
+    local page = tool(context, "external_agent", {action = "wait", agent = agent, after = first.cursor})
     test.equal(page.messages[1].text, "Busy with the parser")
     test.equal(page.messages[1].reply_to, sent.task)
     test.equal(page.messages[1].from.name, agent_name.for_terminal("pi-terminal"))

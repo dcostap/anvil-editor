@@ -39,4 +39,8 @@ function M.for_terminal(id)
   return adjective .. "-" .. ANIMALS[math.floor(hash / #ADJECTIVES) % #ANIMALS + 1]
 end
 
+function M.for_external(token)
+  return M.for_terminal(token) .. "-" .. token:sub(1, 6)
+end
+
 return M

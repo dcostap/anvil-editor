@@ -1,6 +1,6 @@
 -- The External Agent service of the Machine server (`core.serve`). An External Agent runs outside Anvil's Terminal
--- Sessions, such as Antigravity's agent. It has a name in a Project and a thread of messages. Its first waiting read
--- with `listen` creates it. Full control Clients post to the thread. The agent reads the messages of others.
+-- Sessions, such as Antigravity's agent. Registration assigns a name and creates a thread in one Project.
+-- Full control Clients post to the thread. The agent reads the messages of others.
 -- `read` is the last message that the agent has received. Threads stay in `USERDIR/machine/external`, so a server
 -- restart keeps them.
 local common = require "core.common"
@@ -72,7 +72,7 @@ function M.new(server, directory)
   end
 
   local function listening(agent)
-    return (agent.listeners or 0) > 0 or system.get_time() - agent.last_listen < LISTEN_SECONDS
+    return (agent.listeners or 0) > 0 or agent.last_listen > 0 and system.get_time() - agent.last_listen < LISTEN_SECONDS
   end
 
   local function agent_list(state)
@@ -138,18 +138,13 @@ function M.new(server, directory)
     local root = server.project_root(params.project)
     if not root then return server.fail(client, id, "outside_project", "Unknown Project") end
     if chat ~= true and not M.valid_name(params.agent) then return server.fail(client, id, "invalid_request", "Invalid agent name") end
+    if chat ~= true and params.listen == true and client.level ~= "full" then
+      return server.fail(client, id, "forbidden", "This device has View access")
+    end
     local state = project(root)
     local agent = chat == true and state.chat or state.agents[params.agent]
     if not agent then
-      if not params.listen then return server.fail(client, id, "not_found", "No External Agent " .. params.agent) end
-      if client.level ~= "full" then return server.fail(client, id, "forbidden", "This device has View access") end
-      local count = 0
-      for _ in pairs(state.agents) do count = count + 1 end
-      if count >= MAX_AGENTS then return server.fail(client, id, "busy", "This Project has too many External Agents") end
-      agent = {name = params.agent, seq = 0, messages = {}, last_listen = 0, read = 0, shown_read = 0}
-      state.agents[agent.name] = agent
-      dirty[state] = true
-      server.log("External Agent %s registered in %s", agent.name, root)
+      return server.fail(client, id, "not_found", "No External Agent " .. params.agent .. " in this Project")
     end
     local after = type(params.after) == "number" and params.after >= 0 and math.floor(params.after) or 0
     -- A lost thread file starts again at 1. Its old cursor must not hide the new messages.
@@ -368,6 +363,25 @@ function M.new(server, directory)
         end
       end
       return server.fail(client, id, "not_found", "This result is no longer available for reply")
+    end,
+    ["external.register"] = function(client, id, params)
+      local root = server.project_root(params.project)
+      if not root then return server.fail(client, id, "outside_project", "Unknown Project") end
+      if params.agent ~= nil then return server.fail(client, id, "invalid_request", "Anvil assigns the name on registration") end
+      local state = project(root)
+      local count = 0
+      for _ in pairs(state.agents) do count = count + 1 end
+      if count >= MAX_AGENTS then return server.fail(client, id, "busy", "This Project has too many External Agents") end
+      for _ = 1, MAX_AGENTS do
+        local name = agent_name.for_external(net.random_token())
+        if not state.agents[name] then
+          state.agents[name] = {name = name, seq = 0, messages = {}, last_listen = 0, read = 0, shown_read = 0}
+          dirty[state] = true
+          server.log("External Agent %s registered in %s", name, root)
+          return server.reply(client, id, {result = {agent = name}})
+        end
+      end
+      return server.fail(client, id, "busy", "Anvil could not assign an unused External Agent name")
     end,
     ["external.list"] = function(client, id, params)
       local root = server.project_root(params.project)

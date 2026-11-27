@@ -147,7 +147,7 @@ An active turn can answer a steering request without ending its other work. If t
 | `pi_start` | Start an independent interactive Pi with explicit model choices. |
 | `operation_read` | Read launch or diff progress and readiness. |
 | `agent_send` | Steer active work or start a turn when idle. Message an External Agent. |
-| `external_agent` | Wait for messages as an External Agent, answer them, or list and read External Agent threads. |
+| `external_agent` | Register an External Agent, wait for messages, answer them, or list and read threads. |
 | `agent_read` | Read agent status, live activity, a receipt, or a task result. |
 | `agent_transcript` | Read paged conversation text, summaries, and optional tool messages. |
 | `agent_wait` | Wait for completion, a question, a disconnect, or a timeout. |
@@ -198,7 +198,7 @@ Only loaded Projects accept operations. Use `project` to load one. Cross-Project
 
 Run `anvil:mcp_server` in the Command Palette to see the server status, MCP URL, and discovery file. **Ready** means the Machine server runs and published discovery. It does not mean a client is connected.
 
-Click **Copy Agent Setup** and paste the text into a chat with an External Agent on this computer, such as Antigravity's agent. The text is a task for the agent: it adds the MCP config entry and the rule to its own files, loads the server, checks the connection, and starts to wait for messages. If the agent cannot load MCP servers itself, it asks the user to refresh them. The entry starts the stdio bridge `DATADIR/tools/agent-sessions/anvil-mcp.cjs` with Node and the user folder. One entry serves all Projects. The bridge reads the discovery file at each request, so the entry stays correct after a restart with a new port and token. It contains no token. Use only a trusted client.
+Click **Copy Agent Setup** and paste the text into a chat with an MCP client on this computer, such as Antigravity. The agent adds the MCP config entry, loads it, and checks the connection. Setup does not register an External Agent. If the agent cannot load MCP servers itself, it asks the user to refresh them. The entry starts the stdio bridge `DATADIR/tools/agent-sessions/anvil-mcp.cjs` with Node and the user folder. One entry serves all Projects. The bridge reads the discovery file at each request, so the entry stays correct after a restart with a new port and token. It contains no token. Use only a trusted client. Remove any old global rule that tells every chat to use the same External Agent name.
 
 A client without a Terminal names the Project of each call with `project`. `workspace_state` without `project` lists the loaded Projects. Other calls without `project` fail with a clear message. The bridge's optional `--project` argument sets a default `project`. An editor operation needs a loaded Project; a call fails with a clear message until it is loaded.
 
@@ -214,11 +214,13 @@ Each Project process also has a private endpoint, with discovery in `USERDIR/con
 
 An External Agent runs outside Anvil's Terminals, such as Antigravity's agent. It talks with the user and with Pi through a thread of messages. The thread belongs to the Project's Machine: `anvil serve` keeps it in `USERDIR/machine/external`. A local Project uses this PC's own server. A Project on another Machine uses that Machine, so another PC shows the same thread.
 
-The agent calls `external_agent` with `action: "wait"` and its name, such as `agy`. The first wait creates the agent. A wait returns the messages that the user and other agents posted after `after`, or none after `timeout_ms` (25 seconds by default, at most 3 minutes). The agent calls wait again with the returned `cursor`. A wait does not return the agent's own messages. The agent listens while a wait runs, and for 60 seconds after it. Messages that arrive while it does not listen wait in the thread.
+To connect a conversation, tell the agent to connect to Anvil in the Project. It calls `external_agent` with `action: "register"` and `project`. Anvil returns `agent`, a name such as `quiet-otter-7b3f2a`. Keep this name for the conversation in that Project, including after an Anvil restart. Do not share it with another conversation. The name identifies a thread; it is not a credential. Existing threads keep their names.
+
+Call `external_agent` with `action: "wait"` and the registered name as `agent`. An unknown name gives an error. A wait returns the messages that the user and other agents posted after `after`, or none after `timeout_ms` (25 seconds by default, at most 3 minutes). Call wait again with the returned `cursor`. A wait does not return the agent's own messages. The agent listens while a wait runs, and for 60 seconds after it. Messages that arrive while it does not listen wait in the thread.
 
 Each message to the agent has a `request` ID. The agent answers with `action: "say"`, its `text`, and `reply_to` set to that ID. Messages carry `from`: `kind` is `user`, `agent` or `self`, with the sender's `name` and, for a Pi, its `terminal` and `project`. A message from a paired device also names that device as `machine`. `list` returns the Project's External Agents with their `listening` state. `read` returns a page of a thread without listening.
 
-A Pi sends to an External Agent with `agent_send` and `agent` set to its name. The result has a `task`: the message's request ID. When the agent answers with `reply_to` set to it, Pi receives the answer as an Anvil reply, as from another Pi. An External Agent sends to a Pi with `agent_send`, a `terminal`, and `from_agent` set to its own name. Pi sees the message from "External Agent agy", and its `anvil_reply` goes into the agent's thread with `reply_to` set to the task. Anvil follows such a reply for one hour.
+A Pi sends to an External Agent with `agent_send` and `agent` set to its name. The result has a `task`: the message's request ID. When the agent answers with `reply_to` set to it, Pi receives the answer as an Anvil reply, as from another Pi. An External Agent sends to a Pi with `agent_send`, a `terminal`, and `from_agent` set to its registered name in the Project. Pi sees that name, and its `anvil_reply` goes into the agent's thread with `reply_to` set to the task. Anvil follows such a reply for one hour.
 
 Run `project:open_chat` to open Project Chat for the current Project. It shows four kinds of messages:
 

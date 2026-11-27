@@ -167,7 +167,8 @@ function M:follow_reply(source, target, task, route)
   end)
 end
 
-local EXTERNAL_METHODS = {wait = "external.read", read = "external.read", say = "external.post", list = "external.list"}
+local EXTERNAL_METHODS = {register = "external.register", wait = "external.read", read = "external.read",
+  say = "external.post", list = "external.list"}
 local NAME_PROJECT = "Name the Project with project. workspace_state lists the loaded Projects."
 
 -- External Agent threads belong to the Project's Machine: this PC's own server for a local Project.
@@ -192,7 +193,9 @@ function M:external(client, name, args, source, tool_result, control)
         terminal = terminal, project = sender.project}}
   else
     method = EXTERNAL_METHODS[args.action]
-    if args.action ~= "list" and not args.agent then return tool_result(false, "Name the External Agent with agent") end
+    if args.action ~= "list" and args.action ~= "register" and not args.agent then
+      return tool_result(false, "Name the External Agent with agent")
+    end
     params = {agent = args.agent}
     if args.action == "wait" then
       params.listen, params.wait, params.after, params.timeout_ms = true, true, args.after, args.timeout_ms
@@ -263,7 +266,7 @@ function M:dispatch(client, body)
   if request.method == "initialize" then
     return result { protocolVersion = protocol_versions[params.protocolVersion] and params.protocolVersion or "2025-06-18",
       capabilities = {tools = {listChanged = false}}, serverInfo = {name = "anvil", version = "1"},
-      instructions = "Control Anvil through stable Pane and Terminal Session IDs. Preserve focus unless asked. Use request_id for safe retries. A timeout does not cancel work. Close approves only the calling agent's own running Terminal; other Views keep normal confirmation. Self-close can stop the agent before the reply arrives. An agent that does not run in an Anvil Terminal is an External Agent: it receives messages through external_agent action=wait with its name, called again and again." }
+      instructions = "Control Anvil through stable Pane and Terminal Session IDs. Preserve focus unless asked. Use request_id for safe retries when a tool accepts it. A timeout does not cancel work. Close approves only the calling agent's own running Terminal; other Views keep normal confirmation. Self-close can stop the agent before the reply arrives. To connect a conversation outside Anvil Terminals, name its Project and call external_agent action=register once. Keep the returned agent name and call external_agent action=wait with it to receive messages. Never reuse another conversation's name." }
   elseif request.method == "ping" then return result({})
   elseif request.method == "tools/list" then return result {tools = Control.tools}
   elseif request.method == "tools/call" then
@@ -359,18 +362,36 @@ function M:hub_call(client, request, params, args, tool_result)
   -- The Control that knows the caller: its Terminal's Project. Without a Terminal, the Project that it names.
   local control = self:home(client.caller)
   if not control and type(args.project) == "string" then control = hub.control(args.project) end
+  if name == "agent_send" and args.from_agent ~= nil then
+    local ok, err = pcall(Control.check, name, args)
+    if not ok then return tool_result(false, err) end
+    local project = args.project or control and control.project_key
+    if not project then return tool_result(false, NAME_PROJECT) end
+    local machine, path = machine_agents.machine_of(project, project)
+    if not machine then return tool_result(false, "Anvil's Machine server is not running") end
+    client.forwarding, client.deadline = true, system.get_time() + 48
+    return machine_agents.request(machine, "external.list", {project = path}, function(found, value)
+      if client.dead then return end
+      if not found then return tool_result(false, value) end
+      for _, agent in ipairs(value.agents or {}) do
+        if agent.name == args.from_agent then
+          local source = {external = agent.name, machine = machine, path = path, deadline = system.get_time() + 3600}
+          return self:hub_tool(client, request, args, name, tool_result, control, source)
+        end
+      end
+      tool_result(false, "No External Agent " .. args.from_agent .. " in this Project")
+    end, function() return client.dead end)
+  end
+  return self:hub_tool(client, request, args, name, tool_result, control)
+end
+
+function M:hub_tool(client, request, args, name, tool_result, control, external_source)
+  local hub, projects = self.hub, require "core.machine_project"
   local peer = control and control.peers[client.caller]
   local source = peer and {terminal = client.caller, instance = peer.instance, control = control}
-  -- An External Agent's own send: the reply goes into its thread, on the Machine of this Project.
-  local external_source
-  if name == "agent_send" and control and type(args.from_agent) == "string" and not args.agent then
-    local machine, path = machine_agents.machine_of(control.project_key, control.project)
-    external_source = machine and {external = args.from_agent, machine = machine, path = path, control = control,
-      deadline = system.get_time() + 3600}
-  end
   local target, route, sender_project
   client.observe = function(value)
-    local follower = external_source or source
+    local follower = not args.agent and (external_source or source)
     if not follower or client.dead or type(value) ~= "table" then return end
     if name == "agent_send" and value.task then
       self:follow_reply(follower, {terminal = value.terminal, instance = value.instance, control = target,
@@ -428,7 +449,7 @@ function M:hub_call(client, request, params, args, tool_result)
     end
     if not found then return tool_result(false, "Project is not loaded or has no control endpoint") end
     args.project = nil -- The destination already identifies the Project. Never forward twice.
-    params._meta = {anvil_caller = client.caller ~= "local" and client.caller or nil}
+    request.params._meta = {anvil_caller = client.caller ~= "local" and client.caller or nil}
     project_request(found, request, function(body)
       if not body then return tool_result(false, "Project control is unavailable") end
       client.reply_wait = nil
