@@ -1561,6 +1561,42 @@ function FileTreeView:selected_covered_line_slots()
   return slots
 end
 
+-- Folder rows stand for themselves. File rows stand for their containing folders.
+function FileTreeView:selected_directory()
+  local function parent(path)
+    if PLATFORM == "Windows" and path:match("^\\\\[^\\]+\\[^\\]+\\?$") then return nil end
+    local dir = parent_navigation_target(path)
+    if dir and dir:match("^%a:$") then return dir .. PATHSEP end
+    return dir
+  end
+  local slots = merge_line_ranges(self:selected_covered_line_slots())
+  local _, _, snapshot = self:build_entries(false)
+  local shared
+  for _, slot in ipairs(slots) do
+    for line = slot.first, slot.last do
+      local entry = snapshot.by_line[line]
+      if entry then
+        local path = entry.original_abs or entry.abs
+        local dir = entry.parent_directory and self.current_dir or entry.type == "dir" and path or parent(path)
+        if dir then
+          if not shared then shared = dir end
+          while not common.path_equals(dir, shared) and not common.path_belongs_to(dir, shared) do
+            shared = parent(shared)
+            if not shared then return self.current_dir end -- Different drives or shares.
+          end
+        end
+      end
+    end
+  end
+  -- A draft folder does not exist until the File Tree saves its edits.
+  while shared do
+    local info = project_files.info(shared)
+    if info and info.type == "dir" then return shared end
+    shared = parent(shared)
+  end
+  return self.current_dir
+end
+
 function FileTreeView:remove_line_range(first, last)
   if first > last then return end
   if first == 1 and last >= #self.buffer.lines then

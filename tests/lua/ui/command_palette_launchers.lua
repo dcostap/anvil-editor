@@ -381,6 +381,31 @@ test.describe("Command Palette View launchers", function()
     test.ok(entry and common.path_equals(entry.abs, context.folder))
   end)
 
+  test.it("opens one Terminal in the common folder of selected File Tree rows", function(context)
+    local left, right = context.folder .. PATHSEP .. "left", context.folder .. PATHSEP .. "right"
+    test.ok(common.mkdirp(left))
+    test.ok(common.mkdirp(right))
+    local tree = assert(filetree.new(context.folder))
+    panes.create { factory = function() return tree end }
+    local _, _, snapshot = tree:build_entries(false)
+    local a = snapshot.by_abs[common.path_compare_key(left)].line
+    local b = snapshot.by_abs[common.path_compare_key(right)].line
+    local cwd
+    terminal.open = function(options) cwd = options.cwd; return View() end
+    local function expect(path)
+      test.ok(command.perform("terminal:open_at_current_path"))
+      test.ok(common.path_equals(cwd, path), "Terminal started in " .. tostring(cwd))
+    end
+    tree.buffer:set_selection(a, 1)
+    expect(left)
+    tree.buffer:add_selection(b, 1)
+    expect(context.folder)
+    tree.buffer:set_selection(a, 1, b, 2)
+    expect(context.folder)
+    tree.buffer:set_selection(1, 1)
+    expect(context.folder) -- The parent row means here, not one folder up.
+  end)
+
   test.it("distinguishes the current file folder from the Project root for Terminal launches", function(context)
     local source = Editor(core.open_buffer(context.file))
     local pane = panes.create { factory = function() return source end }

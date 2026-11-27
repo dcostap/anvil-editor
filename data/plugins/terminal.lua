@@ -3286,7 +3286,8 @@ command.add(nil, {
       placement = context.placement or "current",
       direction = context.direction,
       focus = true,
-      cwd = file_context.source_directory(source_view) or start_directory("project"),
+      cwd = source_view and source_view.selected_directory and source_view:selected_directory()
+        or file_context.source_directory(source_view) or start_directory("project"),
       reason = "terminal-open-here",
     } ~= nil
   end, {
@@ -3468,7 +3469,7 @@ keymap.add({
   ["up"] = "terminal:find_field_previous",
   ["ctrl+i"] = "terminal:find_toggle_case",
   ["ctrl+shift+k"] = "terminal:clear",
-  ["alt+d"] = "terminal:open_at_project_root",
+  ["alt+d"] = "terminal:open_at_current_path",
   ["alt+shift+d"] = "terminal:open_at_project_root_in_split",
   ["alt+f"] = "terminal:open_pi",
   ["alt+shift+f"] = "terminal:open_pi_in_split",
