@@ -21,15 +21,15 @@ test.describe("Pi controls Anvil", function()
     assert(common.mkdirp(root))
     assert(common.mkdirp(root .. "/agent"))
     assert(common.mkdirp(root .. "/sessions"))
-    local saved = {path = os.getenv("PATH"), agent = os.getenv("PI_CODING_AGENT_DIR"),
+    local saved = {agent = os.getenv("PI_CODING_AGENT_DIR"),
       sessions = os.getenv("PI_CODING_AGENT_SESSION_DIR"),
       shell = config.plugins.terminal.shell, prepare = config.plugins.terminal.prepare_session,
       prepare_pi = config.plugins.terminal.prepare_pi}
-    config.plugins.terminal.shell = "powershell.exe -NoLogo -NoProfile"
+    -- Terminal hosts refresh PATH from the registry. Select the test Pi in the shell instead.
+    config.plugins.terminal.shell = [[powershell.exe -NoLogo -NoProfile -NoExit -Command "$env:Path = (Split-Path -Parent $env:ANVIL_TEST_PI) + ';' + $env:Path"]]
     config.plugins.terminal.prepare_session, config.plugins.terminal.prepare_pi = false, false
     system.setenv("PI_CODING_AGENT_DIR", root .. "/agent")
     system.setenv("PI_CODING_AGENT_SESSION_DIR", root .. "/sessions")
-    system.setenv("PATH", common.dirname(common.normalize_path(pi)) .. ";" .. saved.path)
     local stream = assert(require("core.process_stream").start({node, system.getcwd() .. "/tests/fixtures/control-model.cjs", root}, {stderr = true}))
     local runtime = require "core.control_runtime"
     local machine_server = dofile("tests/fixtures/machine_server.lua")
@@ -90,6 +90,10 @@ test.describe("Pi controls Anvil", function()
         result = call("agent_read", {terminal = ready.terminal, instance = ready.instance, task = ready.task})
         return result.status == "completed" or result.status == "failed" or result.status == "interrupted"
       end, 120), "Pi task did not finish")
+      local report = assert(io.open(USERDIR .. "/terminal-sessions/" .. ready.terminal .. ".agent", "rb"))
+      local executable = report:read("*a"):match("\nexe=([^\r\n]+)")
+      report:close()
+      test.ok(executable and common.path_equals(executable, pi), "The terminal did not run the selected Pi")
       local diagnostic = io.open(root .. "/model-error.txt", "rb")
       local detail = diagnostic and diagnostic:read("*a")
       if diagnostic then diagnostic:close() end
@@ -149,7 +153,6 @@ test.describe("Pi controls Anvil", function()
     end
     local ended = wait(hosts_exited, 30)
     for _, host in ipairs(hosts) do kernel.CloseHandle(host.handle) end
-    system.setenv("PATH", saved.path)
     system.setenv("PI_CODING_AGENT_DIR", saved.agent or "")
     system.setenv("PI_CODING_AGENT_SESSION_DIR", saved.sessions or "")
     config.plugins.terminal.shell, config.plugins.terminal.prepare_session = saved.shell, saved.prepare
