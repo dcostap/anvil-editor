@@ -66,6 +66,15 @@ test.describe("File Git status", function()
       coroutine.yield(0.01)
     until system.get_time() >= deadline
     test.is_nil(info, "restoring the saved file must clear its Git status")
+    local buffer = core.open_buffer(path)
+    local editor = require("core.editor")(buffer)
+    buffer:insert(1, 1, "unsaved change")
+    local found
+    for _, item in ipairs(editor:context_menu()) do
+      if item.command == "git:commit_selected_files" then found = item end
+    end
+    test.not_nil(found, "The file menu must include unsaved changes")
+    editor:on_close()
   end)
 
   test.it("reports line counts for staged files before the first commit", function()
@@ -89,5 +98,32 @@ test.describe("File Git status", function()
     test.not_nil(info.stat)
     test.equal(info.stat.additions, 2)
     test.equal(info.stat.deletions, 0)
+  end)
+
+  test.it("offers a commit for two selected File Tree rows in a new repository", function()
+    local root = USERDIR .. PATHSEP .. "filetree-commit-selection"
+    test.ok(common.mkdirp(root))
+    run(root, "init")
+    core.projects = { Project(root) }
+    local a, b = root .. PATHSEP .. "a.txt", root .. PATHSEP .. "b.txt"
+    write(a, "first\n")
+    write(b, "second\n")
+    local tree = assert(require("plugins.filetree").new(a))
+    local deadline = system.get_time() + 10
+    while not path_tree.git_info_for_file(b) and system.get_time() < deadline do coroutine.yield(0.01) end
+    local _, _, entries = tree:build_entries(false)
+    tree.buffer:set_selection(entries.by_abs[common.path_compare_key(a)].line, 1,
+      entries.by_abs[common.path_compare_key(b)].line, 2)
+    local selected
+    for _, item in ipairs(tree:context_menu()) do
+      if item.command == "git:commit_selected_files" then selected = item end
+      test.not_equal(item.command, "git:commit_amend_selected_files")
+    end
+    test.not_nil(selected)
+    test.ok(require("core.command").perform(selected.command, table.unpack(selected.args)))
+    test.equal(core.global_prompt_bar:get_text(), "Add a.txt and b.txt")
+    core.global_prompt_bar:exit()
+    tree:on_close()
+    test.ok(test.remove_tree(root))
   end)
 end)

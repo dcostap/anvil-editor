@@ -383,6 +383,7 @@ function GitView:pane_view(name)
     view:set_wrapping_enabled(false)
     view.git_owner_view = self
     view.git_pane = name
+    view.peek_alternate = true
     view.context_menu = function(v, x, y)
       local items = TextView.context_menu(v, x, y)
       if not items then return nil end
@@ -407,9 +408,10 @@ function GitView:pane_view(name)
           actions[#actions + 1] = { label = "Open Historical File", icon = icons.file,
             command = "git:open_selected_historical_buffer" }
         end
+      elseif name == "details" then
         actions[#actions + 1] = { label = "Commit Selected Files", icon = icons.run,
           command = "git:commit_selected_files" }
-        actions[#actions + 1] = { label = "Amend Selected Files", icon = icons.edit,
+        actions[#actions + 1] = { label = "Amend Selected Files", icon = icons.check,
           command = "git:commit_amend_selected_files" }
       end
       actions[#actions + 1] = "-"

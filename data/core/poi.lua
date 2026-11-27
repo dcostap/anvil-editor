@@ -428,7 +428,7 @@ command.add(active_view_has_activatable_poi, {
     end
     activate_or_search_symbol(view, poi, {
       placement = placement,
-      preserve_focus = false,
+      preserve_focus = view.peek_alternate == true,
     })
   end,
 })

@@ -3594,6 +3594,20 @@ function FileTreeView:delete_selected()
   return true
 end
 
+function FileTreeView:add_file_commit_items(items)
+  local slots = merge_line_ranges(self:selected_covered_line_slots())
+  local _, errors, snapshot = self:build_entries(false)
+  local paths = {}
+  for _, slot in ipairs(slots) do
+    for line = slot.first, slot.last do
+      local entry = snapshot.by_line[line]
+      if errors[line] or not entry or entry.type ~= "file" then return items end
+      paths[#paths + 1] = entry.abs
+    end
+  end
+  return require("plugins.git_view").add_file_commit_items(items, paths)
+end
+
 ---The Context Menu of the File Tree. A right-click on a row outside the selection selects that row.
 function FileTreeView:context_menu(x, y)
   local line = x and y and self:entry_row_at_point(x, y)
@@ -3605,7 +3619,7 @@ function FileTreeView:context_menu(x, y)
     if not selected then self.buffer:set_selection(line, 1, line, #line_text(self.buffer.lines[line])) end
   end
   local icons = require("core.context_menu").icons
-  return {
+  return self:add_file_commit_items({
     { label = "Open", icon = icons.open, command = "filetree:open_selected" },
     { label = "Open to the Right", icon = icons.split_right, command = "filetree:open_selected_right" },
     { label = "Open with OS Default App", icon = icons.open, command = "editor:open_file_in_associated_program" },
@@ -3629,7 +3643,7 @@ function FileTreeView:context_menu(x, y)
       { label = "By Name", command = "filetree:sort_by_name" },
       { label = "By Date Modified", command = "filetree:sort_by_date_modified" },
     } },
-  }
+  })
 end
 
 function FileTreeView:context_menu_point()

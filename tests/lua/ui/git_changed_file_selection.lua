@@ -112,7 +112,8 @@ test.describe("Git Log changed-file row selection", function()
     test.same(view:selected_unstaged_paths(details), { "alpha/a.txt", "beta/b.txt" })
     test.ok(command.perform("git:commit_selected_files"))
     test.equal(core.active_view, core.global_prompt_bar)
-    core.global_prompt_bar:set_text("Commit selected files")
+    test.equal(core.global_prompt_bar:get_text(), "Update a.txt and b.txt")
+    core.global_prompt_bar:on_text_input("Commit selected files")
     core.global_prompt_bar:submit()
 
     test.equal(request.repo, view.model.repo)
@@ -131,6 +132,7 @@ test.describe("Git Log changed-file row selection", function()
       kind = "commit",
       hash = "head123",
       subject = "Previous commit message",
+      body = "Keep the explanation.",
     }
     local request
     view.model.backend.amend_files = function(repo, paths, message, done)
@@ -150,7 +152,7 @@ test.describe("Git Log changed-file row selection", function()
 
     test.equal(request.repo, view.model.repo)
     test.same(request.paths, { "alpha/a.txt", "beta/b.txt" })
-    test.equal(request.message, "Edited amended message")
+    test.equal(request.message, "Edited amended message\n\nKeep the explanation.")
   end)
 
   test.it("does not offer selected-file commits for Local Staged Changes", function()

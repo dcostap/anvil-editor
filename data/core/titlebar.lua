@@ -650,7 +650,9 @@ function TitleBar:on_mouse_pressed(button, x, y, clicks)
     local pane = index and panes().ordered()[index]
     if pane then
       panes().focus(pane)
-      require("core.context_menu").open(x, y, TAB_MENU, { button = "right" })
+      local view = pane.current_view
+      local items = view.add_file_commit_items and view:add_file_commit_items({ table.unpack(TAB_MENU) }) or TAB_MENU
+      require("core.context_menu").open(x, y, items, { button = "right" })
     end
     -- The Title Bar is not part of the focused View, so it never shows that View's menu.
     return true

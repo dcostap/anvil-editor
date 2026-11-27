@@ -195,7 +195,7 @@ test.describe("Commit remote POIs", function()
   end
 
   for _, activation in ipairs {
-    "POI activation", "double-click", "commit activation", "commit activation after loading files",
+    "POI activation", "double-click", "commit activation", "commit activation after loading files", "commit activation peek",
   } do
   test.it("continues through Git Log files after " .. activation, function(context)
     local source = context.source
@@ -229,6 +229,13 @@ test.describe("Commit remote POIs", function()
       end
       core.active_view = source:pane_view("log-list")
       core.active_view.buffer:set_selection(1, 1)
+      if activation == "commit activation peek" then
+        local list = core.active_view
+        test.ok(require("core.command").perform("core:activate_point_of_interest_alternate"))
+        test.equal(core.active_view, list)
+        test.equal(panes.count(), 2)
+        return
+      end
       test.ok(require("core.command").perform("core:activate_point_of_interest"))
       if activation == "commit activation after loading files" then
         test.not_nil(complete_listing)

@@ -1098,12 +1098,12 @@ local function commit_selected_files(repo, paths, message, callback, amend)
     if self.job and self.job.cancel then self.job:cancel() end
   end
 
-  local intent_args = { "add", "--intent-to-add", "--" }
+  local intent_args = { "--literal-pathspecs", "add", "--intent-to-add", "--" }
   for _, path in ipairs(paths or {}) do intent_args[#intent_args + 1] = normalize_relpath(path) end
   operation.job = backend.run_git(repo, intent_args, {}, function(_, intent_err)
     if intent_err then finish(nil, intent_err); return end
     if operation.cancelled then return end
-    local commit_args = { "commit", "--only" }
+    local commit_args = { "--literal-pathspecs", "commit", "--only" }
     if amend then commit_args[#commit_args + 1] = "--amend" end
     commit_args[#commit_args + 1] = "-m"
     commit_args[#commit_args + 1] = message

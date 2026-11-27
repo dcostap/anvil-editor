@@ -265,11 +265,16 @@ local MARKDOWN_INSERT_MENU = {
   { label = "Footnote", icon = icons.footnote, command = "markdown:add_footnote" },
 }
 
+function Editor:add_file_commit_items(items)
+  if not self.buffer.abs_filename or self.buffer.git_historical_key or self.buffer.fragment_source then return items end
+  return require("plugins.git_view").add_file_commit_items(items, { self.buffer.abs_filename })
+end
+
 ---A Markdown Editor offers writing commands instead of the code commands of a Text View.
 ---Selected text gets formatting. A caret gets paragraph styles and things to insert.
 function Editor:context_menu(x, y)
   local live = require "core.markdown.live_render"
-  if not live.is_markdown_buffer(self.buffer) then return Editor.super.context_menu(self, x, y) end
+  if not live.is_markdown_buffer(self.buffer) then return self:add_file_commit_items(Editor.super.context_menu(self, x, y)) end
   if x and y and not self:point_is_on_text(x, y) then return nil end
   -- As in Obsidian, the image's menu keeps the caret, so the image does not
   -- show its source.
@@ -320,7 +325,7 @@ function Editor:context_menu(x, y)
     icon = live_mode and icons.source or icons.preview,
     command = "markdown:toggle_source_mode",
   }
-  return items
+  return self:add_file_commit_items(items)
 end
 
 return Editor

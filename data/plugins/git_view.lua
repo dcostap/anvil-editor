@@ -766,78 +766,105 @@ local function latest_commit(view)
   end
 end
 
-local function selected_unstaged_context()
-  local pane = core.active_view
-  local view = pane and pane.git_owner_view
-  local paths, file_count
-  if view and view.selected_unstaged_paths then paths, file_count = view:selected_unstaged_paths(pane) end
-  return view, paths or {}, file_count or 0
+-- Capture file menu targets before the prompt takes focus. Never expand a folder into a commit.
+function git_view.add_file_commit_items(items, filenames)
+  if not items or not filenames or #filenames == 0 then return items end
+  local status = require "plugins.file_git_status"
+  local repo, has_head, paths, verb = nil, false, {}, nil
+  for _, filename in ipairs(filenames) do
+    if require("core.fs").on_machine(filename) or require("core.project_paths").is_read_only(filename) then return items end
+    local info = status:lookup(filename, false)
+    local kind = info and info.kind
+    if info and info.error or kind == "ignored" or kind == "unmerged" or kind == "renamed" then return items end
+    if not kind then
+      local buffer = core.buffer_registry and core.buffer_registry:find(filename)
+      if not buffer or not buffer:is_dirty() or not status:is_settled(filename, false) then return items end
+      kind = "modified"
+    end
+    local state = status:state_for(filename, false)
+    if not state or repo and repo ~= state.repo then return items end
+    repo = state.repo
+    has_head = state.controller.has_head
+    paths[#paths + 1] = common.relative_path(repo.root, filename):gsub("\\", "/")
+    local action = (kind == "added" or kind == "untracked") and "Add" or kind == "deleted" and "Delete" or "Update"
+    verb = (not verb or verb == action) and action or "Update"
+  end
+  local args = {{ repo = repo, paths = paths, count = #paths, backend = backend, verb = verb }}
+  local noun = #paths == 1 and "File" or "Selected Files"
+  items[#items + 1] = "-"
+  items[#items + 1] = { label = "Commit " .. noun .. "…", command = "git:commit_selected_files", args = args }
+  if has_head then
+    items[#items + 1] = { label = "Amend with " .. noun .. "…", command = "git:commit_amend_selected_files", args = args }
+  end
+  return items
 end
 
-command.add(function()
-  local view, paths, file_count = selected_unstaged_context()
-  return #paths > 0, view, paths, file_count
-end, {
-  ["git:commit_selected_files"] = command.palette(function(view, paths, file_count)
-    core.global_prompt_bar:enter(string.format("Commit message (%d %s)", file_count, file_count == 1 and "file" or "files"), {
-      show_suggestions = false,
-      validate = function(message)
-        if message:find("%S") then return true end
-        core.warn("Git View: Enter a commit message")
-        return false
-      end,
-      submit = function(message)
-        local saved, save_err = save_selected_buffers(view.model.repo, paths)
-        if not saved then
-          core.warn("Git View: Cannot save a selected Buffer before commit: %s", tostring(save_err))
+local function commit_context(target)
+  if type(target) == "table" and target.repo and target.paths then return true, target end
+  local pane = core.active_view
+  local view = pane and pane.git_owner_view
+  if not view then return false end
+  local paths, count = view:selected_unstaged_paths(pane)
+  if #paths == 0 then return false end
+  return true, { repo = view.model.repo, backend = view.model.backend, view = view, paths = paths, count = count }
+end
+
+local function prompt_commit(target, amend_message, body)
+  local paths, file_count = target.paths, target.count
+  local noun = file_count == 1 and "file" or "files"
+  local summary = paths[#paths]:match("[^/]+$")
+  if file_count == 2 and #paths == 2 then
+    local first = paths[1]:match("[^/]+$")
+    summary = first == summary and table.concat(paths, " and ") or first .. " and " .. summary
+  elseif file_count > 1 then summary = file_count .. " files" end
+  core.global_prompt_bar:enter(string.format("%s message (%d %s)", amend_message and "Amend commit" or "Commit", file_count, noun), {
+    text = amend_message or (target.verb or "Update") .. " " .. summary,
+    select_text = true,
+    show_suggestions = false,
+    validate = function(message)
+      if message:find("%S") then return true end
+      core.warn("Git View: Enter a commit message")
+      return false
+    end,
+    submit = function(message)
+      local saved, save_err = save_selected_buffers(target.repo, paths)
+      if not saved then
+        core.warn("Git View: Cannot save a selected Buffer before commit: %s", tostring(save_err))
+        return
+      end
+      show_git_progress(string.format("%s %d selected %s…", amend_message and "Amending" or "Committing", file_count, noun))
+      local commit = amend_message and target.backend.amend_files or target.backend.commit_files
+      if body and body:find("%S") then message = message .. "\n\n" .. body end
+      commit(target.repo, paths, message, function(_, err)
+        if err then
+          core.warn("Git View: Cannot commit the selected files: %s", err.message or err.kind)
           return
         end
-        show_git_progress(string.format("Committing %d selected %s…", file_count, file_count == 1 and "file" or "files"))
-        view.model.backend.commit_files(view.model.repo, paths, message, function(_, err)
-          if err then
-            core.warn("Git View: Cannot commit the selected files: %s", err.message or err.kind)
-            return
-          end
-          core.log_quiet("Git View committed %d selected Local Unstaged Changes paths", file_count)
-          view.model:refresh_log(function() core.redraw = true end)
-        end)
-      end,
-    })
-  end),
+        require("plugins.file_git_status"):request(target.repo.root, "commit")
+        if target.view then target.view.model:refresh_log(function() core.redraw = true end) end
+      end)
+    end,
+  })
+end
+
+command.add(commit_context, {
+  ["git:commit_selected_files"] = command.palette(function(target) prompt_commit(target) end),
 })
 
-command.add(function()
-  local view, paths, file_count = selected_unstaged_context()
-  local commit = latest_commit(view)
-  return #paths > 0 and commit ~= nil, view, paths, file_count, commit
+command.add(function(arg)
+  local valid, target = commit_context(arg)
+  if not valid then return false end
+  local commit = latest_commit(target.view)
+  return not target.view or commit ~= nil, target, commit
 end, {
-  ["git:commit_amend_selected_files"] = command.palette(function(view, paths, file_count, commit)
-    if not commit then return end
-    core.global_prompt_bar:enter(string.format("Amend commit message (%d %s)", file_count, file_count == 1 and "file" or "files"), {
-      text = commit.subject or "",
-      show_suggestions = false,
-      validate = function(message)
-        if message:find("%S") then return true end
-        core.warn("Git View: Enter a commit message")
-        return false
-      end,
-      submit = function(message)
-        local saved, save_err = save_selected_buffers(view.model.repo, paths)
-        if not saved then
-          core.warn("Git View: Cannot save a selected Buffer before amend: %s", tostring(save_err))
-          return
-        end
-        show_git_progress(string.format("Amending %d selected %s…", file_count, file_count == 1 and "file" or "files"))
-        view.model.backend.amend_files(view.model.repo, paths, message, function(_, err)
-          if err then
-            core.warn("Git View: Cannot amend the selected files: %s", err.message or err.kind)
-            return
-          end
-          core.log_quiet("Git View amended %d selected Local Unstaged Changes paths", file_count)
-          view.model:refresh_log(function() core.redraw = true end)
-        end)
-      end,
-    })
+  ["git:commit_amend_selected_files"] = command.palette(function(target, commit)
+    if commit then return prompt_commit(target, commit.subject or "", commit.body) end
+    local origin = core.active_view
+    backend.run_git(target.repo, { "log", "-1", "--format=%s%x00%b" }, {}, function(result, err)
+      if err then core.warn("Cannot amend: %s", err.message or err.kind); return end
+      local subject, body = result.stdout:match("^(.-)%z(.*)$")
+      if core.active_view == origin then prompt_commit(target, subject or "", body) end
+    end)
   end),
 })
 

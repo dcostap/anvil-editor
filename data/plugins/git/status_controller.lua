@@ -270,6 +270,7 @@ function Controller:start_git(generation, root, repo, reason)
         done = true
         if not self:is_current(generation, root) then return end
         if result then
+          self.has_head = not unborn_fallback
           numstat_text = result.stdout or ""
         elseif not unborn_fallback and empty_head_diff_error(err) then
           -- An unborn HEAD has no diff base. Reuse the normal empty-tree
