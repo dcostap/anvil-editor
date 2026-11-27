@@ -5,6 +5,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
 const ENTRY = "anvil-control";
+const MCP_USED = "anvil-mcp-used";
 const LIMIT = 256;
 // Project Chat: at most this many messages wait for Anvil, and one exchange carries at most CHAT_BATCH bytes of them.
 const CHAT_QUEUE = 64, CHAT_BATCH = 128 * 1024;
@@ -22,9 +23,16 @@ module.exports = function (pi) {
   // Project Chat messages that Anvil has not acknowledged. `request` is the message that the current run answers.
   const chat = [];
   let request;
-  let instance, agentName;
+  let instance, agentName, usedMcp, footerLabel;
   const receipts = new Map(), tasks = new Map();
   const reports = new Map();
+
+  function updateFooter() {
+    const name = usedMcp && agentName || undefined;
+    if (name === footerLabel) return;
+    footerLabel = name;
+    ctx.ui?.setFooterLabel?.(name);
+  }
 
   const persisted = new Map();
   function save() {
@@ -183,7 +191,10 @@ module.exports = function (pi) {
       if (acked >= 0) chat.splice(0, acked + 1);
       for (const [key, text] of changes) reported.set(key, text);
       if (!stopped) {
-        if (typeof data.name === "string") agentName = data.name.replace(/[^a-z-]/g, "").slice(0, 64);
+        if (typeof data.name === "string") {
+          agentName = data.name.replace(/[^a-z-]/g, "").slice(0, 64);
+          updateFooter();
+        }
         for (const id of data.transcript_acks || []) transcripts.delete(id);
         for (const request of data.transcript_requests || []) {
           if (transcripts.has(request.id) || transcripts.size >= 16) continue;
@@ -222,6 +233,9 @@ module.exports = function (pi) {
     if (context.mode !== "tui" || typeof pi.registerMcpServer !== "function") return;
     ctx = context;
     instance = randomUUID();
+    agentName = undefined;
+    usedMcp = typeof ctx.ui?.setFooterLabel === "function" && ctx.sessionManager.getEntries().some(entry =>
+      entry.type === "custom" && entry.customType === MCP_USED && entry.data === ctx.sessionManager.getSessionId());
     chat.length = 0; request = null;
     receipts.clear(); tasks.clear(); persisted.clear(); reports.clear(); active = null; lastMessage = null;
     const entries = ctx.sessionManager.getBranch();
@@ -239,6 +253,13 @@ module.exports = function (pi) {
     for (const r of receipts.values()) if (r.status === "awaiting_reply") r.status = "accepted";
     stopped = false;
     tick();
+  });
+  pi.on("tool_execution_end", event => {
+    if (stopped || !connection || usedMcp || event.isError || !event.toolName.startsWith("mcp__anvil__")
+        || typeof ctx.ui?.setFooterLabel !== "function") return;
+    usedMcp = true;
+    pi.appendEntry(MCP_USED, ctx.sessionManager.getSessionId());
+    updateFooter();
   });
   pi.on("before_agent_start", event => {
     if (stopped) return;
@@ -279,6 +300,8 @@ module.exports = function (pi) {
   });
   pi.on("session_shutdown", async () => {
     stopped = true;
+    usedMcp = false;
+    updateFooter();
     clearTimeout(timer);
     controller?.abort();
     await inFlight;

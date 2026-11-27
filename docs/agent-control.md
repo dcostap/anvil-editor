@@ -17,6 +17,8 @@ Right-click a running Pi's Tab and choose **Copy Agent Address**. This works in 
 
 Anvil derives each Agent Name, such as `brave-otter`, from the Terminal ID. The name stays the same across revival, Project moves, and Machines. It does not change the Terminal's title or Tab label. `workspace_state` and `agent_read` report it as `agent_name` and `name`. Pi's instructions tell Pi its own name. Two Terminal Sessions can have the same name. Tools take the Terminal ID, not the name.
 
+If Pi supports `setFooterLabel`, Anvil shows the Agent Name at the right of Pi's first footer line. It appears after the conversation's first successful Anvil MCP tool call. Connecting or listing tools does not count. A new or forked conversation starts without the label.
+
 Use `agent_read` with the copied `project` and `terminal`. Use the returned `instance` for `agent_send`. The address identifies the Terminal, not a fixed Pi conversation. Inspect state again after a Project move.
 
 A Machine address names the host by ID. Anvil routes reads, transcripts, sends, waits and interrupts through that Machine's authenticated connection. The destination must grant Full control. Pairing in one direction does not grant control in the reverse direction. No editor Pane needs to remain open on the host. The Terminal Session and Pi must still be running. Machine addresses never fall back to a same-named local Project.

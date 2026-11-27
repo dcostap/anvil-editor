@@ -8,7 +8,7 @@ const path = require("node:path");
 
 async function until(check) {
   const deadline = Date.now() + 10000;
-  while (!check()) {
+  while (!(await check())) {
     if (Date.now() > deadline) throw new Error("Control exchange did not finish");
     await new Promise(resolve => setTimeout(resolve, 20));
   }
@@ -20,12 +20,13 @@ test("interactive Pi connects, receives each task once, and reports completion o
   const old = process.env.ANVIL_TERMINAL_AGENT_REPORT;
   process.env.ANVIL_TERMINAL_AGENT_REPORT = report;
   const handlers = new Map(), sent = [], deliveries = [], entries = [], servers = [], tools = new Map();
-  let commands = [], latest, idle = true, aborted = false;
+  let commands = [], latest, idle = true, aborted = false, footerLabel, sessionId = "original";
   const ctx = {
     mode: "tui", isIdle: () => idle, abort: () => { aborted = true; },
     model: { provider: "local", id: "scripted" },
-    sessionManager: { getSessionFile: () => "test.jsonl", getBranch: () => entries },
-    ui: { notify() {} },
+    sessionManager: { getSessionId: () => sessionId, getSessionFile: () => "test.jsonl", getBranch: () => entries,
+      getEntries: () => entries },
+    ui: { notify() {}, setFooterLabel(text) { footerLabel = text; } },
   };
   const pi = {
     registerTool(tool) { tools.set(tool.name, tool); },
@@ -69,6 +70,13 @@ test("interactive Pi connects, receives each task once, and reports completion o
     }
     assert.ok(prompt.systemPromptOptions.sections.anvil.includes("An Anvil Agent is an agent running inside Anvil."));
     assert.ok(prompt.systemPromptOptions.sections.anvil.includes("Your Agent Name is brave-otter."));
+    assert.equal(footerLabel, undefined, "Learning the name does not count as tool use");
+    const finishTool = (toolName, isError) => handlers.get("tool_execution_end")?.({toolName, isError}, ctx);
+    await finishTool("mcp__other__workspace_state", false);
+    await finishTool("mcp__anvil__workspace_state", true);
+    assert.equal(footerLabel, undefined, "Other servers and failed calls do not count");
+    await finishTool("mcp__anvil__workspace_state", false);
+    assert.equal(footerLabel, "brave-otter");
     commands = [{ id: "task-a", action: "send", text: "Review this change", from: "other-terminal",
       sender: {terminal: "other-terminal", name: "calm-heron", project: "C:\\Projects\\Alpha"} }];
     await until(() => latest.receipts?.some(r => r.id === "task-a"));
@@ -119,6 +127,7 @@ test("interactive Pi connects, receives each task once, and reports completion o
     await handlers.get("agent_settled")({aborted: true}, ctx);
     await until(() => latest.tasks?.some(t => t.id === "task-b" && t.status === "interrupted"));
     await handlers.get("session_shutdown")({ reason: "reload" }, ctx);
+    assert.equal(footerLabel, undefined);
     commands = [{ id: "task-a", action: "send", text: "Review this change" },
       {id: "steer-a", action: "send", text: "Use this constraint"}];
     handlers.clear();
@@ -126,6 +135,7 @@ test("interactive Pi connects, receives each task once, and reports completion o
     latest = null;
     await handlers.get("session_start")({ reason: "reload" }, ctx);
     await until(() => latest?.tasks?.some(t => t.id === "task-a" && t.status === "completed"));
+    await until(() => footerLabel === "brave-otter");
     assert.equal(latest.tasks.find(t => t.id === "task-b").status, "interrupted");
     assert.equal(sent.length, 5, "Reload must retain task and steering receipts");
     const answer = {id: "reply-original", action: "reply", reply_to: "original", text: "Tests passed",
@@ -154,6 +164,16 @@ test("interactive Pi connects, receives each task once, and reports completion o
       sender: {name: "agy", external: "agy", project: "C:\\Projects\\Alpha"}}];
     await until(() => latest.receipts?.some(r => r.id === "notice-a"));
     assert.match(sent[7].content, /^Anvil agent (task|steering) from External Agent agy\nNo reply needed \(request: notice-a\)\.\n\nBuild finished$/);
+    await handlers.get("session_shutdown")({reason: "fork"}, ctx);
+    sessionId = "fork"; // The fork can inherit the original conversation's entries.
+    commands = [];
+    await handlers.get("session_start")({reason: "fork"}, ctx);
+    await until(async () => {
+      const prompt = {systemPromptOptions: {sections: {}}};
+      await handlers.get("before_agent_start")(prompt, ctx);
+      return prompt.systemPromptOptions.sections.anvil.includes("brave-otter");
+    });
+    assert.equal(footerLabel, undefined, "A fork must use Anvil before it shows the name");
   } finally {
     if (handlers.has("session_shutdown")) await handlers.get("session_shutdown")({ reason: "quit" }, ctx);
     await new Promise(resolve => server.close(resolve));
