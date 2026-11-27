@@ -541,7 +541,7 @@ function core.init()
   end
   for binding, key in pairs {
     up = "up", down = "down", left = "left", right = "right", home = "home", ["end"] = "end",
-    ["return"] = "return", ["keypad enter"] = "keypad enter", escape = "escape",
+    ["return"] = "return", ["keypad enter"] = "keypad enter", escape = "escape", ["alt+shift+r"] = "peek",
     ["ctrl+up"] = "previous_project", ["ctrl+down"] = "next_project",
   } do
     local name = "sidebar:" .. key:gsub(" ", "_")

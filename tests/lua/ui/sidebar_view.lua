@@ -1640,6 +1640,17 @@ test.describe("Sidebar Peek", function()
     test.same(move(view, actions, 10.5), {{0xffffffff, 0}})
   end)
 
+  test.it("peeks at one Pane on request without selecting it or enabling automatic Peek", function()
+    config.sidebar_peek = false
+    local view, actions = sidebar()
+    test.same(move(view, actions, 10, tab("pane-2")), {})
+    view:on_key_pressed("peek")
+    test.same(move(view, actions, 11), {{31, 2}})
+    test.ok(view.focused)
+    test.same(move(view, actions, 12, tab("pane-3")), {{0, 0}})
+    test.same(move(view, actions, 13, tab("pane-2")), {})
+  end)
+
   test.it("keeps the Peek for the selection that Enter starts, also while the cursor's highlight glides", function()
     local config = require "core.config"
     local get_time, transitions, time = system.get_time, config.transitions, 100

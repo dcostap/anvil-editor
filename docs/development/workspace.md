@@ -158,7 +158,7 @@ A Close choice takes the keyboard from the Sidebar. Run the `windows-move` and `
 
 A Peek shows the Sidebar cursor row's content in the Project area while the Sidebar has the keyboard (`SIDEBAR_PEEK`). Cursor moves closer together than 90 ms show only the row where the cursor stops. `config.sidebar_peek` turns Peek on.
 
-It defaults to false. The Sidebar process reads it from `user_settings.lua` at startup. The `peek` probe turns it on.
+It defaults to false. Press Alt+Shift+R to peek at the current row without enabling automatic Peek. Enter selects the row. The Sidebar process reads the automatic Peek setting from `user_settings.lua` at startup. The `peek` probe turns it on.
 
 The Sidebar sends the Project ID, the Pane number (0 for a Project row) and its cursor highlight's place in each frame of its glide. A Dormant Project, or a Project in another Window, gets `0xffffffff`: the shell dims the current frame. The shell configures the target with `render_enabled` and `peek_pane`.
 

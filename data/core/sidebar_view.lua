@@ -200,7 +200,7 @@ function SidebarView:on_focus(focused, refresh_pending, inactive)
     return
   end
   -- The shell ends a Peek when the Sidebar loses the keyboard.
-  self.peek_wanted, self.peek_sent = nil, nil
+  self.peek_wanted, self.peek_sent, self.manual_peek = nil, nil, nil
   -- A hidden Sidebar can still hold the previous Pane report when it gets the keyboard.
   self.focus_pending = focused and refresh_pending or nil
   -- The hours field asks for the keyboard and waits for it. It closes when the Sidebar loses the keyboard.
@@ -494,8 +494,13 @@ end
 
 -- The Peek of the cursor row: a Project id and a Pane number. Zero shows the Selected Project as it is.
 function SidebarView:peek_target()
-  if not config.sidebar_peek or not self.focused or self.hours or self.drag or self.reorder then return 0, 0 end
+  if not config.sidebar_peek and not self.manual_peek then return 0, 0 end
+  if not self.focused or self.hours or self.drag or self.reorder then return 0, 0 end
   local row = self:get_cursor()
+  if self.manual_peek and self.manual_peek ~= row_key(row) then
+    self.manual_peek = nil
+    if not config.sidebar_peek then return 0, 0 end
+  end
   local project = row and row.project
   if not project then return 0, 0 end
   if project.state == "dormant" or (project.id or 0) == 0 then return PEEK_NO_CONTENT, 0 end
@@ -650,6 +655,7 @@ function SidebarView:on_key_pressed(key, repeating)
   local asked = self.unload_ask
   self.unload_ask = nil
   if key == "escape" then self.action("return_focus")
+  elseif key == "peek" then self.manual_peek = row_key(row)
   elseif key == "return" or key == "keypad enter" then self:activate_row(row, true)
   elseif key == "previous_project" or key == "next_project" then
     local step = key == "previous_project" and -1 or 1
