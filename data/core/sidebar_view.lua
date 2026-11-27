@@ -2065,7 +2065,7 @@ function SidebarView:step(dt)
   shown.bottom_h = ease(shown.bottom_h, self.bottom_h, MOVE_RATE * ROW_SPEED)
   shown.search = ease(shown.search, self:search_open() and 1 or 0, SEARCH_RATE, 0.01)
   -- New children keep their full spacing below the header. The next existing row reveals them as it moves down.
-  -- A row that leaves fades where it was.
+  -- Tabs disappear at once so the next Tab can slide into the gap. Other rows fade where they were.
   local old, visuals = self.visuals, {}
   local previous
   -- The dragged Project's rows follow the pointer at once, inside the main list's loaded Projects.
@@ -2124,7 +2124,7 @@ function SidebarView:step(dt)
   end
   if animate then
     for key, visual in pairs(old) do
-      if not visuals[key] and visual.row and visual.alpha > 0.05 then
+      if not visuals[key] and visual.row and visual.row.kind ~= "tab" and visual.alpha > 0.05 then
         leaving[#leaving + 1] = {row = visual.row, area = visual.area, y = visual.y, alpha = visual.alpha * visual.dim}
         moving = true
       end

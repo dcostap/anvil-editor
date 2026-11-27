@@ -1925,6 +1925,25 @@ test.describe("Sidebar motion", function()
     return test.not_nil(find_text(drawn_texts(view), label), label .. " is not drawn").y
   end
 
+  test.it("hides a closed Tab before the next Tab slides into its place", function()
+    with_clock(true, function(advance)
+      local alpha = project(1, "Alpha")
+      alpha.panes = {{id="a1",group=1,name="first.lua"}, {id="a2",group=2,name="closed.lua"},
+        {id="a3",group=3,name="last.lua"}}
+      local view = SidebarView(function() end)
+      view:set_model({alpha})
+      local start = text_y(view, "last.lua")
+      local target = text_y(view, "closed.lua")
+      table.remove(alpha.panes, 2)
+      view:set_model({alpha})
+      advance(1 / 60)
+      local texts = drawn_texts(view)
+      test.is_nil(find_text(texts, "closed.lua"), "The closed Tab still draws over the gap")
+      local y = test.not_nil(find_text(texts, "last.lua")).y
+      test.ok(y < start and y > target, "The next Tab did not slide into the gap")
+    end)
+  end)
+
   test.it("slides a row to its new place when a Project above it loads", function()
     with_clock(true, function(advance)
       local view = SidebarView(function() end)
