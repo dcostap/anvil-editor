@@ -1181,6 +1181,8 @@ test.describe("DiffView batch behavior", function()
     local fold = view.diff_folds_a[1]
     test.not_nil(fold)
     panes.create { factory = function() return view end }
+    view.size.x, view.size.y = 800, 80
+    view:update()
     view.buffer_view_a.buffer:set_selection(fold.hidden_start + 1, 1)
     local line = view.buffer_view_a.buffer:get_selection()
     test.equal(line, fold.hidden_start + 1)
@@ -1198,8 +1200,6 @@ test.describe("DiffView batch behavior", function()
     local _, y2 = view.buffer_view_a:get_line_screen_position(line, 1)
     test.ok(y2 > y1)
 
-    view.buffer_view_a.position.y, view.buffer_view_a.size.y = 0, 80
-    view.buffer_view_b.position.y, view.buffer_view_b.size.y = 0, 80
     view.buffer_view_a:scroll_to_make_visible(7, 1, true)
     test.equal(view.buffer_view_b.scroll.to.y, view.buffer_view_a.scroll.to.y)
   end)

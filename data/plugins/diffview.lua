@@ -540,8 +540,8 @@ function DiffView:new(a, b, compare_type, names)
   end
   self.comparison_message = comparison_rejection(self.side_buffers)
 
-  self.buffer_view_a = TextView(buffer_a)
-  self.buffer_view_b = TextView(buffer_b)
+  self.buffer_view_a = TextView(buffer_a, true)
+  self.buffer_view_b = TextView(buffer_b, true)
   self.mouse_router = MouseRouter(self, function(owner, x, y)
     return owner:mouse_side_at(x, y)
   end)

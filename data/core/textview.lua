@@ -36,7 +36,7 @@ local IME_STATE = {line1 = 0, col1 = 0, line2 = 0, col2 = 0, w = 0, h = 0}
 ---Extends View to provide text editing capabilities including selection,
 ---scrolling, IME support, and rendering with syntax highlighting.
 ---@class core.textview : core.view
----@overload fun(buffer: core.buffer):core.textview
+---@overload fun(buffer: core.buffer, wrap_by_default?: boolean):core.textview
 ---@field super core.view
 ---@field buffer core.buffer
 ---@field font string
@@ -911,7 +911,8 @@ TextView.translate = {
 
 ---Constructor - initializes a Text View.
 ---@param buffer core.buffer Buffer to display
-function TextView:new(buffer)
+---@param wrap_by_default? boolean Use the editor default when omitted.
+function TextView:new(buffer, wrap_by_default)
   TextView.super.new(self)
   self.cursor = "ibeam"
   self.scrollable = true
@@ -996,11 +997,12 @@ function TextView:new(buffer)
   local file_size = tonumber(self.buffer.loaded_file_size)
   local file_is_too_large = max_default_size and file_size
     and file_size > max_default_size
-  local wrapping_enabled = config.plugins.linewrapping.enable_by_default
+  if wrap_by_default == nil then wrap_by_default = config.plugins.linewrapping.enable_by_default end
+  local wrapping_enabled = wrap_by_default
     and not self.buffer.binary and not file_is_too_large
   self:set_wrapping_enabled(wrapping_enabled)
   self.__wrapping_initialized = true
-  if file_is_too_large and config.plugins.linewrapping.enable_by_default
+  if file_is_too_large and wrap_by_default
     and not self.buffer.binary
   then
     core.log_quiet(

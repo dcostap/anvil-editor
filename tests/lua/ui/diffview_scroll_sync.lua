@@ -20,6 +20,27 @@ test.describe("Diff Side scroll synchronization", function()
     config.plugins.diffview.layout = context.layout
   end)
 
+  test.it("wraps both sides by default and keeps a side's choice across layouts", function(context)
+    local text = string.rep("long line ", 80)
+    local view = diffview.open({ contents = {
+      diffview.content.text("before " .. text), diffview.content.text("after " .. text),
+    } }, true)
+    context.view = view
+    view.size.x, view.size.y = 800, 400
+    view:update()
+    local left, right = view.buffer_view_a, view.buffer_view_b
+    test.ok(left:get_visual_row_count_for_line(1) > 1, "left line should wrap")
+    test.ok(right:get_visual_row_count_for_line(1) > 1, "right line should wrap")
+    left:set_wrapping_enabled(false)
+    config.plugins.diffview.layout = "unified"
+    view:update()
+    config.plugins.diffview.layout = "side-by-side"
+    view.size.x = 700
+    view:update()
+    test.equal(left:get_visual_row_count_for_line(1), 1)
+    test.ok(right:get_visual_row_count_for_line(1) > 1)
+  end)
+
   test.it("reveals both sides together after an unfocused comparison receives its layout", function(context)
     local prefix, suffix = {}, {}
     for i = 1, 40 do prefix[i] = "unchanged " .. i end
