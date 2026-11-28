@@ -112,6 +112,7 @@ module.exports = function (pi) {
           : `Reply to this request with anvil_reply (request: ${command.id}).`;
         pi.sendMessage({ customType: "anvil-" + kind, content: `Anvil agent ${kind} from ${label}\n${reference}\n\n${command.text}`, display: true,
           details: { requestId: command.id, replyTo: command.reply_to, from: command.from, sender } }, { triggerTurn: true, deliverAs: "steer" });
+        if (!startsTurn) pi.events.emit("anvil:agent-steer", undefined);
       } else throw new Error("Unknown Pi control operation");
     } catch (error) {
       receipt.status = "failed";

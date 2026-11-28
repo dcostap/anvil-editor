@@ -39,7 +39,7 @@ The result reports `accepted` when Anvil queues the request to the Project Sideb
 
 The result contains an `operation` ID. Poll `operation_read` until its status becomes `ready` or `failed`. Pi readiness includes its exact selected model and thinking level. An optional initial `task` starts only after this check.
 
-Use `agent_send` to steer active work or start a turn when Pi is idle. Steering reaches Pi after the current assistant turn finishes its tool calls, before the next model request. It does not cancel running tools. Messages retain their source Terminal and appear as agent messages, not human messages.
+Use `agent_send` to steer active work or start a turn when Pi is idle. Agent messages and replies release tool waits that support Anvil steering. For example, a foreground bash command can continue in the background. Other tools finish normally before Pi reads the message. Messages retain their source Terminal and appear as agent messages, not human messages.
 
 `agent_send` needs only `terminal` and `text`. Without `instance`, the message goes to the Terminal's current conversation. A named `instance` never reaches a replacement conversation. Without `request_id`, a retry sends the message again; pass one when a retry must not repeat the work. Set `expect_reply: false` for a notice. Pi then sees "No reply needed" instead of the request to reply. `agent_wait` also takes the task without an instance.
 

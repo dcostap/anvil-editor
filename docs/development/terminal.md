@@ -276,7 +276,7 @@ Interactive Pi gets `data/tools/agent-sessions/pi-control.cjs` through the exist
 
 Pi launches require explicit provider, model, and thinking choices.
 
-`agent_send` steers active work or starts a turn when Pi is idle. Steering does not cancel running tools. An idle start has a task result.
+`agent_send` steers active work or starts a turn when Pi is idle. After queuing an agent message or reply for a busy Pi, the preload emits `anvil:agent-steer` on `pi.events`. Tools can use this event to release a wait without cancelling the work. An idle start has a task result.
 
 Steering reports delivery and names the active Anvil task when one exists.
 

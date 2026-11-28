@@ -20,6 +20,7 @@ test("interactive Pi connects, receives each task once, and reports completion o
   const old = process.env.ANVIL_TERMINAL_AGENT_REPORT;
   process.env.ANVIL_TERMINAL_AGENT_REPORT = report;
   const handlers = new Map(), sent = [], deliveries = [], entries = [], servers = [], tools = new Map();
+  const wakeups = [];
   let commands = [], latest, idle = true, aborted = false, footerLabel, sessionId = "original";
   const ctx = {
     mode: "tui", isIdle: () => idle, abort: () => { aborted = true; },
@@ -29,6 +30,7 @@ test("interactive Pi connects, receives each task once, and reports completion o
     ui: { notify() {}, setFooterLabel(text) { footerLabel = text; } },
   };
   const pi = {
+    events: { emit(name) { if (name === "anvil:agent-steer") wakeups.push(sent.at(-1)?.details.requestId); } },
     registerTool(tool) { tools.set(tool.name, tool); },
     on(name, fn) {
       const previous = handlers.get(name);
@@ -90,6 +92,7 @@ test("interactive Pi connects, receives each task once, and reports completion o
     await until(() => latest.receipts?.some(r => r.id === "steer-task"));
     assert.equal(latest.receipts.find(r => r.id === "steer-task").task, "task-a");
     assert.equal(sent[1].customType, "anvil-steering");
+    assert.deepEqual(wakeups, ["steer-task"], "Only a busy recipient releases its waits after delivery");
     assert.equal(deliveries[1].deliverAs, "steer");
     assert.match(sent[1].content, /from calm-heron in Alpha @ Workstation/);
     assert.ok(sent[1].content.includes("steer-task"));
@@ -151,6 +154,7 @@ test("interactive Pi connects, receives each task once, and reports completion o
     commands = [answer, {...answer, id: "reply-other", reply_to: "other"}];
     await until(() => latest.receipts?.some(r => r.id === "reply-other"));
     assert.equal(sent.length, 7, "A repeated reply command must not send the message twice");
+    assert.deepEqual(wakeups, ["steer-task", "steer-a", "steer-b", "reply-other"]);
     commands = [{id: "human-question", action: "human", text: "Check reconnect too", instance: latest.instance}];
     await until(() => latest.receipts?.some(r => r.id === "human-question"));
     assert.equal(latest.receipts.find(r => r.id === "human-question").status, "accepted");
@@ -196,7 +200,7 @@ test("Pi posts typed messages, output, answers and agent messages to Project Cha
       const previous = handlers.get(name);
       handlers.set(name, async (...args) => { await previous?.(...args); return fn(...args); });
     }, registerTool(tool) { tools.set(tool.name, tool); }, registerMcpServer() {}, unregisterMcpServer() {},
-    getThinkingLevel: () => "off", appendEntry() {}, sendMessage() { idle = false; }, sendUserMessage() { idle = false; }};
+    events: {emit() {}}, getThinkingLevel: () => "off", appendEntry() {}, sendMessage() { idle = false; }, sendUserMessage() { idle = false; }};
   const server = http.createServer(async (req, res) => {
     let body = "";
     for await (const chunk of req) body += chunk;
