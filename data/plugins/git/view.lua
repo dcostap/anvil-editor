@@ -21,10 +21,11 @@ local git_graph = require "plugins.git.graph"
 local git_details = require "plugins.git.details"
 local path_tree = require "plugins.path_tree"
 local panes = require "core.panes"
+local popup = require "core.popup"
+local tab_text = require "core.tab"
 
 local GitView = View:extend()
 local FILE_DIFF_LOADING_DELAY = 1
-local HISTORY_DIFF_LIST_RATIO = 0.30
 GitView.view_icon = view_icons.register("git", view_icons.file(".gitignore"))
 
 local function reject_read_only_edit()
@@ -2396,7 +2397,11 @@ function GitView:open_history_diff_view(tab, opts)
   local direction = opts.direction or "right"
   local ratio = opts.ratio
   if ratio == nil and (direction == "left" or direction == "right") then
-    ratio = direction == "left" and 1 - HISTORY_DIFF_LIST_RATIO or HISTORY_DIFF_LIST_RATIO
+    local width = source_pane.size and source_pane.size.x or 0
+    if width <= 0 then width = math.max(self.size.x, core.root_panel.size.x, 1) end
+    local hash_width = style.code_font:get_width("00000000") + 3 * style.padding.x + style.scrollbar_size
+    local list_ratio = math.min(0.5, hash_width / width)
+    ratio = direction == "left" and 1 - list_ratio or list_ratio
   end
   local placed, reason = panes.place(function() return view end, {
     pane = source_pane,
@@ -2535,6 +2540,46 @@ function GitView:clamp_history_scroll(tab)
   list.scroll.to.y = tab.scroll
 end
 
+local function draw_history_label(list, label, x, y)
+  local root, font = core.root_panel, list:get_font()
+  local pad = style.padding.x
+  local width = math.max(1, root.size.x - 2 * pad)
+  local size = font:get_size()
+  local card = list.git_history_label
+  if not card or card.label ~= label or card.width ~= width or card.font ~= font or card.size ~= size then
+    local lines = tab_text.wrap(font, label, width, math.huge)
+    card = { label = label, width = width, font = font, size = size, lines = lines,
+      w = math.min(width, font:get_width(label)) + 2 * pad }
+    list.git_history_label = card
+  end
+  local h = list:get_line_height()
+  x, y = popup.place(root, x - pad, y, card.w, #card.lines * h)
+  renderer.draw_rect(x, y, card.w, #card.lines * h, style.background2)
+  for i, text in ipairs(card.lines) do
+    renderer.draw_text(font, text, x + pad, y + (i - 1) * h + (h - font:get_height()) / 2, style.text)
+  end
+end
+
+function GitView:history_overflow_label(list)
+  if core.active_view ~= list then return end
+  local line = list.buffer:get_selection()
+  local meta = list.git_commit_line_meta and list.git_commit_line_meta[line]
+  if not meta or meta.role ~= "commit" then return end
+  local lx, ly = list:get_line_screen_position(line)
+  if ly < list.position.y or ly >= list.position.y + list.size.y then return end
+  local _, _, scrollbar = list.v_scrollbar:get_track_rect()
+  local right = list.position.x + list.size.x - (scrollbar or 0)
+  local stop = list:get_line_hint_text_end_x(line, lx)
+  local hint = list:get_line_hint(line)
+  if hint then stop = stop + list:get_line_hint_gap(line, hint) + list:measure_line_hint_segments(hint) + style.padding.x end
+  if lx >= list.position.x and stop <= right then return end
+  if not meta.full_label then
+    meta.full_label = meta.text .. (meta.author ~= "" and "   " .. meta.author or "")
+      .. (meta.date ~= "" and "   " .. meta.date or "")
+  end
+  return meta.full_label, math.max(list.position.x, lx), ly
+end
+
 function GitView:draw_history_tab(tab, x, y)
   local top = self:history_commits_y()
   local list = self:pane_view("history-list")
@@ -2542,6 +2587,8 @@ function GitView:draw_history_tab(tab, x, y)
   list.size.x, list.size.y = math.max(0, self.position.x + self.size.x - x - style.padding.x),
     self.position.y + self.size.y - top - style.padding.y
   list:draw()
+  local label, lx, ly = self:history_overflow_label(list)
+  if label then core.root_panel:defer_draw(draw_history_label, list, label, lx, ly) end
 end
 
 function GitView:layout_diff_tab(tab, x)

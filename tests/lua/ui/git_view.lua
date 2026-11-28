@@ -817,12 +817,24 @@ test.describe("Git View command", function()
     test.ok(history_pane ~= diff_pane)
     panes.focus(history_pane)
     history_view:focus_pane_view("history-list")
+    history_view:update()
+    local list = history_view:pane_view("history-list")
+    list.size.x, list.size.y = style.code_font:get_width("a"), 600
+    test.equal(core.active_view, list)
+    test.equal(list.buffer:get_selection(), 1)
+    test.equal(list.git_commit_line_meta[1].text, "a  First")
+    list.scroll.y, list.scroll.to.y = 0, 0
+    test.equal(history_view:history_overflow_label(list), "a  First")
+    list.size.x = 800
+    test.equal(history_view:history_overflow_label(list), nil)
     test.ok(command.perform("core:activate_point_of_interest"))
     test.equal(panes.active(), diff_pane)
     test.equal(diff_pane.current_view, initial_diff)
     test.equal(core.active_view, initial_diff:get_focus_view())
+    list.size.x = style.code_font:get_width("a")
+    test.equal(history_view:history_overflow_label(list), nil)
     local _, split = layout.find(history_pane.group.root, history_pane)
-    test.equal(split.ratio, 0.3)
+    test.ok(split.ratio * 800 < style.code_font:get_width("00000000000000000000") + style.padding.x * 5)
     file_at_calls = 0
 
     history_view:on_mouse_pressed("left", 10, history_view:history_commits_y() + history_view:row_height() + 1, 1)
