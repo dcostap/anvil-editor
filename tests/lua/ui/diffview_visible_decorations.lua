@@ -74,6 +74,35 @@ test.describe("Diff View visible decorations", function()
     for _, view in ipairs(context.views) do view:on_close() end
   end)
 
+  test.it("keeps a scrolled decoration inside its Diff Side", function(context)
+    local view = open_diff(context, "before", string.rep("after", 200))
+    config.plugins.diffview.layout = "side-by-side"
+    view:update()
+    local right = view.buffer_view_b
+    right.scroll.x, right.scroll.to.x = 200, 200
+    local marker = { 248, 12, 155, 255 }
+    local x = math.floor(right:get_line_screen_position(1))
+    local y = math.floor(right.position.y + right.size.y / 2)
+    local window = renwindow.create("diff-side-clip", 800, 300)
+    local draw = right.draw
+    right.draw = function(side)
+      draw(side)
+      renderer.draw_rect(x, y, side.position.x - x + 10, 3, marker)
+    end
+    local base = core.clip_rect_stack[1]
+    core.clip_rect_stack[1] = { 0, 0, 800, 300 }
+    renderer.begin_frame(window)
+    local ok, err = pcall(view.draw, view)
+    renderer.end_frame()
+    core.clip_rect_stack[1] = base
+    local outside = renwindow.get_color(window, x + 1, y + 1)
+    local inside = renwindow.get_color(window, math.floor(right.position.x + 5), y + 1)
+    renwindow.close(window)
+    test.ok(ok, err)
+    test.equal(inside[1], marker[1])
+    test.not_ok(outside[1] == marker[1] and outside[2] == marker[2], "right decoration leaked into the left side")
+  end)
+
   test.it("submits visible connectors without off-screen polygons after scrolling", function(context)
     local view = open_diff(context, fixture())
     for _, line in ipairs { 18, 118, 218 } do

@@ -175,6 +175,7 @@ local CARET_LAYER_VIEWS, CARET_LAYER_OVERLAYS, CARET_LAYER_DEFERRED, CARET_LAYER
 ---Submit the focused keyboard caret for global drawing.
 function RootPanel:submit_keyboard_caret(target)
   target.layer = self.caret_layer or CARET_LAYER_TOP
+  target.clip = core.clip_rect_stack[#core.clip_rect_stack]
   target.trail_color = target.trail_color or style.caret_trail or target.color
   local previous = self.caret_renderer.previous_target
   if previous and previous.owner ~= target.owner then
@@ -202,6 +203,10 @@ local function end_caret_layer(self)
 end
 
 function RootPanel:draw_keyboard_caret()
+  local target = self.caret_renderer.target
+  local clip = target and target.clip
+  local restore_clip = clip and clip ~= core.clip_rect_stack[#core.clip_rect_stack]
+  if restore_clip then core.push_clip_rect(table.unpack(clip)) end
   local animating = self.caret_renderer:draw(
     system.get_time(),
     config.animated_caret_animation_length,
@@ -215,6 +220,7 @@ function RootPanel:draw_keyboard_caret()
     config.animated_caret_distance_max,
     self.size.y
   )
+  if restore_clip then core.pop_clip_rect() end
   if animating then core.redraw = true end
 end
 

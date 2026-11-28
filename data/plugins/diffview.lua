@@ -2494,6 +2494,12 @@ function DiffView:update()
   perf_end("diffview_update", started, scope)
 end
 
+local function draw_diff_side(side, scope_name)
+  core.push_clip_rect(side.position.x, side.position.y, side.size.x, side.size.y)
+  profile_textview_method(side, side.draw, scope_name)
+  core.pop_clip_rect()
+end
+
 function DiffView:draw()
   local started, scope = perf_begin("diffview_draw")
   local chrome_started, chrome_scope = perf_begin("diffview_draw_chrome")
@@ -2534,8 +2540,8 @@ function DiffView:draw()
   if self.unified then
     profile_textview_method(self.unified_view, self.unified_view.draw, "diffview_unified_draw")
   else
-    profile_textview_method(self.buffer_view_a, self.buffer_view_a.draw, "diffview_left_draw")
-    profile_textview_method(self.buffer_view_b, self.buffer_view_b.draw, "diffview_right_draw")
+    draw_diff_side(self.buffer_view_a, "diffview_left_draw")
+    draw_diff_side(self.buffer_view_b, "diffview_right_draw")
     self:draw_divider_changes()
     self:draw_scrollbar()
   end

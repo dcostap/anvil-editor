@@ -103,6 +103,23 @@ test.describe("Keyboard caret layers", function()
       "the menu must cover the keyboard caret at their overlapping point")
   end)
 
+  test.it("clips a deferred caret to the region that submitted it", function(context)
+    local root, window = core.root_panel, context.window
+    core.active_view = nil
+    root:defer_draw(function()
+      renderer.draw_rect(10, 10, 60, 60, style.background)
+      core.push_clip_rect(22, 30, 20, 20)
+      root:submit_keyboard_caret {
+        x = 20, y = 20, width = 4, height = 20, color = style.caret, owner = root,
+      }
+      core.pop_clip_rect()
+    end)
+    render(root, window)
+    test.ok(matches_color(renwindow.get_color(window, 23, 32), style.caret))
+    test.not_ok(matches_color(renwindow.get_color(window, 21, 32), style.caret))
+    test.not_ok(matches_color(renwindow.get_color(window, 23, 28), style.caret))
+  end)
+
   test.it("draws a focused popup caret above its popup", function(context)
     local root, window = core.root_panel, context.window
     local popup_color = { 24, 193, 120, 255 }
