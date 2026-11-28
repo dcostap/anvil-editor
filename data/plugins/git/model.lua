@@ -859,7 +859,11 @@ function Model:load_file_history(tab, callback)
       notify(nil, local_err)
     end
     if page and page.commits then
-      if replace_existing then tab.commits = {} end
+      if replace_existing then
+        -- The page replaces committed revisions. The pending local comparison owns the first row.
+        local first = tab.commits[1]
+        tab.commits = first and first.kind == "local_changes" and { first } or {}
+      end
       for _, commit in ipairs(page.commits) do
         commit.kind = commit.kind or "commit"
         commit.short_hash = commit.hash and commit.hash:sub(1, 8) or ""
@@ -930,9 +934,6 @@ function Model:refresh_local_changes_revision(tab, callback)
   local function compare(current, head)
     tab.local_changes_error = nil
     tab.history_head_text = head
-    for index = #tab.commits, 1, -1 do
-      if tab.commits[index].kind == "local_changes" then table.remove(tab.commits, index) end
-    end
     local context = tab.history_context
     local changed
     if context and context.type == "selection" then
@@ -940,7 +941,12 @@ function Model:refresh_local_changes_revision(tab, callback)
     else
       changed = current ~= head
     end
-    if changed then
+    local had_local = tab.commits[1] and tab.commits[1].kind == "local_changes"
+    if had_local and not changed then
+      table.remove(tab.commits, 1)
+      apply_commit_anchor(tab)
+      tab.selected_commit = math.min(tab.selected_commit, math.max(1, #tab.commits))
+    elseif changed and not had_local then
       table.insert(tab.commits, 1, {
         kind = "local_changes",
         subject = "Local Changes",

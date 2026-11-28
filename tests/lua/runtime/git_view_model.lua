@@ -1082,6 +1082,7 @@ test.describe("plugins.git.model", function()
 
   test.test("keeps a Local Changes Revision and exposes a HEAD read error", function()
     local head_reads = 0
+    local finish_read
     local backend = fake_backend("", log_output())
     backend.file_at = function(repo, rev, relpath, opts, callback)
       if rev == "HEAD" then
@@ -1089,7 +1090,7 @@ test.describe("plugins.git.model", function()
         if head_reads == 1 then
           callback("committed\n", nil)
         else
-          callback(nil, { kind = "exit", message = "HEAD read failed" })
+          finish_read = callback
         end
       else
         callback("historical\n", nil)
@@ -1105,7 +1106,9 @@ test.describe("plugins.git.model", function()
     local tab = model:open_file_history("src/history-error.lua")
     test.equal(tab.commits[1].kind, "local_changes")
 
-    model:load_file_history(tab)
+    model:refresh_log()
+    test.equal(tab.commits[1].kind, "local_changes")
+    finish_read(nil, { kind = "exit", message = "HEAD read failed" })
 
     local has_local_changes = false
     for _, commit in ipairs(tab.commits) do
