@@ -41,7 +41,7 @@ The result contains an `operation` ID. Poll `operation_read` until its status be
 
 Use `agent_send` to steer active work or start a turn when Pi is idle. Agent messages and replies release tool waits that support Anvil steering. For example, a foreground bash command can continue in the background. Other tools finish normally before Pi reads the message. Messages retain their source Terminal and appear as agent messages, not human messages.
 
-`agent_send` needs only `terminal` and `text`. Without `instance`, the message goes to the Terminal's current conversation. A named `instance` never reaches a replacement conversation. Without `request_id`, a retry sends the message again; pass one when a retry must not repeat the work. Set `expect_reply: false` for a notice. Pi then sees "No reply needed" instead of the request to reply. `agent_wait` also takes the task without an instance.
+`agent_send` needs only `terminal` and `text`. Without `instance`, the message goes to the Terminal's current conversation. A named `instance` never reaches a replacement conversation. Without `request_id`, a retry sends the message again; pass one when a retry must not repeat the work. If you need a reply, ask for it in the message. `agent_wait` also takes the task without an instance.
 
 Use `agent_read` or `agent_wait` with the returned task ID. Completion follows Pi's `agent_settled` event, after retries and automatic recovery. Results include the final assistant text and a truncation flag when necessary.
 

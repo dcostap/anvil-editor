@@ -226,7 +226,6 @@ function M.new(server, directory)
     -- A message to the agent gets a request ID, so its answer can name it.
     if from.kind ~= "self" then
       message.request = "r" .. net.random_token():sub(1, 15)
-      if params.expect_reply == false then message.expect_reply = false end
     end
     -- The agent's answer to an agent is an agent message too, and names that agent.
     local to, kind = {name = agent.name, external = agent.name}, from.kind

@@ -108,8 +108,7 @@ module.exports = function (pi) {
           if (sender.machine) label += ` @ ${clean(sender.machine)}`;
         }
         const reference = isReply ? `In reply to request: ${command.reply_to}.`
-          : command.expect_reply === false ? `No reply needed (request: ${command.id}).`
-          : `Reply to this request with anvil_reply (request: ${command.id}).`;
+          : `Request: ${command.id}`;
         pi.sendMessage({ customType: "anvil-" + kind, content: `Anvil agent ${kind} from ${label}\n${reference}\n\n${command.text}`, display: true,
           details: { requestId: command.id, replyTo: command.reply_to, from: command.from, sender } }, { triggerTurn: true, deliverAs: "steer" });
         if (!startsTurn) pi.events.emit("anvil:agent-steer", undefined);

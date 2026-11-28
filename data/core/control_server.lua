@@ -188,7 +188,7 @@ function M:external(client, name, args, source, tool_result, control)
     local sender = control and control:sender(client.caller, args.from_agent)
       or {terminal = client.caller, external = args.from_agent}
     local terminal = sender.terminal ~= "local" and sender.terminal or nil
-    method, params = "external.post", {agent = args.agent, text = args.text, expect_reply = args.expect_reply,
+    method, params = "external.post", {agent = args.agent, text = args.text,
       from = {kind = "agent", name = sender.external or terminal and agent_name.for_terminal(terminal) or nil,
         terminal = terminal, project = sender.project}}
   else
@@ -214,7 +214,7 @@ function M:external(client, name, args, source, tool_result, control)
     if not success or type(value) ~= "table" then return tool_result(false, value or "The Machine did not answer") end
     if name == "agent_send" then
       value = {agent = args.agent, task = value.request, status = "delivered"}
-      if source and not source.external and args.expect_reply ~= false then
+      if source and not source.external then
         self:follow_reply(source, {external = args.agent, project = path}, value.task,
           external_reply_route(machine, path, args.agent, value.task))
       end

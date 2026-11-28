@@ -502,10 +502,6 @@ test.describe("External Agents through MCP", function()
     test.equal(received.id, sent.task)
     test.equal(received.sender.name, agent)
     test.equal(received.sender.external, agent)
-    local notice = tool(context, "agent_send", {terminal = "pi-terminal", text = "FYI", expect_reply = false})
-    test.equal(pi_commands(context, {receipts = {{id = sent.task, status = "accepted", task = sent.task}}})[1].expect_reply,
-      false)
-    test.not_equal(notice.task, sent.task)
 
     pi_commands(context, {receipts = {{id = sent.task, status = "completed", result = "Busy with the parser"}}})
     local page = tool(context, "external_agent", {action = "wait", agent = agent, after = first.cursor})

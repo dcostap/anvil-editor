@@ -68,9 +68,9 @@ tool("snooze", "Set or remove Anvil's Snooze for a Terminal's Pane. Omit pane an
   {action = choice("set", "remove"), pane = id, terminal = id,
     seconds = {type = "integer", minimum = 1, maximum = 31536000}, request_id = id},
   {"action", "request_id"}, false)
-tool("agent_send", "Send a message to a Pi conversation (terminal) or to an External Agent (agent, its name). Steers active work or starts a turn when idle. Omit instance to use the Terminal's current conversation. A request_id makes retries safe. Set expect_reply=false for a notice that needs no reply. An External Agent sets from_agent to its registered name in this Project, so a Pi's reply reaches its thread. Returns a task ID, not a completed answer.",
+tool("agent_send", "Send a message to a Pi conversation (terminal) or to an External Agent (agent, its name). Steers active work or starts a turn when idle. Omit instance to use the Terminal's current conversation. A request_id makes retries safe. An External Agent sets from_agent to its registered name in this Project, so a Pi's reply reaches its thread. Returns a task ID, not a completed answer.",
   {terminal = id, agent = string_schema(64), instance = id, text = string_schema(32768), request_id = id,
-    expect_reply = {type = "boolean"}, from_agent = string_schema(64)},
+    from_agent = string_schema(64)},
   {"text"}, false)
 tool("agent_read", "Read Pi status, live activity, parallel tools, session_file, or a saved task result. Omit instance to read the Terminal's current conversation. Activity includes command/path details and start times. Set include_activity=false for status only. Disconnected activity is stale; a finished tool call does not prove its background command finished.",
   {terminal = id, instance = id, task = id, include_activity = {type = "boolean"}}, {"terminal"}, true)
@@ -544,8 +544,7 @@ function M:send(args, caller, action, sender)
   -- An External Agent has no Terminal: its message says that it names itself.
   if type(sender.external) == "string" then sender.name = sender.external
   else sender.name = sender.terminal ~= "local" and agent_name.for_terminal(sender.terminal) or nil end
-  return self:queue_agent_command(args, {action = action, text = args.text, from = caller or "local", sender = sender,
-    expect_reply = args.expect_reply})
+  return self:queue_agent_command(args, {action = action, text = args.text, from = caller or "local", sender = sender})
 end
 
 function M:deliver_agent_reply(target, sender, task, text)

@@ -48,7 +48,7 @@ The server keeps at most 16 searches. A new search ends the oldest. A read that 
 
 `external.read {project, agent, after, wait, listen, reply_to, timeout_ms}` gives the messages after `after`, the `cursor`, the thread's last `seq`, `listening` and `read`. It does not create threads. `listen` is the agent's own read: it skips the agent's own messages and marks the agent as listening. The messages that it returns count as read, so `read` becomes its cursor. `reply_to` gives the messages that answer one request. With `wait`, an empty read waits 25 seconds for a message, or `timeout_ms` up to 3 minutes. A change of `listening` or `read` also answers the waits of other readers, so a View shows it at once.
 
-`external.post {project, agent, text, from, reply_to, expect_reply}` adds a message and answers the waits. A message from anyone but the agent gets a `request` ID. `external.list {project}` gives the agents. Posting, registering, and listening need Full control. Run `runtime/machine_external.lua`, `ui/control_transport.lua`, and `ui/external_agent_view.lua` after changes.
+`external.post {project, agent, text, from, reply_to}` adds a message and answers the waits. A message from anyone but the agent gets a `request` ID. `external.list {project}` gives the agents. Posting, registering, and listening need Full control. Run `runtime/machine_external.lua`, `ui/control_transport.lua`, and `ui/external_agent_view.lua` after changes.
 
 Run `runtime/machine_serve.lua` and the `launch-machine-server` shell probe after changes. It listens on loopback only. At start it writes `USERDIR/machine/server.json` with its port, token, process ID, Machine ID and epoch.
 

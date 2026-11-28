@@ -163,11 +163,11 @@ test("interactive Pi connects, receives each task once, and reports completion o
     await until(() => latest.chat?.some(m => m.text === "Reconnect works"));
     assert.equal(latest.chat.find(m => m.text === "Reconnect works").reply_to, "human-question");
     assert.equal(deliveries[6].deliverAs, "steer");
-    // An External Agent names itself. A notice asks for no reply.
-    commands = [{id: "notice-a", action: "send", text: "Build finished", expect_reply: false,
+    // Show the sender and request ID without telling Pi whether to reply.
+    commands = [{id: "notice-a", action: "send", text: "Build finished",
       sender: {name: "agy", external: "agy", project: "C:\\Projects\\Alpha"}}];
     await until(() => latest.receipts?.some(r => r.id === "notice-a"));
-    assert.match(sent[7].content, /^Anvil agent (task|steering) from External Agent agy\nNo reply needed \(request: notice-a\)\.\n\nBuild finished$/);
+    assert.match(sent[7].content, /^Anvil agent (task|steering) from External Agent agy\nRequest: notice-a\n\nBuild finished$/);
     await handlers.get("session_shutdown")({reason: "fork"}, ctx);
     sessionId = "fork"; // The fork can inherit the original conversation's entries.
     commands = [];

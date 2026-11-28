@@ -25,7 +25,7 @@ const server = http.createServer(async (req, res) => {
       if (messages.some(m => m.role === "tool" && text(m.content).includes("Reply recorded"))) {
         answer = "ANVIL_CHILD_RESULT";
       } else {
-        const request = user.match(/Reply to this request with anvil_reply \(request: ([a-f0-9]+)\)\.\s*ANVIL_EXPLICIT_TASK/)?.[1];
+        const request = user.match(/Request: ([a-f0-9]+)\s*ANVIL_EXPLICIT_TASK/)?.[1];
         if (!request) throw new Error("No request ID for the explicit reply");
         name = "anvil_reply"; args = {request, text: "ANVIL_EXPLICIT_ANSWER"};
       }
