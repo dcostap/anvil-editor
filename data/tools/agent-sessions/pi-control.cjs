@@ -23,7 +23,8 @@ module.exports = function (pi) {
   // Project Chat messages that Anvil has not acknowledged. `request` is the message that the current run answers.
   const chat = [];
   let request;
-  let instance, agentName, usedMcp, footerLabel;
+  let instance, replyChannel, agentName, usedMcp, footerLabel;
+  const moveKey = Symbol.for("pi.sessionMove");
   const receipts = new Map(), tasks = new Map();
   const reports = new Map();
 
@@ -60,6 +61,9 @@ module.exports = function (pi) {
 
   function receive(command, endpoint) {
     if (!command || typeof command.id !== "string" || command.id.length > 128) return;
+    // The move has copied the old file. Leave this reply in the server queue for the new session.
+    const move = process[moveKey];
+    if (command.action === "reply" && move && move.source === ctx.sessionManager.getSessionFile()) return;
     if (receipts.has(command.id)) return;
     if (receipts.size >= LIMIT) return; // Admission uses the capacity reported in the same exchange.
     const receipt = { id: command.id, status: "accepted", endpoint };
@@ -178,7 +182,7 @@ module.exports = function (pi) {
       const posts = file !== hostDiscovery ? undefined : chat.filter(m => (room -= Buffer.byteLength(m.text) + 512) >= 0);
       const response = await fetch(next.url + "/agent", { method: "POST", redirect: "error",
         headers: { Authorization: "Bearer " + next.token, "Content-Type": "application/json" },
-        body: JSON.stringify({ instance, session: ctx.sessionManager.getSessionFile(), chat: posts?.slice(0, 16),
+        body: JSON.stringify({ instance, reply_channel: replyChannel, session: ctx.sessionManager.getSessionFile(), chat: posts?.slice(0, 16),
           model: ctx.model && { provider: ctx.model.provider, id: ctx.model.id },
           thinking: pi.getThinkingLevel(), busy: !ctx.isIdle(), mcp: Boolean(connection),
           capabilities: {transcript: true, activity: true}, activity: inspect.activity(ctx),
@@ -234,6 +238,9 @@ module.exports = function (pi) {
     if (context.mode !== "tui" || typeof pi.registerMcpServer !== "function") return;
     ctx = context;
     instance = randomUUID();
+    const move = process[moveKey];
+    replyChannel = (move && move.destination === ctx.sessionManager.getSessionFile() && move.state.get("anvil-replies")) || randomUUID();
+    move?.state.delete("anvil-replies");
     agentName = undefined;
     usedMcp = typeof ctx.ui?.setFooterLabel === "function" && ctx.sessionManager.getEntries().some(entry =>
       entry.type === "custom" && entry.customType === MCP_USED && entry.data === ctx.sessionManager.getSessionId());
@@ -300,6 +307,8 @@ module.exports = function (pi) {
     save();
   });
   pi.on("session_shutdown", async () => {
+    const move = process[moveKey];
+    if (ctx && move && move.source === ctx.sessionManager.getSessionFile()) move.state.set("anvil-replies", replyChannel);
     stopped = true;
     usedMcp = false;
     updateFooter();

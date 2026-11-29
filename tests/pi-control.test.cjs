@@ -168,6 +168,18 @@ test("interactive Pi connects, receives each task once, and reports completion o
       sender: {name: "agy", external: "agy", project: "C:\\Projects\\Alpha"}}];
     await until(() => latest.receipts?.some(r => r.id === "notice-a"));
     assert.match(sent[7].content, /^Anvil agent (task|steering) from External Agent agy\nRequest: notice-a\n\nBuild finished$/);
+    const channel = latest.reply_channel, oldInstance = latest.instance;
+    process[Symbol.for("pi.sessionMove")] = {source: "test.jsonl", destination: "moved.jsonl", state: new Map()};
+    await handlers.get("session_shutdown")({reason: "resume"}, ctx);
+    ctx.sessionManager.getSessionFile = () => "moved.jsonl";
+    commands = [];
+    handlers.clear();
+    require("../data/tools/agent-sessions/pi-control.cjs")(pi);
+    await handlers.get("session_start")({reason: "resume"}, ctx);
+    await until(() => latest.instance !== oldInstance);
+    assert.ok(channel);
+    assert.equal(latest.reply_channel, channel);
+    delete process[Symbol.for("pi.sessionMove")];
     await handlers.get("session_shutdown")({reason: "fork"}, ctx);
     sessionId = "fork"; // The fork can inherit the original conversation's entries.
     commands = [];
@@ -178,7 +190,9 @@ test("interactive Pi connects, receives each task once, and reports completion o
       return prompt.systemPromptOptions.sections.anvil.includes("brave-otter");
     });
     assert.equal(footerLabel, undefined, "A fork must use Anvil before it shows the name");
+    assert.notEqual(latest.reply_channel, channel);
   } finally {
+    delete process[Symbol.for("pi.sessionMove")];
     if (handlers.has("session_shutdown")) await handlers.get("session_shutdown")({ reason: "quit" }, ctx);
     await new Promise(resolve => server.close(resolve));
     if (old === undefined) delete process.env.ANVIL_TERMINAL_AGENT_REPORT;

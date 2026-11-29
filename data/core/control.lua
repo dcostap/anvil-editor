@@ -428,6 +428,7 @@ local activity_schema = object({
 
 function M:exchange(terminal, report)
   check(id, report.instance, "Pi instance")
+  if report.reply_channel ~= nil then check(id, report.reply_channel, "Pi reply channel") end
   assert(type(report.receipts) == "table" and #report.receipts <= 256, "Invalid receipts")
   assert(type(report.tasks) == "table" and #report.tasks <= 32, "Invalid tasks")
   if report.activity then check(activity_schema, report.activity, "activity") end
@@ -437,7 +438,15 @@ function M:exchange(terminal, report)
   assert(report.transcripts == nil or type(report.transcripts) == "table" and #report.transcripts <= 1, "Invalid transcripts")
   local peer = self.peers[terminal]
   if not peer or peer.instance ~= report.instance then
-    peer = {instance = report.instance, commands = {}, receipts = {}, tasks = {}, transcripts = {}}
+    local previous = peer
+    peer = {instance = report.instance, reply_channel = report.reply_channel, commands = {}, receipts = {}, tasks = {}, transcripts = {}}
+    -- Only a session move keeps the reply channel. Do not transfer sends, reads or interrupts.
+    if previous and peer.reply_channel and previous.reply_channel == peer.reply_channel then
+      peer.waited_replies, peer.order = previous.waited_replies, previous.order
+      for key, command in pairs(previous.commands) do
+        if command.action == "reply" then peer.commands[key] = command end
+      end
+    end
     self.peers[terminal] = peer
     core.log_quiet("Control: Pi connected Terminal=%s instance=%s", terminal, report.instance)
   end

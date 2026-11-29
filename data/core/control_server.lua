@@ -125,7 +125,11 @@ function M:follow_reply(source, target, task, route)
   local function stopped()
     if source.external then return not self.listener or system.get_time() > source.deadline end
     local peer = source.control.peers[source.terminal]
-    if not self.listener or not peer or peer.instance ~= source.instance or system.get_time() - peer.seen >= 10 then return true end
+    if not self.listener or not peer or system.get_time() - peer.seen >= 10 then return true end
+    if peer.instance ~= source.instance then
+      if not source.reply_channel or peer.reply_channel ~= source.reply_channel then return true end
+      source.instance = peer.instance
+    end
     for _, waited in ipairs(peer.waited_replies or {}) do if waited == task then return true end end
     return false
   end
@@ -388,7 +392,7 @@ end
 function M:hub_tool(client, request, args, name, tool_result, control, external_source)
   local hub, projects = self.hub, require "core.machine_project"
   local peer = control and control.peers[client.caller]
-  local source = peer and {terminal = client.caller, instance = peer.instance, control = control}
+  local source = peer and {terminal = client.caller, instance = peer.instance, reply_channel = peer.reply_channel, control = control}
   local target, route, sender_project
   client.observe = function(value)
     local follower = not args.agent and (external_source or source)
