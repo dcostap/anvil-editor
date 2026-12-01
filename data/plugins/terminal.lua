@@ -1994,6 +1994,8 @@ function TerminalView:on_drop(drop)
       if file then
         files[#files + 1] = {name = common.basename(path), bytes = file:read("*a")}
         file:close()
+      elseif info and info.type == "dir" then
+        core.warn("Terminal: a folder cannot go to the Machine: %s", path)
       else
         core.warn("Terminal: only files up to 16 MiB can go to the Machine: %s", path)
       end

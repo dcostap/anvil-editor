@@ -358,6 +358,19 @@ test.describe("Terminal on a Machine", function()
     common.rm(common.dirname(path), true)
   end)
 
+  test.it("says that a dropped folder cannot go to the Machine", function(context)
+    local view = open(context, {})
+    local folder = context.root .. PATHSEP .. "here" .. PATHSEP .. "folder"
+    test.ok(common.mkdirp(folder))
+    local warnings, warn = {}, core.warn
+    core.warn = function(fmt, ...) warnings[#warnings + 1] = string.format(fmt, ...) end
+    local ok, dropped = pcall(view.on_drop, view, { files = { folder }, text = "" })
+    core.warn = warn
+    test.ok(ok, dropped)
+    test.equal(#warnings, 1)
+    test.ok(warnings[1]:find("folder", 1, true) and not warnings[1]:find("MiB", 1, true), warnings[1])
+  end)
+
   test.it("closes a busy session without a question while another device shows it, and keeps its shell", function(context)
     -- The shell's child process keeps the session busy.
     config.plugins.terminal.shell = [[cmd.exe /d /c ping -n 600 127.0.0.1]]

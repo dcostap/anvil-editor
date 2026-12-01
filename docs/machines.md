@@ -343,7 +343,8 @@ Pi runs in a Terminal Session on the Machine, so its tools act on that Machine. 
 These features act on the local PC by nature. For a Project on another Machine:
 
 - **The clipboard works as usual.** Buffers are local, so copy and paste move local text. A Terminal program's clipboard write goes to the Controller's clipboard.
-- **These do nothing and show a short message:** native file dialogs, drag and drop of files from the local PC, and Show in File Explorer. Menus hide Open with the default app. Anvil's own pickers, such as File Search, still work, because they read the Machine's file list.
+- **Some drops upload this PC's files to the Machine.** A file dropped on a Terminal goes to the Machine's temporary folder, and the Terminal types its path. A file dropped on a Markdown note goes to the note's attachment folder. Folders do not upload. Each file can be up to 16 MiB.
+- **These do nothing and show a short message:** native file dialogs and Show in File Explorer. Menus hide Open with the default app. Anvil's own pickers, such as File Search, still work, because they read the Machine's file list.
 
 ### Disconnects
 
