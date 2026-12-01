@@ -302,6 +302,8 @@ A layout change matches the Pane ID before the file or Terminal Session. Navigat
 
 A remote reopen reuses the matching Snoozed Pane. If the Sidebar still has a future deadline, the Project asks it to remove the Snooze. The Project waits for the saved deadline to clear before applying the layout.
 
+An unfocused window runs only background threads, starting 5 seconds after its last redraw. A remote Terminal on another monitor must still show its output. So `core.machine_terminal` and the Machine Client run their loops in background threads. Output then wakes the window, as local Terminal output does. The `launch-machine-unfocused` shell probe checks this on a private desktop, where the window has no focus.
+
 Run `runtime/machine_terminal.lua`, `ui/machine_terminal.lua` and `ui/project_sidebar.lua` after changes. The runtime test uses a real host and a real server that shares the test's user folder. The UI test gives the server its own user folder.
 
 Run `runtime/machine_serve.lua`, `runtime/machine_client.lua`, `runtime/machine_buffer.lua`, `anvil:machine-frame` and `anvil:launch-mode` after changes. Tests that need a fixed port must try ports until one opens: Windows reserves whole port ranges, and `get_port()` returns the requested port. Pass one file to each `--test-args`: the runner reads only the first path.

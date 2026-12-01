@@ -1,6 +1,8 @@
 -- A Terminal Session on another Machine. Its native session (`terminal_native.new {remote = true}`) reads and writes
 -- a local pipe as if a host were there. This module carries the pipe's records through the Machine's Terminal
 -- service (`core.serve_terminal`). After a disconnect, it attaches again, and the session gets a new snapshot.
+-- Its threads are background threads: an unfocused window runs only those, and a visible Terminal must still show
+-- its output.
 local core = require "core"
 local common = require "core.common"
 
@@ -34,7 +36,7 @@ end
 local function carry(remote, link, link_id)
   -- `ended`: the Machine's link ended. `closed`: the session closed its pipe.
   local client, ended, closed = remote.client, false, false
-  core.add_thread(function()
+  core.add_background_thread(function()
     while not ended and not closed do
       local err, result, bytes = call(client, "terminal.read", {link = link_id})
       if ended or closed then return end
@@ -91,7 +93,7 @@ local TRANSPORT = {offline = true, disconnected = true}
 -- answers, and whose `error` names why the session ended or did not start.
 function machine_terminal.connect(client, session, id, start, workspace_restore, pane)
   local remote = {client = client, session = session, id = id, pane = pane}
-  core.add_thread(function()
+  core.add_background_thread(function()
     local attached = false
     while session:wanted_size() and client.state ~= "closed" do
       if client.state ~= "ready" then
@@ -183,7 +185,7 @@ end
 function machine_terminal.sessions(client, project)
   if watched == client then return listed end
   watched, listed, closing = client, nil, {}
-  core.add_thread(function()
+  core.add_background_thread(function()
     -- The Machine's revision of the last list, for this connection only.
     local known, connection
     while watched == client and client.state ~= "closed" do

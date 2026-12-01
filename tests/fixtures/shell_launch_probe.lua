@@ -132,6 +132,16 @@ if path:match("/driver$") then
     return close_shell(shell, "Machine Project")
    end
 
+   if action == "launch-machine-unfocused" then
+    local shell = launch(root .. "/Project")
+    wait(function() return ready("a")[1] end, 30)
+    wait(function() return ready("m")[1] end, 60, "the Machine Project did not load")
+    local result = wait(function() return load("m-unfocused") end, 90, "the Machine Terminal check did not finish")
+    assert(result.ok, result.error)
+    detail = {late_seconds = result.late_seconds}
+    return close_shell(shell, "Machine Terminal")
+   end
+
    if action == "launch-terminal-editor" then
     local shell = launch(root .. "/Project")
     wait(function() return ready("a")[1] end, 30)
@@ -638,7 +648,7 @@ elseif names[path] then
    local request = wait(function() return load("select") end, 30)
    assert(system.select_project(request.path), "Replacement could not select Project")
   end
-  if action == "launch-machine-project" and names[path] == "a" then
+  if (action == "launch-machine-project" or action == "launch-machine-unfocused") and names[path] == "a" then
    local scratch = root .. "/user/scratch"
    local note = assert(io.open(scratch .. "/machine-note.md", "wb")); note:write("note\n"); note:close()
    -- A Git repository makes the Git plugin run in the Machine Project.
@@ -651,6 +661,29 @@ elseif names[path] then
    end, 30, "the shell did not start a Machine server")
    local key = require("core.machine_project").key(id, (scratch:gsub("/", "\\")))
    assert(core.open_project_in_same_window(key), "Project could not select the Machine Project")
+  end
+  if action == "launch-machine-unfocused" and names[path] == "m" then
+   -- An unfocused Window runs only background threads, 5 seconds after its last redraw. The shell prints, stays
+   -- quiet longer than that, and prints again. The private desktop gives the Window no focus.
+   local view, late
+   local ok, err = pcall(function()
+    wait(function() local machine = require("core.fs").machine; return machine and machine.state == "ready" end, 30,
+     "the Machine Project did not connect")
+    view = require("plugins.terminal").open {cwd=path, shell=[[powershell.exe -NoLogo -NoProfile -Command ]]
+     .. [["Write-Output ANVIL_EARLY; Start-Sleep 9; Write-Output ANVIL_LATE; Start-Sleep 120"]]}
+    local function shown(marker)
+     return view.session and view.session:text_capture().text:find(marker, 1, true)
+    end
+    wait(function() return shown("ANVIL_EARLY") end, 30, "the Machine Terminal did not start")
+    local early = system.get_time()
+    assert(not system.window_has_focus(core.window), "the Window has the focus, so the check is not valid")
+    wait(function() return shown("ANVIL_LATE") end, 30, "the Machine Terminal showed no output while the Window had no focus")
+    late = system.get_time() - early
+    -- The shell prints 9 seconds after ANVIL_EARLY.
+    assert(late < 13, string.format("the Machine Terminal output waited %.1f seconds while the Window had no focus", late - 9))
+   end)
+   if view then view:on_close() end
+   save("m-unfocused", {ok=ok, error=ok and nil or tostring(err), late_seconds=late})
   end
   if action == "launch-machine-project" and names[path] == "m" then
    local ok, err = pcall(function()
