@@ -222,9 +222,9 @@ The sign-out tests send Windows messages only to their own processes. They never
 
 The host reads program status reports (OSC 7501) and keeps the Agent Status in the session record. A report can carry `since=<Unix seconds>` for a state that began earlier. A time in the future is ignored.
 
-It sets `PI_PROGRAM_STATUS=1`, so Pi reports without a query. It also sets `PI_HYPERLINKS=1`, so Pi sends OSC 8 links and does not print each URL after its label. It sets `PI_IMAGE_PROTOCOL=kitty`, so Pi displays inline images without recognizing Anvil's terminal name.
+It sets `PI_PROGRAM_STATUS=1`, so Pi reports without a query. It also sets `PI_HYPERLINKS=1`, so Pi sends OSC 8 links and does not print each URL after its label. It sets `PI_IMAGE_PROTOCOL=kitty`, so Pi displays inline images without recognizing Anvil's terminal name. It sets `PI_CLIPBOARD_OSC52=1`, so Pi also sends each copy with OSC 52, and the copy reaches the Controller's clipboard, also from a Machine. When the clipboard already holds the text, the Terminal View does not write it again, so a copy on one PC makes one clipboard history entry.
 
-A value that the user set stays in all three cases. Existing shells keep their environment. Open a new Terminal Session to get the image default.
+A value that the user set stays in all four cases. Existing shells keep their environment. Open a new Terminal Session to get the image default.
 
 Run `runtime/terminal_image_environment.lua` after changes to that default. In an interactive Pi, `pi.cjs` also adds `--extension` for `data/tools/agent-sessions/pi-status.cjs`. The extension only listens.
 

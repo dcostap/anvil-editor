@@ -1274,6 +1274,9 @@ static void set_agent_environment(TerminalHost *host, const char *datadir) {
   /* Pi sends OSC 8 hyperlinks only to terminals that it knows. Without them, it prints each link's URL after
      its label. The Terminal View opens OSC 8 links. */
   if (!GetEnvironmentVariableW(L"PI_HYPERLINKS", NULL, 0)) SetEnvironmentVariableW(L"PI_HYPERLINKS", L"1");
+  /* Pi copies to the clipboard of its own PC, and sends OSC 52 only over SSH. With OSC 52, the editor gives the
+     copy to the Controller's clipboard, also when the Controller uses the session from another Machine. */
+  if (!GetEnvironmentVariableW(L"PI_CLIPBOARD_OSC52", NULL, 0)) SetEnvironmentVariableW(L"PI_CLIPBOARD_OSC52", L"1");
   /* Pi does not recognize Anvil's image support. Keep any explicit user choice. */
   wchar_t image_protocol[2];
   if (!GetEnvironmentVariableW(L"PI_IMAGE_PROTOCOL", image_protocol, 2))

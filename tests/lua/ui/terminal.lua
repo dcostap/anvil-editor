@@ -2706,6 +2706,23 @@ test.describe("Terminal View", function()
     test.ok(not prompted)
   end)
 
+  test.it("does not write the clipboard again when it already holds the text", function(context)
+    local view = terminal.open()
+    context.previous_clipboard = system.get_clipboard() or ""
+    -- Pi on this PC writes the clipboard itself, then sends the same text with OSC 52.
+    system.set_clipboard("pi copy")
+    local writes, set_clipboard = {}, system.set_clipboard
+    system.set_clipboard = function(text) writes[#writes + 1] = text; return set_clipboard(text) end
+    view.snapshot.events = { { type = "clipboard", text = "pi copy" } }
+    view:handle_events()
+    view.snapshot.events = { { type = "clipboard", text = "other copy" } }
+    view:handle_events()
+    system.set_clipboard = set_clipboard
+    test.equal(#writes, 1)
+    test.equal(writes[1], "other copy")
+    test.equal(system.get_clipboard(), "other copy")
+  end)
+
   test.it("keeps a busy terminal live after the UI stops reading output", function(context)
     test.skip_if(PLATFORM ~= "Windows", "ConPTY is Windows-specific")
     terminal._set_native_for_tests(nil)

@@ -1501,7 +1501,8 @@ function TerminalView:handle_events()
       -- The Tab reports when it last rang. The Project Sidebar shows a bell after the user's last look as unread.
       self.bell_at = os.time()
     elseif event.type == "clipboard" and event.text ~= nil then
-      system.set_clipboard(event.text)
+      -- Pi on this PC writes the clipboard itself before it sends OSC 52. A second write adds a history entry.
+      if event.text == "" or system.get_clipboard() ~= event.text then system.set_clipboard(event.text) end
       core.log_quiet(
         "Terminal session %d wrote %d clipboard bytes", self.log_id, #event.text
       )
