@@ -473,3 +473,53 @@ test("Pi exposes paged conversation text and live parallel tools without startin
     await fs.rm(dir, {recursive: true, force: true});
   }
 });
+
+// Seam: Pi's tool renderer. Anvil's agent tools show names and summaries, not IDs and JSON.
+test("Pi draws Anvil agent tools for the user", () => {
+  const old = process.env.ANVIL_TERMINAL_AGENT_REPORT;
+  process.env.ANVIL_TERMINAL_AGENT_REPORT = path.join(os.tmpdir(), "terminal-sessions", "render.agent");
+  let resolve;
+  try {
+    require("../data/tools/agent-sessions/pi-control.cjs")({on() {}, registerTool() {}, registerToolRenderer(fn) { resolve = fn; }});
+  } finally {
+    if (old === undefined) delete process.env.ANVIL_TERMINAL_AGENT_REPORT;
+    else process.env.ANVIL_TERMINAL_AGENT_REPORT = old;
+  }
+  const theme = {fg: (_color, s) => s, bold: s => s};
+  const fallback = {};
+  assert.equal(resolve("mcp__anvil__workspace_state", () => fallback), fallback, "Other Anvil tools keep Pi's renderer");
+  const renderer = name => resolve("mcp__anvil__" + name, () => fallback);
+  const draw = component => component.render(80).join("\n");
+  let invalidated = 0;
+  const context = (extra = {}) => ({expanded: false, keyText: () => "ctrl+o", invalidate() { invalidated++; }, ...extra});
+  const terminal = "07e636e6fe929c248d05df5db818a65e";
+  const project = "anvil-machine://155a7a527cdb37af934c49df8d6f0000/D:/Projects/anvil-editor";
+  const call = (name, args, extra) => draw(renderer(name).renderCall({terminal, project, ...args}, theme, context(extra)));
+  const result = (name, value, extra) => draw(renderer(name).renderResult(
+    {content: [{type: "text", text: typeof value === "string" ? value : JSON.stringify(value)}]}, {}, theme, context(extra)));
+
+  assert.equal(call("agent_read", {}), "anvil agent_read 07e636e6 · anvil-editor @ 155a7a52");
+  const status = result("agent_read", {terminal, name: "mighty-dove", status: "working", connected: true,
+    session_file: "C:\private\session.jsonl", model: {provider: "openai-codex", id: "gpt-6.2-astra"}, thinking: "high",
+    activity: {phase: "running_tools", tool_count: 1, tools: [{id: "a", name: "bash", detail: "npm test", started_at: 1}]}});
+  assert.equal(status, "working · running tools · gpt-6.2-astra high\n→ bash npm test");
+  assert.equal(invalidated, 1, "The call row redraws with the learned name");
+  assert.match(call("agent_transcript", {overview: true}), /^anvil agent_transcript mighty-dove · anvil-editor @ 155a7a52 · overview$/);
+
+  const page = "instance bc1440dc-65bd-445a-8102-486720023b09\n"
+    + "session \"Anvil Android app\" · turn active · 2 entries · older: before=9f824e1c · times UTC\n\n"
+    + "[9f824e1c 2026-12-01 14:44:09 assistant]\nWe have a remote Markdown editor.\n\n[1a2b3c4d 14:45:00 user]\n[keep] this";
+  assert.equal(result("agent_transcript", page),
+    "session \"Anvil Android app\" · turn active · 2 entries\n2026-12-01 14:44:09 assistant\nWe have a remote Markdown editor.\n14:45:00 user\n[keep] this");
+  const overview = "session \"Anvil Android app\" · turn active · file C:\private\session.jsonl\n" + "line\n".repeat(20).trim();
+  const folded = result("agent_transcript", overview).split("\n");
+  assert.equal(folded[0], "session \"Anvil Android app\" · turn active");
+  assert.equal(folded.at(-1), "… 11 more lines (ctrl+o to expand)");
+  assert.equal(result("agent_transcript", overview, {expanded: true}).split("\n").length, 21);
+
+  assert.equal(call("agent_send", {text: "Run the tests"}), "anvil agent_send mighty-dove · anvil-editor @ 155a7a52\nRun the tests");
+  assert.equal(result("agent_send", {terminal, instance: "i", task: "abcdef0123456789", status: "pending"}), "queued · task abcdef01");
+  assert.equal(result("agent_send", "Pi is not connected", {isError: true}), "Pi is not connected");
+  assert.ok(renderer("agent_read").renderCall({terminal, project}, theme, context()).render(20).every(line => line.length <= 20),
+    "A long call line is cut at the screen edge");
+});

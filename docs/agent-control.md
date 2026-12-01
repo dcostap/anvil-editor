@@ -8,6 +8,8 @@ The Machine server `anvil serve` opens Anvil's MCP server, one for each user fol
 
 Start a new Pi in an Anvil Terminal. Its extension registers the `anvil` MCP server and adds brief instructions. Existing Pi processes must restart to load the extension.
 
+The extension also draws the agent tools for the user. The call row shows the Agent Name and the Project. Before Pi knows the name, it shows a short Terminal ID. The result row shows a status summary, or the transcript text without IDs and file paths. Expand the row to see all of the text. The model still gets the complete result.
+
 1. Call `workspace_state` to find the caller, Panes, Terminal Sessions, and loaded Projects.
 2. Use stable IDs from that result. Pane numbers are navigation shortcuts, not identities.
 3. Set `project` to a listed Project path when controlling another Project.
@@ -269,7 +271,7 @@ Set `ANVIL_CONTROL=0` before starting Anvil to disable its servers. Set `ANVIL_P
 
 `runtime/machine_external.lua` tests External Agent threads on a real Machine server. `ui/external_agent_view.lua` tests the View against a Machine with its own user folder. `node --test tests/anvil-mcp.test.cjs` tests the stdio bridge.
 
-`node --test tests/pi-control.test.cjs` tests delivery, steering, interruption, settlement, reload receipts, conversation pages, and live activity.
+`node --test tests/pi-control.test.cjs` tests delivery, steering, interruption, settlement, reload receipts, conversation pages, live activity, and agent tool rendering.
 
 `ui/control_pi.lua` runs real Pi TUI processes inside real Terminal Sessions, with a real Machine server. A parent Pi uses Anvil's MCP server to launch a child, send work, and retrieve its answer and conversation. The test checks that the user's Pane keeps focus.
 

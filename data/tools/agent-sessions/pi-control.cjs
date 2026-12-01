@@ -32,8 +32,25 @@ function wrap(text, width) {
   }
   return lines;
 }
-// rows: [text, style] pairs. A frame turns them into the lines for one width.
-const lines = (rows, width) => rows.flatMap(([text, style]) => wrap(text, width).map(line => [line, style]));
+// One line of [text, style] parts, cut with "…" at the screen edge. The style of the result returns the styled line.
+function cut(parts, width) {
+  parts = parts.filter(([text]) => text).map(([text, style]) => [text.replace(/[\x00-\x1f\x7f]/g, " "), style]);
+  let room = cells(parts.map(([text]) => text).join("")) <= width ? Infinity : width - 1, line = "", styled = "";
+  for (const [text, style] of parts) {
+    let piece = "";
+    for (const ch of text) {
+      if (cells(ch) > room) break;
+      room -= cells(ch);
+      piece += ch;
+    }
+    if (piece) { line += piece; styled += style(piece); }
+    if (piece.length < text.length) { line += "…"; styled += style("…"); break; }
+  }
+  return [line, () => styled];
+}
+// rows: [text, style] pairs, or an array of such pairs for one cut line. A frame turns them into the lines for one width.
+const lines = (rows, width) => rows.flatMap(row => Array.isArray(row[0]) ? [cut(row, width)]
+  : wrap(row[0], width).map(line => [line, row[1]]));
 const plain = (rows, width) => lines(rows, width).map(([line, style]) => style(line));
 function view(rows, frame = plain) {
   let width, cached;
@@ -60,12 +77,102 @@ function senderLabel(from, sender) {
   return label;
 }
 
+// The agent tools of Anvil's MCP server, drawn for the user. The model gets the complete text.
+const AGENT_TOOLS = new Set(["agent_send", "agent_read", "agent_transcript", "agent_interrupt", "agent_wait"]);
+// Agent Names by Terminal ID, from agent reads and received messages. A name stays with its Terminal.
+const names = new Map();
+const short = id => clean(id).slice(0, 8);
+const textRows = (text, style) => text.split("\n").map(line => [line, style]);
+// A Machine Project is `anvil-machine://<Machine ID>/<path on the Machine>`.
+function projectLabel(project) {
+  const text = clean(project), machine = /^anvil-machine:\/\/([0-9a-f]+)\/(.+)$/i.exec(text);
+  return machine ? `${path.win32.basename(machine[2])} @ ${machine[1].slice(0, 8)}` : text && path.win32.basename(text);
+}
+// Collapsed rows end after `count` lines, with a hint for the rest.
+function fold(rows, count, theme, context) {
+  if (context.expanded || rows.length <= count) return rows;
+  const key = context.keyText?.("app.tools.expand");
+  return [...rows.slice(0, count), [`… ${rows.length - count} more lines${key ? ` (${key} to expand)` : ""}`, s => theme.fg("muted", s)]];
+}
+
+function callDetails(tool, args) {
+  if (tool === "agent_read" || tool === "agent_wait") {
+    return [args.task && "task " + short(args.task), args.timeout_ms && `${Math.round(args.timeout_ms / 1000)}s`];
+  }
+  if (tool !== "agent_transcript") return [];
+  return [args.overview && "overview", args.query && `"${clean(args.query)}"`, args.before && "before " + short(args.before),
+    args.after && "after " + short(args.after), args.from_start && "from start",
+    args.entry_id && `entry ${short(args.entry_id)}${args.offset ? " at " + args.offset : ""}`,
+    args.limit && `${args.limit} entries`, args.include_tools && "with tools", args.include_thinking && "with thinking"];
+}
+
+function agentCall(tool, args, theme, context) {
+  const target = clean(args.agent) || names.get(args.terminal) || short(args.terminal);
+  const details = [projectLabel(args.project), ...callDetails(tool, args)].filter(Boolean);
+  const head = [["anvil " + tool, s => theme.fg("toolTitle", theme.bold(s))], [target && " " + target, s => theme.fg("accent", s)],
+    ...details.map(detail => [" · " + detail, s => theme.fg("muted", s)])];
+  const text = tool === "agent_send" && typeof args.text === "string" ? args.text.trim() : "";
+  return view([head, ...(text ? fold(textRows(text, s => theme.fg("toolOutput", s)), 6, theme, context) : [])]);
+}
+
+// Transcript text without the parts that only the model uses: instance, session file, entry IDs and page cursors.
+function transcriptRows(text, theme) {
+  const rows = [];
+  for (const [index, line] of text.split("\n").entries()) {
+    if (!line.trim() || index === 0 && /^instance \S+$/.test(line)) continue;
+    const entry = /^\[(?:[0-9a-f]{8} (\d.*)|(streaming assistant))\]$/.exec(line);
+    if (entry) rows.push([entry[1] || entry[2], s => theme.fg("accent", s)]);
+    else if (line.startsWith("…")) rows.push([line, s => theme.fg("muted", s)]);
+    else if (rows.length) rows.push([line, s => theme.fg("toolOutput", s)]);
+    else rows.push([line.split(" · ").filter(part => !/^(file |older: |newer: |times UTC$)/.test(part)).join(" · "),
+      s => theme.fg("toolOutput", s)]);
+  }
+  return rows;
+}
+
+function agentResult(tool, result, options, theme, context) {
+  const text = (result?.content || []).filter(part => part.type === "text").map(part => part.text).join("\n").trim();
+  if (options.isPartial || !text) return view([]);
+  const muted = s => theme.fg("muted", s), output = s => theme.fg("toolOutput", s);
+  if (context.isError) return view(fold(textRows(text, s => theme.fg("error", s)), 6, theme, context));
+  let data;
+  try { data = JSON.parse(text); } catch {}
+  if (!data || typeof data !== "object") {
+    return view(fold(tool === "agent_transcript" ? transcriptRows(text, theme) : textRows(text, output), 10, theme, context));
+  }
+  if (tool === "agent_send" || tool === "agent_interrupt") {
+    return view([[["queued", muted], [data.task ? " · task " + short(data.task) : "", muted]]]);
+  }
+  if (tool !== "agent_read" && tool !== "agent_wait") return view(fold(textRows(text, output), 10, theme, context));
+  if (data.terminal && data.name && names.get(data.terminal) !== clean(data.name)) {
+    names.set(data.terminal, clean(data.name));
+    context.invalidate?.(); // The call row can now show the name.
+  }
+  const tones = {working: "accent", completed: "success", failed: "error", interrupted: "warning", disconnected: "warning"};
+  const status = clean(data.status) || "unknown";
+  const facts = [data.status === "working" && clean(data.activity?.phase).replace(/_/g, " "),
+    data.model?.id && [clean(data.model.id), data.thinking !== "off" && clean(data.thinking)].filter(Boolean).join(" ")];
+  const head = [[status, s => theme.fg(tones[status] || "muted", s)],
+    [data.waiting_for_user ? " · waiting for user" : "", s => theme.fg("warning", s)],
+    ...facts.filter(Boolean).map(fact => [" · " + fact, muted]), [data.wait_timed_out ? " · wait timed out" : "", muted]];
+  const tools = (data.activity?.tools || []).map(t => [[`→ ${clean(t.name)}${t.detail ? " " + clean(t.detail) : ""}`, muted]]);
+  const body = [...tools, ...(typeof data.result === "string" && data.result.trim() ? textRows(data.result.trim(), output) : []),
+    ...(data.error ? textRows(clean(data.error), s => theme.fg("error", s)) : [])];
+  return view([head, ...fold(body, 8, theme, context)]);
+}
+
 module.exports = function (pi) {
   const report = process.env.ANVIL_TERMINAL_AGENT_REPORT;
   if (!report || process.env.ANVIL_PI_CONTROL === "0") return;
   const discovery = path.join(path.dirname(report), "..", "control", "terminals", path.basename(report, ".agent") + ".json");
   const hostDiscovery = path.join(path.dirname(report), "..", "machine", "agents", path.basename(discovery));
   const inspect = require("./pi-inspection.cjs")(pi);
+  pi.registerToolRenderer?.((toolName, next) => {
+    const tool = toolName.startsWith("mcp__anvil__") && toolName.slice("mcp__anvil__".length);
+    if (!AGENT_TOOLS.has(tool)) return next();
+    return {renderCall: (args, theme, context) => agentCall(tool, args || {}, theme, context),
+      renderResult: (result, options, theme, context) => agentResult(tool, result, options || {}, theme, context)};
+  });
   let ctx, stopped = true, timer, controller, connection, inFlight;
   let active, lastMessage;
   // Project Chat messages that Anvil has not acknowledged. `request` is the message that the current run answers.
@@ -116,6 +223,8 @@ module.exports = function (pi) {
     if (receipts.size >= LIMIT) return; // Admission uses the capacity reported in the same exchange.
     const receipt = { id: command.id, status: "accepted", endpoint };
     receipts.set(command.id, receipt);
+    const from = command.sender;
+    if (from && !from.external && from.terminal && from.name) names.set(from.terminal, clean(from.name));
     try {
       if (command.action === "interrupt") {
         save();
