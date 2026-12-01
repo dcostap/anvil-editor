@@ -103,8 +103,9 @@ local function check_text(name, text)
   end
 end
 
--- File text in a job, such as the `bytes` of a Buffer read, is not a path, also when it names one.
-local TEXT_FIELDS = { bytes = true, text = true }
+-- File text in a job, such as the `bytes` of a Buffer read, is not a path, also when it names one. A
+-- `command_text` is a command line that a worker finds in output. The worker does not run it.
+local TEXT_FIELDS = { bytes = true, text = true, command_text = true }
 
 local function check_values(name, value, depth)
   if type(value) == "string" then

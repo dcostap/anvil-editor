@@ -9,7 +9,8 @@ local function before(a, b)
   return a.col2 < b.col2
 end
 
-function list.new(candidates, root, kind, cancelled)
+-- `opts` goes to `text_poi_locations.resolve_path`.
+function list.new(candidates, root, kind, cancelled, opts)
   local locations = require "core.text_poi_locations"
   -- Parsing normally supplies ordered candidates. Preserve that order without another full sort.
   for i = 2, #candidates do
@@ -31,7 +32,7 @@ function list.new(candidates, root, kind, cancelled)
     local source = candidate.source_path
     local path = paths[source]
     if path == nil then
-      path = locations.resolve_path(source, root) or false
+      path = locations.resolve_path(source, root, opts) or false
       paths[source] = path
     end
     if path then

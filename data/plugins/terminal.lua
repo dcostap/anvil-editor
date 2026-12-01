@@ -649,27 +649,22 @@ function TerminalTextCaptureView:prepare_points_of_interest(on_ready)
     core.warn("Could not read Terminal file locations: %s", tostring(reason))
     request.on_ready(false)
   end
-  local handle, err = request.pool:submit {
-    kind = "core.workers.command_output",
-    priority = "interactive",
-    payload = { text = self.terminal_capture.text, root = self.terminal_capture.root },
+  local handle, err = require("core.command_locations").submit(request.pool, {
+    text = self.terminal_capture.text,
+    root = self.terminal_capture.root,
     is_stale = function() return self.textview_closed or self.poi_scan ~= request end,
-    on_result = function(message) request.result = message.payload end,
-    on_complete = function()
+    on_done = function(_, points)
       if self.poi_scan ~= request or self.textview_closed then return end
-      if not request.result then failed("worker returned no output") return end
       self.poi_scan = nil
-      local locations = require "core.file_location_list"
-      local points = locations.decode(request.result.locations)
       self:set_file_locations(points)
       core.log_quiet("Terminal file locations ready: lines=%d locations=%d",
-        #self.buffer.lines, locations.count(points))
+        #self.buffer.lines, location_list.count(points))
       if request.on_ready then request.on_ready(true) end
     end,
-    on_error = function(message) failed(message.error) end,
+    on_failed = failed,
     on_cancelled = function() if self.poi_scan == request then self.poi_scan = nil end end,
     on_stale = function() if self.poi_scan == request then self.poi_scan = nil end end,
-  }
+  })
   request.handle = handle
   if not handle then failed(err) end
 end

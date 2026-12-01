@@ -358,6 +358,35 @@ test.describe("Terminal on a Machine", function()
     common.rm(common.dirname(path), true)
   end)
 
+  test.it("opens Terminal Text with links to the Machine's files", function(context)
+    test.is_nil(fs.wait(fs.write, context.project .. PATHSEP .. "main.odin", "a\nb\nc\n", nil, nil))
+    local view = open(context, {})
+    test.ok(panes.place(function() return view end, { placement = "current" }), "The Terminal has no Pane")
+    wait_text(view, "ANVIL_ECHO_READY:project")
+    test.ok(view:write_input(" main.odin:3\r"))
+    wait_text(view, "ECHO: main.odin:3")
+    local errors, error_log = {}, core.error
+    core.error = function(fmt, ...) errors[#errors + 1] = string.format(fmt, ...) end
+    local ok, opened = pcall(view.open_text_capture, view)
+    core.error = error_log
+    test.ok(ok, opened)
+    test.ok(opened, "Terminal Text did not open: " .. tostring(errors[1]))
+    local capture = panes.active().current_view
+    test.equal(tostring(capture), "TerminalTextCaptureView")
+    local ready
+    capture:prepare_points_of_interest(function(found) ready = found end)
+    wait_until({}, function() return ready ~= nil end, "Terminal Text did not find its file locations")
+    test.ok(ready)
+    local location_list = require "core.file_location_list"
+    local target
+    for _, point in ipairs(location_list.points(capture.text_capture_data.file_locations)) do
+      if common.path_equals(point.path, context.project .. PATHSEP .. "main.odin") then target = point end
+    end
+    test.ok(target, "The Machine's file is not a link")
+    test.equal(target.target_line, 3)
+    capture:on_close()
+  end)
+
   test.it("opens a localhost link of the Machine through a port forward", function(context)
     local net = require "net"
     local view = open(context, {})

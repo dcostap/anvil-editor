@@ -75,6 +75,12 @@ test.describe("Machine guard", function()
   test.it("refuses a worker job that names a Project path", function(context)
     local pool = worker_pool.system()
     refused(pool.submit, pool, { kind = "worker_pool_test", payload = { files = { context.notes } } })
+    refused(pool.submit, pool, { kind = "worker_pool_test", payload = { command = context.notes } })
+    -- Output text and a command line to find in it are text. The worker reads no disk for them.
+    local handle = pool:submit { kind = "core.workers.command_output",
+      payload = { text = context.notes, command_text = context.notes, resolve = false } }
+    test.ok(handle, "The guard refused text")
+    pool:cancel(handle)
   end)
 
   test.it("saves and loads local state containing Machine paths", function(context)

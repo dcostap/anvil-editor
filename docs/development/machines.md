@@ -136,7 +136,7 @@ A file in this PC's own folders and outside the guarded Project paths, such as t
 
 For `storage_save` and `storage_load`, the guard checks `userdir`, the only disk location those workers use. Storage encodes `module` and `key` as filename components. The saved `value` is data, not a file operation. These fields can contain Machine paths, so background Workspace saves can remember remote files. Relative and guarded Project paths remain invalid storage destinations.
 
-For other jobs, the guard refuses payloads that name a Project path. The `bytes` and `text` fields hold file text, so the guard does not check them. Do not send a path that the worker does not read. A new raw function that takes a path needs a wrapper in the guard.
+For other jobs, the guard refuses payloads that name a Project path. The `bytes` and `text` fields hold file text, and `command_text` holds a command line that a worker finds in output without running it. So the guard does not check them. Do not send a path that the worker does not read. A new raw function that takes a path needs a wrapper in the guard.
 
 A Project at a drive root, such as `D:\`, owns all paths on that drive.
 
@@ -166,7 +166,7 @@ Its `watch()` has the methods of `core.dirwatch` and reports a folder when its l
 
 The server uses the same functions on its own disk. These methods need Full control. Their paths must be in a Project.
 
-Editor file references use a local worker to parse text, but the Client resolves their paths against the Machine's file and folder lists. A same-named file on this PC is not a match. Live Terminal file links use the same lookup.
+Editor file references use a local worker to parse text, but the Client resolves their paths against the Machine's file and folder lists. A same-named file on this PC is not a match. Live Terminal file links use the same lookup. Terminal Text and Quick Command output use `core.command_locations`: on a Machine its worker only parses the text, and the Client resolves the paths in a thread.
 
 A Project root, or a folder that holds a Project root, cannot move or be deleted. A move or copy fails when its target exists. A Client waits on `files.changes` once for each Project.
 

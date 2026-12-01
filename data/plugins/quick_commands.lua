@@ -95,35 +95,32 @@ function Output:prepare_points_of_interest(on_ready)
     core.warn("Could not read Quick Command output: %s", tostring(reason))
     request.on_ready(false)
   end
-  local handle, err = request.pool:submit {
-    kind = "core.workers.command_output",
-    priority = "interactive",
-    payload = { text = capture.text, command = self.command_text, root = root },
+  local handle, err = require("core.command_locations").submit(request.pool, {
+    text = capture.text,
+    command = self.command_text,
+    root = root,
     is_stale = function() return not current() end,
-    on_result = function(message) request.result = message.payload end,
-    on_complete = function()
-      local result = request.result
-      if not result then failed("worker returned no output") return end
+    on_done = function(text, points)
+      if self.request ~= request then return end
       self.request = nil
       local buffer = self.buffer
       local last, col = #buffer.lines, #buffer.lines[#buffer.lines]
-      if buffer:get_text(1, 1, last, col) ~= result.text then
+      if buffer:get_text(1, 1, last, col) ~= text then
         buffer:remove(1, 1, last, col)
-        buffer:insert(1, 1, result.text)
+        buffer:insert(1, 1, text)
         buffer:clear_undo_redo()
         buffer:clean()
         buffer:set_selection(1, 1)
       end
-      local points = location_list.decode(result.locations)
       self:set_file_locations(points)
       self.captured_text, self.captured_root = request.text, root
       core.log_quiet("Quick Command output ready: lines=%d locations=%d", #buffer.lines, location_list.count(points))
       request.on_ready(true)
     end,
-    on_error = function(message) failed(message.error) end,
+    on_failed = failed,
     on_stale = function() if self.request == request then self.request = nil end end,
     on_cancelled = function() if self.request == request then self.request = nil end end,
-  }
+  })
   request.handle = handle
   if not handle then failed(err) end
 end
