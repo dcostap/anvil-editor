@@ -16,6 +16,12 @@ import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.DataInputStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.util.UUID
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
 
 // Pairs with a real Machine server and reads its Projects and Agent Status. `tests/lua/companion/machines.lua`
 // starts the server and passes `host`, `port`, `code` and `project` as runner arguments.
@@ -27,6 +33,46 @@ class MachinesTest {
     private val arguments = InstrumentationRegistry.getArguments()
     private val host = arguments.getString("host")
     private val port = arguments.getString("port")
+
+    @Test
+    fun showsLoadingUntilTheFirstProjectListArrives() {
+        val store = MachineStore(InstrumentationRegistry.getInstrumentation().targetContext)
+        val original = store.load()
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+            server.soTimeout = 30_000
+            try {
+                store.save(listOf(MachineRecord(UUID.randomUUID().toString(), "127.0.0.1", server.localPort, "test", "test")))
+                rule.activityRule.scenario.recreate()
+                server.accept().use { socket ->
+                    socket.soTimeout = 30_000
+                    val input = DataInputStream(socket.getInputStream())
+                    fun request(method: String): Int {
+                        rule.waitUntil(30_000) { input.available() >= 13 }
+                        assertEquals(MachineFrames.REQUEST, input.readUnsignedByte())
+                        val id = input.readInt()
+                        val json = ByteArray(input.readInt())
+                        assertEquals(0, input.readInt()); input.readFully(json)
+                        assertEquals(method, JSONObject(String(json)).getString("method"))
+                        return id
+                    }
+                    fun reply(id: Int, result: String) {
+                        val body = "{\"result\":$result}".toByteArray()
+                        socket.getOutputStream().apply {
+                            write(MachineFrames.header(MachineFrames.REPLY, id, body.size, 0)); write(body)
+                        }
+                    }
+                    reply(request("hello"), "{}")
+                    val list = request("projects.list")
+                    rule.onNodeWithContentDescription("Loading projects").assertExists()
+                    rule.onNodeWithContentDescription("Projects").performClick()
+                    rule.onNodeWithContentDescription("Loading project folders").assertExists()
+                    reply(list, "{\"projects\":[{\"path\":\"Garden\"}]}")
+                    rule.waitUntil(20_000) { rule.onAllNodes(hasText("Garden")).fetchSemanticsNodes().isNotEmpty() }
+                    rule.onNodeWithContentDescription("Loading projects").assertDoesNotExist()
+                }
+            } finally { store.save(original) }
+        }
+    }
 
     @After
     fun forgetMachine() {

@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -26,6 +27,8 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
@@ -165,7 +168,9 @@ private fun MachinesScreen(swarm: Swarm, pair: () -> Unit, files: (MachineLink, 
             if (sections.isEmpty()) item { Button(onClick = pair, modifier = Modifier.padding(18.dp)) { Text("Pair a Machine") } }
             for ((link, section) in sections) {
                 if (link.state != LinkState.Online) item { ListItem(headlineContent = { Text(link.record.host) }, supportingContent = { LinkStateText(link.state) }) }
-                section.error?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
+                if (section.loading) item { ProjectSkeleton(folders = false) }
+                section.error?.let { item { Text(it, color = colors.error) } }
+                if (section.empty) item { EmptyProjects(link) }
                 for (project in section.projects) {
                     if (noSessions) item { ProjectRow(project) { files(link, project) } }
                     items(project.terminals.filter { it.isPi }, key = { "${link.record.machine}/${it.id}" }) { terminal ->
@@ -180,7 +185,34 @@ private fun MachinesScreen(swarm: Swarm, pair: () -> Unit, files: (MachineLink, 
         LazyColumn(contentPadding = PaddingValues(bottom = 16.dp)) {
             for ((link, section) in sections) {
                 item { ListItem(headlineContent = { Text(link.record.host, fontWeight = FontWeight.SemiBold) }, trailingContent = { LinkStateText(link.state) }) }
+                if (section.loading) item { ProjectSkeleton(folders = true) }
+                section.error?.let { item { Text(it, color = colors.error) } }
+                if (section.empty) item { EmptyProjects(link) }
                 items(section.projects) { project -> ProjectRow(project) { projectsOpen = false; files(link, project) } }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmptyProjects(link: MachineLink) {
+    Text("No projects on ${link.record.host}", Modifier.padding(18.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+@Composable
+private fun ProjectSkeleton(folders: Boolean) {
+    val bar = Modifier.background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f), RoundedCornerShape(4.dp))
+    Column(Modifier.fillMaxWidth().semantics { contentDescription = if (folders) "Loading project folders" else "Loading projects" }) {
+        repeat(3) { index ->
+            Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(Modifier.size(16.dp).then(bar))
+                    Box(Modifier.fillMaxWidth(if (folders) 0.45f else 0.24f).height(11.dp).then(bar))
+                }
+                if (!folders) {
+                    Box(Modifier.fillMaxWidth(if (index == 1) 0.62f else 0.78f).height(16.dp).then(bar))
+                    Box(Modifier.fillMaxWidth(0.42f).height(10.dp).then(bar))
+                }
             }
         }
     }
@@ -255,11 +287,11 @@ private fun PairScreen(swarm: Swarm, paired: (MachineLink) -> Unit, back: () -> 
     }
 }
 
-private data class Overview(val projects: List<Project>, val error: String?)
+private data class Overview(val projects: List<Project>, val error: String?, val loading: Boolean, val empty: Boolean)
 
 @Composable
 private fun overview(link: MachineLink): Overview {
-    var projects by remember(link) { mutableStateOf(emptyList<Project>()) }
+    var projects by remember(link) { mutableStateOf<List<Project>?>(null) }
     var error by remember(link) { mutableStateOf<String?>(null) }
     // The Machine sends no change events for Terminal Sessions, so the screen lists them again every 2 seconds,
     // as the desktop does.
@@ -274,7 +306,9 @@ private fun overview(link: MachineLink): Overview {
             delay(2000)
         }
     }
-    return Overview(projects, error)
+    return Overview(projects.orEmpty(), error,
+        loading = projects == null && error == null && link.state !is LinkState.Offline,
+        empty = projects?.isEmpty() == true && error == null && link.state == LinkState.Online)
 }
 
 @Composable

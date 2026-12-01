@@ -360,7 +360,7 @@ Build with `./gradlew assembleDebug` in `android/`. Test on the emulator, not on
 
 Install the app and its test APK with `./gradlew installDebug installDebugAndroidTest`. Then run `tests/lua/companion/machines.lua` through `anvil:lua-runtime --test-args`. It starts a real server and a Terminal with a waiting agent, and runs `MachinesTest` and `NotesTest` on the emulator through `adb`.
 
-`MarkdownStylesTest` needs no server: run it with `am instrument`. The emulator reaches the PC's loopback address as `10.0.2.2`. The default suites do not run it.
+Run `MarkdownStylesTest` and `MachinesTest#showsLoadingUntilTheFirstProjectListArrives` with `am instrument` on the emulator. Neither needs a desktop server. The loading test holds the first Project list reply and checks the placeholders on home and in the Project picker. The default suites do not run these checks.
 
 It skips when no emulator has both APKs. Run it after changes to the app or to `hello`, `projects.list`, `terminal.list` or the `files` methods. The connection logs with the tag `AnvilMachine`.
 
