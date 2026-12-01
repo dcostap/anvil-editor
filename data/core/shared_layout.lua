@@ -223,10 +223,13 @@ function M.start(root)
               blocked=why
               if why == "unsaved edits" then core.log("Layout sync paused. Save your edits before applying a remote close.") end
             end
-          elseif owner or revision then
+          elseif revision or observed == 0 then
             local state = M.capture(root)
             local now = fingerprint(state)
-            if (owner and observed == 0 and not revision or baseline and baseline ~= now) and client.level == "full" then
+            -- When the Machine has no layout, the first participant with a Pane publishes it. A host
+            -- that opens later follows that live layout instead of its saved Workspace.
+            if (observed == 0 and not revision and #state.groups > 0 or baseline and baseline ~= now)
+                and client.level == "full" then
               local e,r=request("layout.set",{base=revision or 0,layout=state})
               if not e then revision,baseline=r.revision,now
               elseif e.code ~= "conflict" and blocked ~= e.code then

@@ -343,7 +343,7 @@ local function agent_resume_command(record)
       quoted[#quoted + 1] = '"' .. part .. '"'
     end
   end
-  return table.concat(quoted, " ")
+  return table.concat(quoted, " "), session
 end
 
 function TerminalView:new(options)
@@ -954,17 +954,37 @@ end
 
 function TerminalView:restore_interrupted_command(record)
   self.interrupted_input = record.interrupted_input or ""
-  self.agent_resume_command = agent_resume_command(record)
+  self.agent_resume_command, self.agent_resume_session = agent_resume_command(record)
 end
 
 -- Resuming an Agent Session runs nothing new: the agent waits for its next prompt.
 -- Any other interrupted command returns to the new prompt as typed input. Enter runs it again.
 function TerminalView:return_interrupted_command()
-  local resume, text = self.agent_resume_command, self.interrupted_input
-  self.agent_resume_command, self.interrupted_input = nil, nil
+  local resume, conversation, text = self.agent_resume_command, self.agent_resume_session, self.interrupted_input
+  self.agent_resume_command, self.agent_resume_session, self.interrupted_input = nil, nil, nil
   if resume then
-    if not self:run_command_line(resume, true) then return end
-    core.log_quiet("Terminal Session %s resumed its Pi session", tostring(self.session_id))
+    -- Another Terminal can have the conversation open, such as after /resume or a host restore.
+    -- Two Pi processes must not write one session file.
+    local session = self.session
+    local function finish(owner)
+      if self.session ~= session or self.state ~= "running" then return end
+      if owner then
+        session:resume_agent()
+        core.log_quiet("Terminal Session %s did not resume its Pi session: Terminal Session %s has it open",
+          tostring(self.session_id), owner)
+      elseif self:run_command_line(resume, true) then
+        core.log_quiet("Terminal Session %s resumed its Pi session", tostring(self.session_id))
+      end
+    end
+    require("core.worker_pool").system():submit {
+      kind = "core.workers.terminal_sessions", priority = "interactive",
+      payload = { userdir = USERDIR, agent_session = conversation, except = self.session_id },
+      on_result = function(message) finish(message.payload.owner) end,
+      on_error = function(message)
+        core.log_quiet("Terminal Session %s Pi session check failed: %s", tostring(self.session_id), tostring(message.error))
+        finish(nil)
+      end,
+    }
     return
   end
   if not self.session:resume_agent() then return end

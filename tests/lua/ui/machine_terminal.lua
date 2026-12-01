@@ -164,6 +164,30 @@ test.describe("Terminal on a Machine", function()
     assert(ok,err)
   end)
 
+  test.it("publishes its layout when the Machine has none, so a later host restore follows it", function(context)
+    local sync = require "core.shared_layout"
+    local reply
+    local function layout()
+      reply = nil
+      fs.machine:request("layout.get", {project=context.project}, nil, function(err, r) reply = r or err end)
+      wait_until({}, function() return reply end, "Layout request timed out")
+      return reply
+    end
+    wait_until({},function() return fs.machine.state == "ready" end,"Machine not ready")
+    test.is_nil(fs.wait(fs.write, context.project .. PATHSEP .. "live.txt", "live\n", nil, nil))
+    test.equal(layout().revision, 0)
+    panes.create {factory=function() return require("core.editor")(core.open_buffer(context.project .. PATHSEP .. "live.txt")) end}
+    local restored = core.workspace_restored
+    core.workspace_restored = true
+    local ok, err = pcall(function()
+      sync.start(context.project)
+      wait_until({},function() return layout().revision == 1 end,"This PC did not publish the first layout")
+      test.equal(reply.layout.groups[1].file,"live.txt")
+    end)
+    core.workspace_restored = restored
+    assert(ok,err)
+  end)
+
   test.it("runs its shell on the Machine, and closing the View ends that shell", function(context)
     local view = open(context, {})
     wait_text(view, "ANVIL_ECHO_READY:project")

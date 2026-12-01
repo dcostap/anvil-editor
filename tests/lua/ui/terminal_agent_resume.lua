@@ -306,6 +306,47 @@ test.describe("Terminal agent resume", function()
     test.ok(ok, err)
   end)
 
+  test.it("does not resume a Pi conversation that another running Terminal has open", function()
+    test.skip_if(PLATFORM ~= "Windows", "ConPTY is Windows-specific")
+    local exe = find_runtime("node")
+    test.skip_if(not exe, "node is not installed")
+    terminal._set_native_for_tests(nil)
+    local dir = USERDIR .. "/pi open elsewhere"
+    system.mkdir(dir)
+    local cli = system.getcwd() .. "/tests/fixtures/fake-pi/dist/cli.js"
+    local view = ready(terminal.open { cwd = system.getcwd(), shell = "cmd.exe /D /Q" })
+    local id = view.session_id
+    local other, restored
+    local ok, err = pcall(function()
+      test.ok(view:write_input(string.format('"%s" "%s" --session-dir "%s" --model-events\r', exe, cli, dir)))
+      test.ok(wait_for(view, function()
+        return screen_text(view):find("FAKE_PI_READY", 1, true) and (record(id).recovery_agent or "") ~= ""
+      end, 30), "Pi did not start: " .. screen_text(view))
+      test.ok(view:write_input("idle\r"))
+      test.ok(wait_for(view, function() return record(id).agent_state == "idle" end, 30))
+      test.ok(panes.close(panes.pane_for_view(view)), "closing idle Pi asked for confirmation")
+      -- Another Terminal opens the same conversation, as /resume does.
+      local file = dir .. "/" .. session_file_name(dir)
+      other = ready(terminal.open { cwd = system.getcwd(), shell = "cmd.exe /D /Q" })
+      test.ok(other:write_input(string.format('"%s" "%s" --session "%s"\r', exe, cli, file)))
+      test.ok(wait_for(other, function()
+        return (record(other.session_id).recovery_agent or ""):find(session_file_name(dir), 1, true)
+      end, 30), "the other Pi did not start: " .. screen_text(other))
+      test.ok(require("core.command").perform("core:reopen_last_closed_pane"))
+      restored = panes.active().current_view
+      test.equal(restored.session_id, id)
+      test.ok(wait_for(restored, function() return record(id).recovery_agent == "" end, 30),
+        "the revived Terminal kept the conversation that the other Terminal has open")
+      test.equal(#launches(dir), 2, "revival resumed a conversation that another Pi has open")
+    end)
+    if restored then restored:on_close() end
+    if other then other:on_close() end
+    view:on_close()
+    require("terminal_native").finish_close_commands()
+    test.ok(test.remove_tree(dir))
+    test.ok(ok, err)
+  end)
+
   test.it("resumes the Pi session after quit's End answer ends its Terminal", function()
     test.skip_if(PLATFORM ~= "Windows", "ConPTY is Windows-specific")
     local exe = find_runtime("node")

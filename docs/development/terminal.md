@@ -184,7 +184,7 @@ A revived Terminal Session types the interrupted command at its new prompt. It d
 
 The host keeps that line in the record as `interrupted_input` until the command finishes. Without the integration, the host has no submitted line, and revival types nothing. Run `ui/terminal_revival.lua` after changes.
 
-A revived Terminal Session resumes the Pi session that its Pi had open. Pi needs no change. The host loads `data/tools/agent-sessions/pi.cjs` into Node and Bun through `NODE_OPTIONS` and `BUN_OPTIONS`.
+A revived Terminal Session resumes the Pi session that its Pi had open. Pi needs no change. Before the resume, a background check reads the other `.agent` reports. If a busy, running Terminal Session has the same session file open, the revived Terminal does not resume Pi and clears its recovery copy. Two Pi processes must not write one session file. The host loads `data/tools/agent-sessions/pi.cjs` into Node and Bun through `NODE_OPTIONS` and `BUN_OPTIONS`.
 
 In Pi, the script writes `terminal-sessions/<id>.agent` with Pi's executable and the session file it writes. The record's `interrupted_pid` must match the report, so an old report cannot resume a different command. Both option parsers treat backslashes as escapes, and Bun has no quoting, so the host passes forward slashes and a short path to Bun.
 
