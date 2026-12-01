@@ -42,10 +42,12 @@ add_grammar(ts-markdown-inline "${SUBPROJECTS}/tree-sitter-markdown/tree-sitter-
 add_library(anvil_companion SHARED
   machine_frames.c
   markdown_styles.c
+  memory_account.c
   "${REPO}/src/machine_frame.c"
   "${REPO}/src/markdown_parser.c"
   "${REPO}/src/markdown_extensions.c"
   "${REPO}/src/treesitter/languages.c"
+  "${REPO}/src/treesitter/memory.c"
   "${REPO}/src/treesitter/snapshot.c")
 # The sdl folder goes first: it gives the SDL calls of the shared modules without SDL.
 target_include_directories(anvil_companion PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/sdl" "${REPO}/src")
