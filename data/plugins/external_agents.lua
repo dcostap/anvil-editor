@@ -465,7 +465,8 @@ function ExternalAgentView:new(agent)
   self.status_dot = StatusDot {}
   self.badge = Badge { tone = "warning" }
   self.empty = EmptyState { icon = ui.icons.inbox, title = "No messages yet" }
-  core.add_thread(function() self:read_thread() end)
+  -- An unfocused window runs only background threads, and a visible thread must still show new messages.
+  core.add_background_thread(function() self:read_thread() end)
 end
 
 function ExternalAgentView:get_name() return self.agent end

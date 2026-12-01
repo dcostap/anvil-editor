@@ -138,7 +138,7 @@ if path:match("/driver$") then
     wait(function() return ready("m")[1] end, 60, "the Machine Project did not load")
     local result = wait(function() return load("m-unfocused") end, 90, "the Machine Terminal check did not finish")
     assert(result.ok, result.error)
-    detail = {late_seconds = result.late_seconds}
+    detail = {late_seconds = result.late_seconds, chat_seconds = result.chat_seconds}
     return close_shell(shell, "Machine Terminal")
    end
 
@@ -663,9 +663,10 @@ elseif names[path] then
    assert(core.open_project_in_same_window(key), "Project could not select the Machine Project")
   end
   if action == "launch-machine-unfocused" and names[path] == "m" then
-   -- An unfocused Window runs only background threads, 5 seconds after its last redraw. The shell prints, stays
-   -- quiet longer than that, and prints again. The private desktop gives the Window no focus.
-   local view, late
+   -- An unfocused Window runs only background threads, 5 seconds after its last redraw. A remote shell, then an
+   -- External Agent, sends output, stays quiet longer than that, and sends more. The private desktop gives the Window
+   -- no focus.
+   local view, chat, late, chat_late
    local ok, err = pcall(function()
     wait(function() local machine = require("core.fs").machine; return machine and machine.state == "ready" end, 30,
      "the Machine Project did not connect")
@@ -681,9 +682,31 @@ elseif names[path] then
     late = system.get_time() - early
     -- The shell prints 9 seconds after ANVIL_EARLY.
     assert(late < 13, string.format("the Machine Terminal output waited %.1f seconds while the Window had no focus", late - 9))
+
+    local function request(method, params)
+     local done, failure, result
+     params.project = path:gsub("/", "\\")
+     require("core.fs").machine:request(method, params, nil, function(e, r) done, failure, result = true, e, r end)
+     wait(function() return done end, 10, method .. " got no answer")
+     assert(not failure, failure and failure.message)
+     return result
+    end
+    local agent = request("external.register", {}).agent
+    request("external.read", {agent=agent, listen=true})
+    request("external.post", {agent=agent, text="ANVIL_EARLY_MESSAGE", from={kind="self"}})
+    chat = require("plugins.external_agents").open(agent)
+    wait(function() return #chat.messages == 1 end, 30, "the External Agent View did not load its thread")
+    coroutine.yield(9)
+    assert(not system.window_has_focus(core.window), "the Window has the focus, so the check is not valid")
+    request("external.post", {agent=agent, text="ANVIL_LATE_MESSAGE", from={kind="self"}})
+    local posted = system.get_time()
+    wait(function() return #chat.messages == 2 end, 30, "the External Agent View showed no message while the Window had no focus")
+    chat_late = system.get_time() - posted
+    assert(chat_late < 4, string.format("the External Agent message waited %.1f seconds while the Window had no focus", chat_late))
    end)
    if view then view:on_close() end
-   save("m-unfocused", {ok=ok, error=ok and nil or tostring(err), late_seconds=late})
+   if chat then chat:on_close() end
+   save("m-unfocused", {ok=ok, error=ok and nil or tostring(err), late_seconds=late, chat_seconds=chat_late})
   end
   if action == "launch-machine-project" and names[path] == "m" then
    local ok, err = pcall(function()

@@ -251,7 +251,7 @@ Messages use Markdown Live Preview. Drag to select text within a message, then u
 
 In an agent's thread, "Queued" marks each message that the agent has not received yet. The header counts them. A message counts as received when a wait of the agent returns it.
 
-Each View waits on the Machine for changes, so new messages show at once. It keeps its Pane, as a busy Terminal does: another View, such as a Terminal from the Sidebar, opens in a new Pane. It restores with the Workspace.
+Each View waits on the Machine for changes, so new messages show at once. Its wait runs in a background thread, so messages also show while Anvil has no focus. The `launch-machine-unfocused` shell probe checks this. It keeps its Pane, as a busy Terminal does: another View, such as a Terminal from the Sidebar, opens in a new Pane. It restores with the Workspace.
 
 A thread keeps its last 200 messages, each at most 32 KB. A Project has at most 16 External Agents. An agent name uses letters, digits, `.`, `_` and `-`, at most 64 characters.
 
