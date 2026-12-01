@@ -222,6 +222,22 @@ local function add_sections(candidates, seen, buffer, starts, total)
   end
 end
 
+local function is_blank_line(text)
+  return not text or text:match("^%s*$") ~= nil
+end
+
+-- Lines between blank lines, such as a bold lead line and the list under it.
+local function add_line_block(candidates, seen, buffer, starts, line1, col1, line2, col2)
+  if line2 > line1 and col2 == 1 then line2 = line2 - 1 end
+  for line = line1, line2 do
+    if is_blank_line(buffer.lines[line]) then return end
+  end
+  while not is_blank_line(buffer.lines[line1 - 1]) do line1 = line1 - 1 end
+  while not is_blank_line(buffer.lines[line2 + 1]) do line2 = line2 + 1 end
+  local last = (buffer.lines[line2]:gsub("[\r\n]+$", ""))
+  add_candidate(candidates, seen, starts[line1], starts[line2] + #last, "line_block")
+end
+
 local function strictly_contains(candidate, start_offset, end_offset)
   return candidate.start_offset <= start_offset and candidate.end_offset >= end_offset
     and (candidate.start_offset < start_offset or candidate.end_offset > end_offset)
@@ -480,6 +496,7 @@ local function candidates_for(buffer, line1, col1, line2, col2, blocks_only)
     end
   end
 
+  add_line_block(candidates, seen, buffer, starts, line1, col1, line2, col2)
   add_sections(candidates, seen, buffer, starts, total)
   add_candidate(candidates, seen, 0, total, "document")
   table.sort(candidates, candidate_order)

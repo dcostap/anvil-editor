@@ -70,6 +70,8 @@ Run `ui/selection_background.lua` and `ui/markdown_selection_background.lua` aft
 
 With a ready Tree-sitter parse, Smart Selection grows to the next syntax range. After a word or closing delimiter, it first tries the smallest syntax range that ends at the caret. After a call's closing parenthesis, it prefers the full call to its argument list. If the caret is also at the start of a word, it looks to the right instead. `run(value|)` selects `value`, while `run(value)|` selects the full call. The rule applies only to carets without a selection. Shrink restores the original caret.
 
+In Markdown, the lines between two blank lines are one step before the heading section. So a bold lead line and the list under it grow together, before the section.
+
 Run `ui/intellij_actions.lua` and `ui/markdown_semantic_selection.lua` after changes.
 
 ## Shared storage

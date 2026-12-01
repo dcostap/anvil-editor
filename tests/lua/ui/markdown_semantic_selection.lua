@@ -183,6 +183,27 @@ test.describe("Markdown semantic selection", function()
     }, "\n"))
   end)
 
+  test.it("selects lines between blank lines before the heading section", function(context)
+    local _, buffer = open_markdown(context, table.concat({
+      "## Section",
+      "",
+      "**Lead line.**",
+      "- first",
+      "- second",
+      "",
+      "other text",
+      "",
+    }, "\n"))
+
+    buffer:set_selection(3, 4)
+    perform("editor:expand_selection_block")
+    test.equal(selected_text(buffer), "**Lead line.**")
+    perform("editor:expand_selection_block")
+    test.equal(selected_text(buffer), "**Lead line.**\n- first\n- second")
+    perform("editor:expand_selection_block")
+    test.equal(selected_text(buffer), "## Section\n\n**Lead line.**\n- first\n- second\n\nother text\n")
+  end)
+
   test.it("walks from a child heading section to its parent section", function(context)
     local _, buffer = open_markdown(context, table.concat({
       "# Parent",
