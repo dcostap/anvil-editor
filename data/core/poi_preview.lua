@@ -2,6 +2,7 @@ local core = require "core"
 local common = require "core.common"
 local command = require "core.command"
 local keymap = require "core.keymap"
+local linewrapping = require "core.linewrapping"
 local style = require "core.style"
 local tokenizer = require "core.tokenizer"
 local TextView = require "core.textview"
@@ -9,6 +10,14 @@ local TextView = require "core.textview"
 local M = {}
 local previews = setmetatable({}, { __mode = "k" })
 local provider_id = "core.poi-preview"
+
+local function card_width(view, preview, width)
+  if preview.code and view.wrapped_settings then
+    -- Markdown tables can draw beyond the reading lane. Source text cannot.
+    return math.max(0, view:get_presentation_viewport_width() - view:get_gutter_width())
+  end
+  return width
+end
 
 local function draw_frame(x, y, width, height)
   local bottom = y + height
@@ -43,7 +52,7 @@ function TextView:draw_overlay(...)
       local first = entry.visual_row - row.index + 1
       local top = self:get_visual_row_y_offset(first)
       local y = entry.y - (self:get_visual_row_y_offset(entry.visual_row) - top)
-      local width = math.max(0, self.size.x - self:get_gutter_width())
+      local width = card_width(self, preview, math.max(0, self.size.x - self:get_gutter_width()))
       local bottom = y + self:get_visual_row_y_offset(first + preview.row_count) - top
       draw_frame(x, y, width, bottom - y)
       break
@@ -71,6 +80,7 @@ function M.dismiss(view)
 end
 
 local function draw_row(view, row, x, y, width, height)
+  width = card_width(view, row.preview, width)
   if row.content then
     renderer.draw_rect(x, y, width, height, style.background2)
     row.content:draw(x + style.padding.x, y + style.padding.y,
@@ -80,18 +90,25 @@ local function draw_row(view, row, x, y, width, height)
     local font = view:get_font()
     local _, indent_size = view.buffer:get_indent_info()
     font:set_tab_size(indent_size)
-    for _, range in ipairs(row.inline_ranges or {}) do
-      local left = font:get_width(row.text:sub(1, range.col1 - 1))
-      local right = font:get_width(row.text:sub(1, range.col2 - 1))
-      renderer.draw_rect(x + left, y, right - left, height, style.diff_delete_inline)
+    local origin = x + (row.indent or 0)
+    if row.marks then
+      for i = 1, #row.marks, 2 do
+        local left, right = row.marks[i], row.marks[i + 1]
+        renderer.draw_rect(origin + left, y, right - left, height, style.diff_delete_inline)
+      end
+    elseif row.inline_ranges then
+      for _, range in ipairs(row.inline_ranges) do
+        local left = font:get_width(row.text:sub(1, range.col1 - 1))
+        local right = font:get_width(row.text:sub(1, range.col2 - 1))
+        renderer.draw_rect(origin + left, y, right - left, height, style.diff_delete_inline)
+      end
     end
     -- Provider rows already receive the scrolled text origin. Keep code
     -- previews aligned with the source line instead of adding another offset.
-    local tx = x
-    local origin = tx
+    local tx = origin
     local ty = y + (height - font:get_height()) / 2
-    for _, kind, text in tokenizer.each_token(row.tokens) do
-      tx = renderer.draw_text(font, text, tx, ty, style.syntax[kind] or style.text,
+    for i = 1, #row.tokens, 2 do
+      tx = renderer.draw_text(font, row.tokens[i + 1], tx, ty, style.syntax[row.tokens[i]] or style.text,
         { tab_offset = tx - origin })
     end
   else
@@ -102,6 +119,57 @@ local function draw_row(view, row, x, y, width, height)
       y + (height - font:get_height()) / 2, row.title and style.dim or style.text)
     core.pop_clip_rect()
   end
+end
+
+local function wrap_code_rows(source_rows, settings, flush_continuation)
+  local rows = {}
+  local font, width = settings.font, math.max(1, settings.width)
+  font:set_tab_size(settings.indent_size)
+  for _, source in ipairs(source_rows) do
+    local starts, indent
+    if source.tokens then
+      indent = flush_continuation and 0
+        or math.min(width / 2, linewrapping.continuation_indent_width(font, source.text))
+      starts = font:wrap_text(source.text, width, settings.mode, 0, #source.text, 0, indent)
+    end
+    if not starts or #starts == 1 then
+      rows[#rows + 1] = source
+    else
+      local token_index, token_col, range_index = 2, 1, 1
+      local ranges = source.inline_ranges or {}
+      for i, start in ipairs(starts) do
+        local first, last = start + 1, (starts[i + 1] or #source.text) + 1
+        local tokens, marks = {}, {}
+        local col = first
+        while col < last and token_index <= #source.tokens do
+          local text = source.tokens[token_index]
+          local token_end = token_col + #text
+          if col < token_end then
+            tokens[#tokens + 1] = source.tokens[token_index - 1]
+            tokens[#tokens + 1] = text:sub(col - token_col + 1, math.min(last, token_end) - token_col)
+            col = math.min(last, token_end)
+          end
+          if col >= token_end then token_index, token_col = token_index + 2, token_end end
+        end
+        while ranges[range_index] and ranges[range_index].col2 <= first do
+          range_index = range_index + 1
+        end
+        local index = range_index
+        while ranges[index] and ranges[index].col1 < last do
+          local range = ranges[index]
+          local left, right = math.max(first, range.col1), math.min(last, range.col2)
+          marks[#marks + 1] = font:get_width(source.text:sub(first, left - 1), { tab_offset = 0 })
+          marks[#marks + 1] = font:get_width(source.text:sub(first, right - 1), { tab_offset = 0 })
+          index = index + 1
+        end
+        rows[#rows + 1] = {
+          id = source.id .. ":" .. i, draw = draw_row, tokens = tokens, marks = marks,
+          background = source.background, indent = i == 1 and 0 or indent,
+        }
+      end
+    end
+  end
+  return rows
 end
 
 local function draw_table_row(_, row, x, y, _, height)
@@ -138,7 +206,7 @@ end
 function M.show(view, point, title, lines, options)
   M.dismiss(view)
   options = options or {}
-  local preview = { line = point.line, row_line = point.line, title = title, lines = lines,
+  local preview = { line = point.line, row_line = point.line, title = title, lines = lines, code = options.code,
     content = options.content, placement = options.placement or "after" }
   previews[view] = preview
   local tabular = options.code and table_preview(view, preview, lines, options)
@@ -171,12 +239,28 @@ function M.show(view, point, title, lines, options)
   if preview.content then
     rows[#rows + 1] = { id = "content", content = preview.content, draw = draw_row }
   end
-  preview.row_count = #rows
-  for index, row in ipairs(rows) do
-    row.preview, row.index = preview, index
+  local source_rows = rows
+  local function index_rows()
+    preview.row_count = #rows
+    for index, row in ipairs(rows) do
+      row.preview, row.index = preview, index
+    end
   end
+  index_rows()
+  local wrap_settings, wrap_generation = nil, 0
   local function layout()
     if tabular and preview.table_rows then return tabular.generation() end
+    if options.code then
+      local settings = view.wrapped_settings
+      if settings ~= wrap_settings then
+        wrap_settings = settings
+        rows = settings and settings.width < math.huge
+          and wrap_code_rows(source_rows, settings, view.wrap_continuation_flush) or source_rows
+        index_rows()
+        wrap_generation = wrap_generation + 1
+      end
+      return wrap_generation
+    end
     if not preview.content then return 0 end
     -- Measurement and drawing must use the same centered content width.
     local width = math.max(1,

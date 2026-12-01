@@ -144,6 +144,8 @@ In Markdown, Tab and Shift+Tab move list items by one list level, not by the Buf
 
 Changes Baseline checks file identity once before a pending diff, not on each key. Patch export and Revert also check any pending identity before using the baseline. Run `ui/file_changes_baseline.lua` after changes.
 
+File change previews wrap baseline text at the Editor's wrap width. The preview reflows on resize and keeps changed words marked across rows. With wrapping off, each baseline line uses one row. Markdown table previews keep their table layout. Run `ui/poi_preview.lua` and `ui/markdown_table_file_change.lua` after changes.
+
 ## Machine file changes
 
 Selecting an open Machine file or returning to the Window checks the active Buffer against its saved version. The host omits unchanged bytes from the reply. A clean Buffer takes the host's changes. A dirty Buffer keeps its edits, including text typed while the check was pending. Compare Changes shows the two versions without saving either. Return to the file and choose Save to resolve the conflict. Saving still checks the version on the Machine.

@@ -135,6 +135,75 @@ test.describe("POI previews", function()
 end)
 
 test.describe("file change POIs", function()
+  test.it("wraps the baseline text in the editor column and reflows it on resize", function()
+    local config = require "core.config"
+    local centered = require "plugins.centered_editor"
+    local gitdiff = require "plugins.gitdiff_highlight"
+    local poi = require "core.poi"
+    local preview = require "core.poi_preview"
+    local style = require "core.style"
+    local saved = config.plugins.centered_editor
+    config.plugins.centered_editor = setmetatable({
+      enabled = true, pane_views_only = false, max_width = 350,
+      scale_width = false, min_margin = 0,
+    }, { __index = saved })
+    local editor = require("core.editor")(Buffer())
+    editor.size.x, editor.size.y = 1200, 1000
+    editor:set_wrapping_enabled(true)
+    editor.buffer:insert(1, 1, "before\n\tNew phrase at the end.\nafter\n")
+    editor.buffer:set_selection(1, 1)
+    local baseline = "\tOld café text " .. string.rep("with more words ", 6) .. "at the end."
+    gitdiff._set_state_for_tests(editor.buffer, {
+      is_in_repo = true, base_lines = { "before\n", baseline .. "\n", "after\n" },
+      ranges = {{ type = "modification", current_start = 2, current_end = 3, base_start = 2, base_end = 3 }},
+      line_index = {},
+    })
+    local old_draw_text, old_draw_rect = renderer.draw_text, renderer.draw_rect
+    local ok, err = pcall(function()
+      test.ok(poi.navigate(editor, 1))
+      local function draw_rows(check_width)
+        local text, count, marked = {}, 0, 0
+        local width = editor:compute_wrap_width()
+        local lane = editor:get_presentation_viewport_width() - editor:get_gutter_width()
+        renderer.draw_rect = function(x, _, w, _, color)
+          if check_width and color == style.diff_delete_background then test.equal(w, lane) end
+          if color == style.diff_delete_inline and w > 0 then
+            if check_width then test.ok(x + w <= width + 1, "highlight exceeds the editor column") end
+            marked = marked + 1
+          end
+        end
+        renderer.draw_text = function(font, part, x, _, _, opts)
+          text[#text + 1] = part
+          local right = x + font:get_width(part, opts)
+          if check_width then test.ok(right <= width + 1, "baseline text exceeds the editor column") end
+          return right
+        end
+        for entry in editor:iter_visible_visual_rows() do
+          if entry.type == "provider" then
+            count = count + 1
+            entry.provider_row.draw(editor, entry.provider_row, 0, entry.y, editor.size.x, entry.height)
+          end
+        end
+        test.equal(table.concat(text), baseline)
+        if check_width then test.ok(marked > 1, "the highlight must continue across wrapped rows") end
+        return count
+      end
+      test.ok(draw_rows(false) > 1, "the baseline must occupy multiple visual rows")
+      local wide_rows = draw_rows(true)
+      editor.size.x = 250
+      editor:update_wrap_cache()
+      test.ok(draw_rows(true) > wide_rows, "narrowing the editor must reflow the open preview")
+      editor:set_wrapping_enabled(false)
+      test.equal(draw_rows(false), 1)
+    end)
+    renderer.draw_text, renderer.draw_rect = old_draw_text, old_draw_rect
+    preview.dismiss(editor)
+    editor:on_close()
+    core.buffer_registry:remove(editor.buffer, true)
+    config.plugins.centered_editor = saved
+    if not ok then error(err, 0) end
+  end)
+
   test.it("highlights changed words on both sides until the preview closes", function()
     local Editor = require "core.editor"
     local gitdiff = require "plugins.gitdiff_highlight"
