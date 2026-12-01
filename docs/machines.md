@@ -50,6 +50,7 @@ The API is a set of services. Each service matches a part of Anvil, not a screen
 | Agent | Agent Status, Pi conversations, and send, wait and interrupt for a Pi in a Terminal Session |
 | Index | Symbols, and Markdown links and backlinks |
 | Process | Starts a configured tool, such as a formatter, and carries its standard input and output as a byte stream |
+| Ports | Carries TCP connections to the Machine's loopback ports, so a localhost link opens on this PC |
 
 Git stays structured. Do not use the Process service as a generic command runner for Git.
 
@@ -344,6 +345,7 @@ These features act on the local PC by nature. For a Project on another Machine:
 
 - **The clipboard works as usual.** Buffers are local, so copy and paste move local text. A Terminal program's clipboard write goes to the Controller's clipboard.
 - **Some drops upload this PC's files to the Machine.** A file dropped on a Terminal goes to the Machine's temporary folder, and the Terminal types its path. A file dropped on a Markdown note goes to the note's attachment folder. Folders do not upload. Each file can be up to 16 MiB.
+- **A localhost link opens through a port forward.** In a Project on a Machine, `localhost` names the Machine. Anvil forwards a port of this PC to that port on the Machine, then opens the link.
 - **These do nothing and show a short message:** native file dialogs and Show in File Explorer. Menus hide Open with the default app. Anvil's own pickers, such as File Search, still work, because they read the Machine's file list.
 
 ### Disconnects

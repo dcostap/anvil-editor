@@ -18,7 +18,8 @@ MachineClient.__index = MachineClient
 function MachineClient.new(path, on_connect)
   local self = setmetatable({path = path, on_connect = on_connect, state = "connecting", next_id = 1,
     connections = 0, pending = {}, held = {}}, MachineClient)
-  self.thread = core.add_thread(function() self:run() end)
+  -- An unfocused window runs only background threads. A port forward must work while the browser has the focus.
+  self.thread = core.add_background_thread(function() self:run() end)
   return self
 end
 

@@ -35,6 +35,16 @@ end
 function system_link.open(target)
   if type(target) ~= "string" or target == "" or #target > 32768 or target:find("[%z%c]") then return false end
   local scheme = system_link.scheme(target)
+  -- In a Project on a Machine, a localhost link names the Machine. It opens through a port forward.
+  local machine = (scheme == "http" or scheme == "https") and require("core.fs").machine
+  if machine then
+    local url, err = require("core.machine_ports").local_url(machine, target)
+    if err then
+      require("core").warn("Cannot open %s: %s", target, err)
+      return false
+    end
+    target = url or target
+  end
   if scheme == "http" or scheme == "https" or scheme == "mailto" then
     return common.open_in_system(target)
   end

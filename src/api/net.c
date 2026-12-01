@@ -13,6 +13,7 @@
 #include <mbedtls/platform_util.h>
 
 #include "../machine_tls.h"
+#include "../tcp_listeners.h"
 #ifdef _WIN32
 #include <windows.h>
 #include <sddl.h>
@@ -404,6 +405,16 @@ static int f_create_server(lua_State* L) {
 
   luaL_setmetatable(L, API_TYPE_NET_SERVER);
 
+  return 1;
+}
+
+/* `net.port_listening(port)`: true when a listener of this PC holds the TCP port on any address, false when
+   none does, and nil when this PC cannot tell. See tcp_listeners.h. */
+static int f_port_listening(lua_State *L) {
+  lua_Integer port = luaL_checkinteger(L, 1);
+  luaL_argcheck(L, port >= 1 && port <= 65535, 1, "a port is 1 to 65535");
+  int listening = anvil_tcp_port_listening((unsigned short)port);
+  if (listening < 0) lua_pushnil(L); else lua_pushboolean(L, listening);
   return 1;
 }
 
@@ -1031,6 +1042,7 @@ static const struct luaL_Reg net_lib[] = {
   { "open_tcp",            f_open_tcp            },
   { "open_udp",            f_open_udp            },
   { "create_server",       f_create_server       },
+  { "port_listening",      f_port_listening      },
   { "random_token",        f_random_token        },
   { "private_directory",   f_private_directory   },
   { "create_tls_identity", f_create_tls_identity },

@@ -306,6 +306,20 @@ Run `runtime/machine_terminal.lua`, `ui/machine_terminal.lua` and `ui/project_si
 
 Run `runtime/machine_serve.lua`, `runtime/machine_client.lua`, `runtime/machine_buffer.lua`, `anvil:machine-frame` and `anvil:launch-mode` after changes. Tests that need a fixed port must try ports until one opens: Windows reserves whole port ranges, and `get_port()` returns the requested port. Pass one file to each `--test-args`: the runner reads only the first path.
 
+### Port forwards
+
+In a Project on a Machine, `localhost` in a link names the Machine. `core.system_link` sends each `http` or `https` link to `localhost`, `127.0.0.1`, `[::1]`, `0.0.0.0` or `[::]` through `core.machine_ports`. Terminal links, Terminal captures and Markdown links all use `core.system_link`. On this PC's own Machine the link opens unchanged, because there a forward would connect to itself.
+
+`machine_ports.forward(client, port)` listens on this PC's `127.0.0.1`, and also on `::1` when this PC has IPv6. It keeps the Machine's port number when that port is free here. Otherwise it takes another free port, and the opened link names that port. `0.0.0.0` and `[::]` become `localhost`. The forward ends when its Machine Client closes.
+
+Windows lets a socket bind `127.0.0.1` while another program listens on `0.0.0.0` or `::1` with the same port. The browser can then reach the wrong program. So the forward first asks `net.port_listening(port)` (`src/tcp_listeners.c`), which reads the TCP listener tables of Windows. On other systems the bind itself refuses such a port.
+
+Each connection to the forward opens a link with `ports.open {port}`. The Machine connects to `127.0.0.1` and `::1` at once and keeps the first connection that succeeds, because Windows takes about two seconds to refuse a loopback connection. `ports.read {link}` waits for bytes. `ports.write {link}` sends bytes and waits while the program reads slowly. `ports.close {link}` ends the link after the program gets the bytes that wait. A reply with `done = true` means that the connection ended.
+
+Each direction has at most one request in flight. Each side stops reading while more than 1 MiB waits unsent. A Client has at most 64 links. The four methods need Full control. When nothing listens on the Machine's port, the browser sees a closed connection, and Anvil warns at most each 10 seconds.
+
+An unfocused window runs only background threads, and the browser has the focus while you use the page. So the forward and the Machine Client run in background threads. Run `runtime/machine_ports.lua` and `ui/machine_terminal.lua` after changes.
+
 ## Project chat
 
 `chat.read {project, after, wait}` returns a page of Project messages. It takes the same cursor as `external.read`. `chat.recipients {project}` lists registered External Agents and connected Pi conversations for the Project. `chat.send {project, recipient, text}` sends to an External Agent by `recipient.external`, or to Pi by `recipient.terminal` and `recipient.instance`. `chat.reply {project, parent, text}` uses the selected message's `request` as its parent and derives the destination from that message. All four methods require Full control.

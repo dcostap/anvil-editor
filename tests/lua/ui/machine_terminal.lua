@@ -358,6 +358,32 @@ test.describe("Terminal on a Machine", function()
     common.rm(common.dirname(path), true)
   end)
 
+  test.it("opens a localhost link of the Machine through a port forward", function(context)
+    local net = require "net"
+    local view = open(context, {})
+    wait_until({}, function() return fs.machine.state == "ready" end, "The Machine did not connect")
+    -- The program on the Machine. The Machine is this PC in the test, so the forward takes another local port.
+    local address = assert(net.resolve_address("127.0.0.1"))
+    test.equal(address:wait_until_resolved(5000), "success")
+    local listener, port
+    for i = 1, 128 do
+      port = 49152 + (math.floor(system.get_time() * 1000) + i * 131) % 16384
+      listener = not net.port_listening(port) and net.create_server(address, port)
+      if listener then break end
+    end
+    test.ok(listener, "No free port")
+    local opened, open_in_system = nil, common.open_in_system
+    common.open_in_system = function(target) opened = target; return true end
+    local ok, result = pcall(view.activate_uri, view, "http://localhost:" .. port .. "/app")
+    common.open_in_system = open_in_system
+    require("core.machine_ports").stop(fs.machine)
+    listener:close()
+    test.ok(ok, result)
+    test.ok(result)
+    local local_port = tonumber(tostring(opened):match("^http://localhost:(%d+)/app$"))
+    test.ok(local_port and local_port ~= port, "The browser got " .. tostring(opened))
+  end)
+
   test.it("says that a dropped folder cannot go to the Machine", function(context)
     local view = open(context, {})
     local folder = context.root .. PATHSEP .. "here" .. PATHSEP .. "folder"
