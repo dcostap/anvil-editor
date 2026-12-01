@@ -704,7 +704,7 @@ static void dispatch_message(HostedMessage *message) {
       if (((AnvilSurfaceInput *)payload)->configuration == view->config.configuration)
         push_input((AnvilSurfaceInput *)payload, (char *)payload + sizeof(AnvilSurfaceInput));
       else if (((AnvilSurfaceInput *)payload)->event.type != SDL_EVENT_MOUSE_MOTION)
-        system_input_trace("hosted input rejected reason=configuration received=%llu current=%llu "
+        SDL_Log("Project rejected hosted input: reason=configuration received=%llu current=%llu "
           "window=%u event=%u timestamp_ns=%llu bytes=%u",
           (unsigned long long)((AnvilSurfaceInput *)payload)->configuration,
           (unsigned long long)view->config.configuration, view->config.window_id,

@@ -117,8 +117,6 @@ It keeps all logs to 100 MiB in total and removes the oldest logs above that lim
 
 It does not control normal logging.
 
-Keyboard events include an always-on `Input trace:` diagnostic. See [keyboard input trace](../../tools/INPUT_TRACE.md) for stages and limits.
-
 Accepted exits also write `anvil-<date>-<time>-p<pid>-shutdown.log` beside the matching session log. Use both files when you investigate a slow close. See [shutdown diagnostics](../../tools/SHUTDOWN_DIAGNOSTICS.md).
 
 When adding new functionality, use `core.log_quiet(...)` liberally for diagnostics that could help debug future bugs or unexpected behavior. Prefer quiet logs for feature probes, optional integrations, state transitions, fallback decisions, and background task results. Quiet logs are useful in pasted logs without annoying the user.

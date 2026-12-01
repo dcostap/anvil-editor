@@ -594,18 +594,6 @@ top:
 }
 
 
-static int f_drain_input_trace(lua_State *L) {
-  luaL_Buffer buffer;
-  luaL_buffinit(L, &buffer);
-  char line[SYSTEM_INPUT_TRACE_LINE_SIZE];
-  while (system_input_trace_read(line)) {
-    luaL_addstring(&buffer, line);
-    luaL_addchar(&buffer, '\n');
-  }
-  luaL_pushresult(&buffer);
-  return 1;
-}
-
 static int f_pending_event_count(lua_State *L) {
   lua_pushinteger(L, system_pending_event_count());
   return 1;
@@ -3310,7 +3298,6 @@ static const luaL_Reg lib[] = {
   { "set_shutdown_log",      f_set_shutdown_log      },
   { "log_shutdown",          f_log_shutdown          },
   { "poll_event",            f_poll_event            },
-  { "drain_input_trace",     f_drain_input_trace     },
   { "wait_event",            f_wait_event            },
   { "has_pending_events",    f_has_pending_events    },
   { "pending_event_count",   f_pending_event_count   },

@@ -35,6 +35,18 @@ The shell assigns a new connection ID on each start. `Shell Project start`, `She
 
 For a frozen Window, compare `Shell input state: reason=click` records for that Window. On clicks, the shell samples display state at most once per second. `dxgi_submitted` counts presents on the current swapchain. `dxgi_shown` is the last present count from Windows frame statistics. A value of `-1` means unavailable. Compare counts across clicks that should change the display, not while the Window is idle. An advancing count does not prove that the frame contains new content. `present_pending`, `wait_armed`, the two surface busy flags, and `held` describe the shell at the click. Compare these with the Sidebar click and Project Pane request records.
 
+## Diagnose lost keyboard input
+
+The shell's native log records `Shell input state` on focus changes, Sidebar focus changes, and clicks. It also records the first key and first text event after a focus change, click, or text-input state change. These records do not identify the key or the text. Other keys and text events only increase counters. There is no polling timer for these records.
+
+Each snapshot names the Window, selected Project, connection, Project state, Sidebar focus, and Sidebar popup state. It gives Windows foreground and keyboard focus, SDL focus, the Project's requested text-input state, and SDL's actual state. Modifier fields show the Windows thread state, SDL state, and the event's state.
+
+The counters are cumulative for each Window. `native_keys` counts `WM_KEYDOWN` and `WM_SYSKEYDOWN`; `native_chars` counts `WM_CHAR` and `WM_SYSCHAR`. `sdl_keys` counts SDL key-down events; `sdl_texts` counts SDL text-input events. Compare successive snapshots, not the absolute counts. One native character message does not necessarily equal one SDL text event. Alt Navigation can also replace an SDL key with several forwarded events.
+
+`Shell focus send` records an attempted focus notification to a Project or Sidebar. Receipt still needs the Project's focus event. `Shell text input` records a changed state or failed start/stop, with its reason, requested state, actual state, and result. `Project rejected hosted input` records an input packet whose configuration differs from the Project's current configuration, with its event type and byte count. Input with no ready or connected destination gets a `drop-` reason.
+
+The snapshots show where input counts stop, but they cannot identify each missing key. Anvil installs no global keyboard hook, so it cannot identify another program that blocks a key.
+
 ## Read pipe failures
 
 `IPC pipe failure` records:

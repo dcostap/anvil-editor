@@ -109,7 +109,7 @@ function SessionLog:_prune()
   prune(self.root, self.session_id, self.max_total_bytes, self.now)
 end
 
--- Input traces can write many records within one second. Keep their format
+-- Busy sessions can write many records within one second. Keep their format
 -- without repeating the Windows calendar conversion for every record.
 local function format_line(self, level, text, source)
   local second = os.time()

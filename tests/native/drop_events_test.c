@@ -94,35 +94,18 @@ int main(void) {
   CHECK(!system_event_pop(&result));
   puts("PASS motion ordering across a drag press");
 
-  /* A focus flush must leave a record even though Lua never receives the key. */
+  /* A focus flush discards queued keys of its type and keeps other events. */
   SDL_zero(event);
   event.type = SDL_EVENT_KEY_DOWN;
   event.key.windowID = 17;
-  event.key.scancode = SDL_SCANCODE_F24;
-  event.key.key = SDLK_F24;
-  event.key.timestamp = 123456789;
   system_push_event(&event);
-  system_flush_events(SDL_EVENT_KEY_DOWN);
-  CHECK(!system_event_pop(&result));
-  char line[SYSTEM_INPUT_TRACE_LINE_SIZE];
-  bool queued = false, flushed = false;
-  while (system_input_trace_read(line)) {
-    if (SDL_strstr(line, "sdl stage=queued event=keydown") &&
-        SDL_strstr(line, "timestamp_ns=123456789 window=17")) queued = true;
-    if (SDL_strstr(line, "sdl stage=flushed event=keydown")) flushed = true;
-  }
-  CHECK(queued && flushed);
-
   event.type = SDL_EVENT_KEY_UP;
   system_push_event(&event);
-  CHECK(system_event_pop(&result));
-  bool polled = false;
-  while (system_input_trace_read(line)) {
-    if (SDL_strstr(line, "sdl stage=polled event=keyup")) polled = true;
-  }
-  CHECK(polled);
+  system_flush_events(SDL_EVENT_KEY_DOWN);
+  CHECK(system_event_pop(&result) && result.type == SDL_EVENT_KEY_UP);
+  CHECK(!system_event_pop(&result));
 
-  /* A full event queue must report the key that it discards. */
+  /* A full event queue refuses a key instead of overwriting queued events. */
   SDL_zero(event);
   event.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
   for (int i = 0; i < 10000; i++) {
@@ -132,20 +115,8 @@ int main(void) {
   }
   event.type = SDL_EVENT_KEY_DOWN;
   event.key.windowID = 17;
-  system_push_event(&event);
-  bool dropped = false;
-  while (system_input_trace_read(line)) {
-    if (SDL_strstr(line, "sdl stage=dropped-full event=keydown")) dropped = true;
-  }
-  CHECK(dropped);
-  while (system_event_pop(&result)) {}
-
-  /* Trace loss must be visible, not mistaken for missing keyboard input. */
-  for (int i = 0; i < 10000; i++) system_input_trace("test burst=%d", i);
-  CHECK(system_input_trace_read(line));
-  CHECK(SDL_strstr(line, "trace-overflow dropped_newest="));
-  while (system_input_trace_read(line)) {}
-  CHECK(!system_input_trace_read(line));
-  puts("PASS keyboard trace delivery, focus flush, queue loss, and trace loss");
+  CHECK(!system_push_event(&event));
+  while (system_event_pop(&result)) CHECK(result.type == SDL_EVENT_MOUSE_BUTTON_DOWN);
+  puts("PASS focus flush and full queue");
   return 0;
 }

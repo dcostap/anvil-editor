@@ -31,9 +31,4 @@ int system_pending_event_count(void);
  * Text remains valid until the next pop. */
 bool system_event_pop(SDL_Event *event);
 
-/* Keep native input records in memory until Lua writes the session log. */
-#define SYSTEM_INPUT_TRACE_LINE_SIZE 512
-void system_input_trace(SDL_PRINTF_FORMAT_STRING const char *format, ...) SDL_PRINTF_VARARG_FUNC(1);
-bool system_input_trace_read(char line[SYSTEM_INPUT_TRACE_LINE_SIZE]);
-
 #endif /* SYSTEM_EVENTS_H */

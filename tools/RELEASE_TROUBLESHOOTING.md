@@ -75,17 +75,15 @@ core:keyboard_input_checker_gui
 
 The Keyboard Input Checker shows received keys, modifiers, and text without running editor commands. Compare its results on both PCs.
 
-Search the logs for `Input trace:`. Use the following evidence to choose the next check:
+Use its results to choose the next check:
 
 | Evidence | Next check |
 | --- | --- |
 | Wrong key or modifiers | Keyboard layout, remapping, or input translation |
-| Correct combination reaches Lua | Bindings, focus, modal input, or command availability |
-| No matching input records | Possible interception or focus problem; absence alone does not prove either |
+| Correct combination arrives | Bindings, focus, modal input, or command availability |
+| No key arrives | Possible interception or focus problem; absence alone does not prove either |
 
-Anvil does not install a global keyboard hook. Its logs cannot identify another application that blocks a key. Trace buffers can also overflow.
-
-See [Keyboard input trace](INPUT_TRACE.md) for stages and limits.
+Anvil does not install a global keyboard hook. It cannot identify another application that blocks a key. See [lost keyboard input](NATIVE_DIAGNOSTICS.md#diagnose-lost-keyboard-input) for the shell's focus and input counters.
 
 ## Use a coding agent on the affected PC
 

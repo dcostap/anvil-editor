@@ -259,7 +259,6 @@ end
 function keymap.perform(stroke, ...)
   stroke = normalize_stroke(stroke)
   local commands, performed = keymap.map[stroke], false
-  core.log_quiet("Input trace: keymap stroke=%s candidates=%d", stroke, commands and #commands or 0)
   for _, cmd in ipairs(commands or {}) do
     if type(cmd) == "function" then
       local ok, res = core.try(cmd, ...)
@@ -271,8 +270,6 @@ function keymap.perform(stroke, ...)
     else
       performed = command.perform(cmd, ...)
     end
-    core.log_quiet("Input trace: keymap stroke=%s command=%s performed=%s",
-      stroke, tostring(cmd), tostring(performed))
     if performed then break end
   end
   return performed
