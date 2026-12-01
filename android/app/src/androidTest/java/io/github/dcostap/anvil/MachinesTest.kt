@@ -120,9 +120,9 @@ class MachinesTest {
     fun opensPiAndReplies() {
         pair()
         rule.onNodeWithText("Approve the edit", substring = true).performClick()
-        val tool = hasText("read") and hasClickAction()
-        rule.waitUntil(20_000) { rule.onAllNodes(tool).fetchSemanticsNodes().isNotEmpty() }
-        rule.onNode(tool).performClick()
+        rule.waitUntil(20_000) { rule.onAllNodes(hasText("1 tool call", substring = true)).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("1 tool call", substring = true).performClick()
+        rule.onNode(hasText("note contents", substring = true) and hasClickAction()).performClick()
         rule.onNodeWithText("note contents").assertExists()
         rule.onNode(hasSetTextAction()).performTextReplacement("Continue")
         rule.onNodeWithContentDescription("Send").performClick()
