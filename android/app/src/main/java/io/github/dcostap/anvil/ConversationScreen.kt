@@ -1,5 +1,8 @@
 package io.github.dcostap.anvil
 
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -77,45 +80,49 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
             .background(MaterialTheme.colorScheme.surface).padding(horizontal = 16.dp)) {
             LazyColumn(Modifier.fillMaxWidth().weight(1f), reverseLayout = true,
                 verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom), contentPadding = PaddingValues(vertical = 14.dp)) {
-                if (partial.isNotBlank()) item { Text(partial) }
+                if (partial.isNotBlank()) item(key = "partial") { Text(partial, listMotion()) }
                 items(messages.asReversed(), key = { it.getString("id") }) { message ->
                     val role = message.getString("role")
                     val text = message.optString("text")
                     var expanded by remember { mutableStateOf(false) }
-                    when (role) {
-                        "user" -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
-                            SelectionContainer { Text(text, Modifier.padding(start = 32.dp).background(
-                                MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(18.dp)).padding(14.dp)) }
-                        }
-                        "toolResult" -> Column {
-                            Text((if (expanded) "▾ " else "▸ ") + message.optString("tool_name") +
-                                (if (message.optBoolean("is_error")) " · Failed" else ""),
-                                Modifier.fillMaxWidth().clickable { expanded = !expanded }.padding(vertical = 10.dp),
-                                color = if (message.optBoolean("is_error")) colors.error else colors.onSurfaceVariant, fontSize = 14.sp)
-                            if (expanded) SelectionContainer { Text(text, fontFamily = FontFamily.Monospace) }
-                        }
-                        "assistant" -> SelectionContainer { Text(remember(text, markdown) { markdown.message(text) }) }
-                        else -> SelectionContainer { Text(text, style = MaterialTheme.typography.bodySmall) }
-                    }
-                    if (message.optBoolean("truncated") && (role != "toolResult" || expanded)) {
-                        var busy by remember { mutableStateOf(false) }
-                        TextButton(enabled = !busy, onClick = {
-                            busy = true
-                            scope.launch {
-                                try {
-                                    val id = message.getString("id")
-                                    val offset = message.optInt("next_offset", 0)
-                                    val args = target().put("project", project.path).put("format", "json").put("include_tools", true)
-                                        .put("entry_id", id).put("offset", offset).put("max_chars", 32000)
-                                    val part = entries(JSONObject(link.call("agent_transcript", args).bytes.toString(Charsets.UTF_8))).single()
-                                    if (offset > 0) part.put("text", text + part.getString("text"))
-                                    val index = messages.indexOf(message)
-                                    if (index >= 0) messages[index] = part
-                                } catch (e: CancellationException) { throw e }
-                                catch (e: Exception) { actionError = e.message }
-                                finally { busy = false }
+                    Column(listMotion()) {
+                        when (role) {
+                            "user" -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+                                SelectionContainer { Text(text, Modifier.padding(start = 32.dp).background(
+                                    MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(18.dp)).padding(14.dp)) }
                             }
-                        }) { Text("Read more") }
+                            "toolResult" -> Column(Modifier.animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))) {
+                                Row(Modifier.fillMaxWidth().press(RoundedCornerShape(8.dp)) { expanded = !expanded }.padding(vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Chevron(!expanded, Modifier.size(15.dp))
+                                    Text(message.optString("tool_name") + (if (message.optBoolean("is_error")) " · Failed" else ""),
+                                        color = if (message.optBoolean("is_error")) colors.error else colors.onSurfaceVariant, fontSize = 14.sp)
+                                }
+                                if (expanded) SelectionContainer { Text(text, fontFamily = FontFamily.Monospace) }
+                            }
+                            "assistant" -> SelectionContainer { Text(remember(text, markdown) { markdown.message(text) }) }
+                            else -> SelectionContainer { Text(text, style = MaterialTheme.typography.bodySmall) }
+                        }
+                        if (message.optBoolean("truncated") && (role != "toolResult" || expanded)) {
+                            var busy by remember { mutableStateOf(false) }
+                            TextButton(enabled = !busy, onClick = {
+                                busy = true
+                                scope.launch {
+                                    try {
+                                        val id = message.getString("id")
+                                        val offset = message.optInt("next_offset", 0)
+                                        val args = target().put("project", project.path).put("format", "json").put("include_tools", true)
+                                            .put("entry_id", id).put("offset", offset).put("max_chars", 32000)
+                                        val part = entries(JSONObject(link.call("agent_transcript", args).bytes.toString(Charsets.UTF_8))).single()
+                                        if (offset > 0) part.put("text", text + part.getString("text"))
+                                        val index = messages.indexOf(message)
+                                        if (index >= 0) messages[index] = part
+                                    } catch (e: CancellationException) { throw e }
+                                    catch (e: Exception) { actionError = e.message }
+                                    finally { busy = false }
+                                }
+                            }) { Text("Read more") }
+                        }
                     }
                 }
                 if (older.isNotEmpty()) item { TextButton(enabled = !loading, onClick = {

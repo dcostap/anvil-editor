@@ -34,8 +34,27 @@ class MachinesTest {
     private val host = arguments.getString("host")
     private val port = arguments.getString("port")
 
-    @Test
-    fun showsLoadingUntilTheFirstProjectListArrives() {
+    // The Machine that the app pairs with is this test's socket. The test reads each request and writes each reply.
+    private inner class FakeMachine(private val socket: java.net.Socket) {
+        private val input = DataInputStream(socket.getInputStream())
+
+        fun request(method: String): Int {
+            rule.waitUntil(30_000) { input.available() >= 13 }
+            assertEquals(MachineFrames.REQUEST, input.readUnsignedByte())
+            val id = input.readInt()
+            val json = ByteArray(input.readInt())
+            assertEquals(0, input.readInt()); input.readFully(json)
+            assertEquals(method, JSONObject(String(json)).getString("method"))
+            return id
+        }
+
+        fun reply(id: Int, result: String) {
+            val body = "{\"result\":$result}".toByteArray()
+            socket.getOutputStream().apply { write(MachineFrames.header(MachineFrames.REPLY, id, body.size, 0)); write(body) }
+        }
+    }
+
+    private fun fakeMachine(block: FakeMachine.() -> Unit) {
         val store = MachineStore(InstrumentationRegistry.getInstrumentation().targetContext)
         val original = store.load()
         ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
@@ -45,33 +64,34 @@ class MachinesTest {
                 rule.activityRule.scenario.recreate()
                 server.accept().use { socket ->
                     socket.soTimeout = 30_000
-                    val input = DataInputStream(socket.getInputStream())
-                    fun request(method: String): Int {
-                        rule.waitUntil(30_000) { input.available() >= 13 }
-                        assertEquals(MachineFrames.REQUEST, input.readUnsignedByte())
-                        val id = input.readInt()
-                        val json = ByteArray(input.readInt())
-                        assertEquals(0, input.readInt()); input.readFully(json)
-                        assertEquals(method, JSONObject(String(json)).getString("method"))
-                        return id
-                    }
-                    fun reply(id: Int, result: String) {
-                        val body = "{\"result\":$result}".toByteArray()
-                        socket.getOutputStream().apply {
-                            write(MachineFrames.header(MachineFrames.REPLY, id, body.size, 0)); write(body)
-                        }
-                    }
-                    reply(request("hello"), "{}")
-                    val list = request("projects.list")
-                    rule.onNodeWithContentDescription("Loading projects").assertExists()
-                    rule.onNodeWithContentDescription("Projects").performClick()
-                    rule.onNodeWithContentDescription("Loading project folders").assertExists()
-                    reply(list, "{\"projects\":[{\"path\":\"Garden\"}]}")
-                    rule.waitUntil(20_000) { rule.onAllNodes(hasText("Garden")).fetchSemanticsNodes().isNotEmpty() }
-                    rule.onNodeWithContentDescription("Loading projects").assertDoesNotExist()
+                    FakeMachine(socket).block()
                 }
             } finally { store.save(original) }
         }
+    }
+
+    @Test
+    fun showsLoadingUntilTheFirstProjectListArrives() = fakeMachine {
+        reply(request("hello"), "{}")
+        val list = request("projects.list")
+        rule.onNodeWithContentDescription("Loading projects").assertExists()
+        rule.onNodeWithContentDescription("Projects").performClick()
+        rule.onNodeWithContentDescription("Loading project folders").assertExists()
+        reply(list, "{\"projects\":[{\"path\":\"Garden\"}]}")
+        rule.waitUntil(20_000) { rule.onAllNodes(hasText("Garden")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithContentDescription("Loading projects").assertDoesNotExist()
+    }
+
+    // A View device cannot read Pi. A tap on a Pi session must say so, not do nothing.
+    @Test
+    fun tellsAViewDeviceThatPiNeedsFullControl() = fakeMachine {
+        reply(request("hello"), "{\"level\":\"view\",\"features\":[\"terminal.list\"]}")
+        reply(request("projects.list"), "{\"projects\":[{\"path\":\"Garden\"}]}")
+        reply(request("terminal.list"), "{\"sessions\":[{\"id\":\"t1\",\"title\":\"π - Plant roses\"," +
+            "\"agent_app\":\"pi\",\"agent_state\":\"idle\"}]}")
+        rule.waitUntil(20_000) { rule.onAllNodes(hasText("π - Plant roses")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("π - Plant roses").performClick()
+        rule.onNodeWithText("Full control", substring = true).assertExists()
     }
 
     @After
@@ -100,8 +120,9 @@ class MachinesTest {
     fun opensPiAndReplies() {
         pair()
         rule.onNodeWithText("Approve the edit", substring = true).performClick()
-        rule.waitUntil(20_000) { rule.onAllNodes(hasText("▸ read")).fetchSemanticsNodes().isNotEmpty() }
-        rule.onNodeWithText("▸ read").performClick()
+        val tool = hasText("read") and hasClickAction()
+        rule.waitUntil(20_000) { rule.onAllNodes(tool).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNode(tool).performClick()
         rule.onNodeWithText("note contents").assertExists()
         rule.onNode(hasSetTextAction()).performTextReplacement("Continue")
         rule.onNodeWithContentDescription("Send").performClick()

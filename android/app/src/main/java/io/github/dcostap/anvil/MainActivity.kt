@@ -6,8 +6,21 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
@@ -113,37 +126,47 @@ private sealed interface Screen {
 private fun Companion(swarm: Swarm) {
     // The screens that Back returns to. The last one shows.
     val stack = remember { mutableStateListOf<Screen>(Screen.Machines) }
-    val back: () -> Unit = { stack.removeAt(stack.lastIndex) }
+    // A new screen slides in from the right; Back slides it out to the right.
+    var forward by remember { mutableStateOf(true) }
+    val back: () -> Unit = { forward = false; stack.removeAt(stack.lastIndex) }
+    val open: (Screen) -> Unit = { forward = true; stack.add(it) }
     BackHandler(stack.size > 1, back)
     val shown = stack.last()
     var folds by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     val home = @Composable {
         MachinesScreen(swarm, folds, toggle = { key -> folds = ArrayList(if (key in folds) folds - key else folds + key) },
-            selected = (shown as? Screen.Chat)?.let { it.link to it.terminal.id }, pair = { stack.add(Screen.Pair) },
-            files = { link, project -> stack.add(Screen.Folder(link, project.path, project.name)) },
+            selected = (shown as? Screen.Chat)?.let { it.link to it.terminal.id }, pair = { open(Screen.Pair) },
+            files = { link, project -> open(Screen.Folder(link, project.path, project.name)) },
             chat = { link, project, terminal ->
                 val next = Screen.Chat(link, project, terminal)
-                if (shown is Screen.Chat) stack[stack.lastIndex] = next else stack.add(next)
+                if (shown is Screen.Chat) stack[stack.lastIndex] = next else open(next)
             })
     }
-    when (shown) {
-        Screen.Machines -> home()
-        Screen.Pair -> PairScreen(swarm, paired = { back() }, back = back)
-        is Screen.Chat -> BoxWithConstraints {
-            val wide = maxWidth >= 720.dp
-            Row {
-                if (wide) Box(Modifier.weight(0.35f)) { home() }
-                Box(Modifier.weight(0.65f)) { key(shown.link, shown.terminal.id) {
-                    ConversationScreen(shown.link, shown.project, shown.terminal, back) {
-                        stack.add(Screen.Folder(shown.link, shown.project.path, shown.project.name))
-                    }
-                } }
+    // A wide screen keeps the list beside the conversation, so a change of session does not slide the screen.
+    AnimatedContent(shown, contentKey = { if (it is Screen.Chat) Screen.Chat::class else it }, transitionSpec = {
+        val side = if (forward) 1 else -1
+        (slideInHorizontally(tween(280, easing = Emphasized)) { side * it / 5 } + fadeIn(tween(200, 40))) togetherWith
+            (slideOutHorizontally(tween(280, easing = Emphasized)) { -side * it / 12 } + fadeOut(tween(120)))
+    }, label = "screen") { screen ->
+        when (screen) {
+            Screen.Machines -> home()
+            Screen.Pair -> PairScreen(swarm, paired = { back() }, back = back)
+            is Screen.Chat -> BoxWithConstraints {
+                val wide = maxWidth >= 720.dp
+                Row {
+                    if (wide) Box(Modifier.weight(0.35f)) { home() }
+                    Box(Modifier.weight(0.65f)) { key(screen.link, screen.terminal.id) {
+                        ConversationScreen(screen.link, screen.project, screen.terminal, back) {
+                            open(Screen.Folder(screen.link, screen.project.path, screen.project.name))
+                        }
+                    } }
+                }
             }
+            is Screen.Folder -> FolderScreen(screen.link, screen.path, screen.name, back = back,
+                openFolder = { path, name -> open(Screen.Folder(screen.link, path, name)) },
+                openNote = { open(Screen.Note(swarm.notes.open(screen.link, it))) })
+            is Screen.Note -> NoteScreen(screen.note, back = back)
         }
-        is Screen.Folder -> FolderScreen(shown.link, shown.path, shown.name, back = back,
-            openFolder = { path, name -> stack.add(Screen.Folder(shown.link, path, name)) },
-            openNote = { stack.add(Screen.Note(swarm.notes.open(shown.link, it))) })
-        is Screen.Note -> NoteScreen(shown.note, back = back)
     }
 }
 
@@ -155,10 +178,14 @@ private fun MachinesScreen(swarm: Swarm, folds: List<String>, toggle: (String) -
     val sections = swarm.links.map { link -> link to key(link) { overview(link) } }
     val colors = MaterialTheme.colorScheme
     var projectsOpen by remember { mutableStateOf(false) }
+    val snackbar = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    fun tell(text: String) { scope.launch { snackbar.currentSnackbarData?.dismiss(); snackbar.showSnackbar(text) } }
     var now by remember { mutableStateOf(System.currentTimeMillis() / 1000) }
     LaunchedEffect(Unit) { while (true) { delay(1000); now = System.currentTimeMillis() / 1000 } }
     Scaffold(
         containerColor = colors.background,
+        snackbarHost = { SnackbarHost(snackbar) },
         topBar = { TopAppBar(title = { Text("Anvil", fontWeight = FontWeight.SemiBold, letterSpacing = (-0.8).sp) }, actions = {
             if (sections.isNotEmpty()) IconButton(onClick = { projectsOpen = true }) {
                 Icon(painterResource(R.drawable.ic_folder), "Projects")
@@ -179,7 +206,7 @@ private fun MachinesScreen(swarm: Swarm, folds: List<String>, toggle: (String) -
                 for (project in section.projects.sortedByDescending { it.scratch }) {
                     val id = "${link.record.machine}/${project.path}"
                     val collapsed = id in folds
-                    item(key = "project:$id") { ProjectHeader(project, collapsed) {
+                    item(key = "project:$id") { ProjectHeader(project, collapsed, listMotion()) {
                         if (project.terminals.isEmpty()) files(link, project) else toggle(id)
                     } }
                     if (collapsed) continue
@@ -188,12 +215,17 @@ private fun MachinesScreen(swarm: Swarm, folds: List<String>, toggle: (String) -
                         val terminals = groups[group] ?: continue
                         if (group.isNotEmpty()) {
                             val groupId = "age:$group:$id"
-                            item(key = groupId) { FoldLine(group, groupId !in folds, terminals.size, Modifier.padding(start = 24.dp)) { toggle(groupId) } }
+                            item(key = groupId) { FoldLine(group, groupId !in folds, terminals.size, listMotion().padding(start = 24.dp)) { toggle(groupId) } }
                             if (groupId !in folds) continue
                         }
                         items(terminals, key = { "terminal:${link.record.machine}/${it.id}" }) { terminal ->
-                            TerminalRow(terminal, now, selected == (link to terminal.id), if (terminal.isPi && link.level == "full")
-                                Modifier.clickable { chat(link, project, terminal) } else Modifier)
+                            TerminalRow(terminal, now, selected == (link to terminal.id), listMotion()) {
+                                when {
+                                    !terminal.isPi -> tell("The Companion opens Pi sessions only.")
+                                    link.level != "full" -> tell("This phone has View access. To open Pi, pair again with a Full control code.")
+                                    else -> chat(link, project, terminal)
+                                }
+                            }
                         }
                     }
                 }
@@ -220,7 +252,7 @@ private fun EmptyProjects(link: MachineLink) {
 
 @Composable
 private fun ProjectSkeleton(folders: Boolean) {
-    val bar = Modifier.background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f), RoundedCornerShape(4.dp))
+    val bar = Modifier.background(MaterialTheme.colorScheme.onSurface.copy(alpha = placeholderAlpha()), RoundedCornerShape(4.dp))
     Column(Modifier.fillMaxWidth().semantics { contentDescription = if (folders) "Loading project folders" else "Loading projects" }) {
         repeat(3) { index ->
             Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -239,7 +271,7 @@ private fun ProjectSkeleton(folders: Boolean) {
 
 @Composable
 private fun ProjectRow(project: Project, open: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable(onClick = open).semantics { contentDescription = "Open files in ${project.name}" }.padding(horizontal = 18.dp, vertical = 13.dp),
+    Row(Modifier.fillMaxWidth().press(onClick = open).semantics { contentDescription = "Open files in ${project.name}" }.padding(horizontal = 18.dp, vertical = 13.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(painterResource(R.drawable.ic_folder), null, Modifier.size(19.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(project.name, fontSize = 16.sp)
@@ -333,9 +365,9 @@ private fun overview(link: MachineLink): Overview {
 @Composable
 private fun FoldLine(label: String, collapsed: Boolean, count: Int?, modifier: Modifier = Modifier, click: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    Row(modifier.fillMaxWidth().clickable(onClick = click).padding(horizontal = 14.dp, vertical = 13.dp),
+    Row(modifier.fillMaxWidth().press(onClick = click).padding(horizontal = 14.dp, vertical = 13.dp),
         horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(if (collapsed) "▸" else "▾", color = colors.onSurfaceVariant)
+        Chevron(collapsed, Modifier.size(15.dp))
         Text(label.uppercase(), fontSize = 12.sp, letterSpacing = 0.6.sp, color = colors.onSurfaceVariant)
         HorizontalDivider(Modifier.weight(1f), color = colors.outlineVariant)
         count?.let { Text(it.toString(), fontSize = 12.sp, color = colors.onSurfaceVariant) }
@@ -345,25 +377,30 @@ private fun FoldLine(label: String, collapsed: Boolean, count: Int?, modifier: M
 private val badgeColors = listOf(Color(0xffaf4f52), Color(0xff40865c), Color(0xffa56b20), Color(0xff526bc4), Color(0xff8c5cb7), Color(0xff237e85))
 
 @Composable
-private fun ProjectHeader(project: Project, collapsed: Boolean, click: () -> Unit) {
-    if (project.scratch) { FoldLine("Scratch", collapsed, null, click = click); return }
+private fun ProjectHeader(project: Project, collapsed: Boolean, modifier: Modifier, click: () -> Unit) {
+    if (project.scratch) { FoldLine("Scratch", collapsed, null, modifier, click = click); return }
     val color = remember(project.name) {
         val hash = project.name.toByteArray().fold(0) { n, b -> (n * 31 + (b.toInt() and 255)) % 65521 }
         badgeColors[hash % badgeColors.size]
     }
-    Row(Modifier.fillMaxWidth().clickable(onClick = click).padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 8.dp),
+    Row(modifier.fillMaxWidth().press(onClick = click).padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(23.dp).background(color.copy(alpha = 0.18f), RoundedCornerShape(6.dp)), contentAlignment = Alignment.Center) {
             Text(project.name.take(1).uppercase(), color = if (isSystemInDarkTheme()) Color.White else color,
                 fontSize = 14.sp, lineHeight = 17.sp, fontWeight = FontWeight.Bold)
         }
         Text(project.name, Modifier.weight(1f), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (collapsed) Text("${project.terminals.size}  ▸", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+        AnimatedVisibility(collapsed, enter = fadeIn(tween(160)), exit = fadeOut(tween(120))) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("${project.terminals.size}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+                Chevron(true, Modifier.size(15.dp))
+            }
+        }
     }
 }
 
 @Composable
-private fun TerminalRow(terminal: Terminal, now: Long, selected: Boolean, modifier: Modifier) {
+private fun TerminalRow(terminal: Terminal, now: Long, selected: Boolean, modifier: Modifier, open: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val mark = when {
         !terminal.isPi -> null
@@ -372,8 +409,9 @@ private fun TerminalRow(terminal: Terminal, now: Long, selected: Boolean, modifi
         terminal.agentModel.contains("deepseek", true) -> R.drawable.agent_deepseek
         else -> R.drawable.agent_pi
     }
-    Row(Modifier.padding(start = 24.dp, end = 8.dp).fillMaxWidth().clip(RoundedCornerShape(8.dp))
-        .background(if (selected) colors.primary.copy(alpha = 0.1f) else Color.Transparent).then(modifier)
+    val fill by animateColorAsState(if (selected) colors.primary.copy(alpha = 0.1f) else colors.primary.copy(alpha = 0f),
+        tween(200), label = "selected")
+    Row(modifier.padding(start = 24.dp, end = 8.dp).fillMaxWidth().press(RoundedCornerShape(10.dp), open).background(fill)
         .padding(horizontal = 8.dp, vertical = 7.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
         if (mark == null) Text("›_", Modifier.size(18.dp), fontSize = 12.sp, color = colors.onSurfaceVariant)
         else Icon(painterResource(mark), terminal.agentModel.ifBlank { "Pi" }, Modifier.padding(top = 2.dp).size(18.dp),
@@ -384,8 +422,12 @@ private fun TerminalRow(terminal: Terminal, now: Long, selected: Boolean, modifi
             val status = terminal.status()
             val timestamp = terminal.timeNote(now)
             if (status != null || timestamp != null) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(status?.first.orEmpty(), Modifier.weight(1f), fontSize = 13.sp, lineHeight = 18.sp,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis, color = toneColor(status?.second ?: Tone.Normal))
+                val working = terminal.agentState == "working" || (terminal.agentState.isEmpty() && terminal.agentStep.isNotEmpty())
+                Crossfade(status, Modifier.weight(1f), tween(180), label = "status") { shownStatus ->
+                    val color = toneColor(shownStatus?.second ?: Tone.Normal)
+                    Text(shownStatus?.first.orEmpty(), style = if (working) TextStyle(brush = shimmer(color)) else TextStyle(color = color),
+                        fontSize = 13.sp, lineHeight = 18.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
                 timestamp?.let { Text(it, fontSize = 13.sp, lineHeight = 18.sp, color = colors.onSurfaceVariant) }
             }
         }
