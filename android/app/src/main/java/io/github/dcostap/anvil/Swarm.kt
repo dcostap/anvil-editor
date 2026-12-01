@@ -151,16 +151,19 @@ data class Project(val path: String, val scratch: Boolean, val terminals: List<T
 data class Terminal(
     val id: String, val title: String, val busy: Boolean?, val agentState: String, val agentMessage: String,
     val agentStep: String, val agentModel: String, val agentSince: Long, val isPi: Boolean,
+    val activity: Long, val commandStarted: Long, val commandFinished: Long, val commandExit: Int,
 ) {
     companion object {
         fun from(item: JSONObject) = Terminal(
             id = item.optString("id"), title = item.optString("title"),
             // The record keeps `busy` as 1 or 0. It has no value while the host has not reported yet.
-            busy = (item.opt("busy") as? Number)?.let { it.toInt() == 1 },
+            busy = when (val busy = item.opt("busy")) { is Boolean -> busy; is Number -> busy.toInt() == 1; else -> null },
             agentState = item.optString("agent_state"), agentMessage = item.optString("agent_message"),
             agentStep = item.optString("agent_step"), agentModel = item.optString("agent_model"),
             agentSince = item.optLong("agent_since"),
             isPi = item.optString("agent_app") == "pi",
+            activity = item.optLong("activity"), commandStarted = item.optLong("command_started"),
+            commandFinished = item.optLong("command_finished"), commandExit = item.optInt("command_exit"),
         )
     }
 }

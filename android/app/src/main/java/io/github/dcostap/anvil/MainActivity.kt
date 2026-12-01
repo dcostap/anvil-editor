@@ -22,7 +22,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.ui.Alignment
@@ -115,8 +116,10 @@ private fun Companion(swarm: Swarm) {
     val back: () -> Unit = { stack.removeAt(stack.lastIndex) }
     BackHandler(stack.size > 1, back)
     val shown = stack.last()
+    var folds by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     val home = @Composable {
-        MachinesScreen(swarm, pair = { stack.add(Screen.Pair) },
+        MachinesScreen(swarm, folds, toggle = { key -> folds = ArrayList(if (key in folds) folds - key else folds + key) },
+            selected = (shown as? Screen.Chat)?.let { it.link to it.terminal.id }, pair = { stack.add(Screen.Pair) },
             files = { link, project -> stack.add(Screen.Folder(link, project.path, project.name)) },
             chat = { link, project, terminal ->
                 val next = Screen.Chat(link, project, terminal)
@@ -146,36 +149,52 @@ private fun Companion(swarm: Swarm) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun MachinesScreen(swarm: Swarm, pair: () -> Unit, files: (MachineLink, Project) -> Unit,
+private fun MachinesScreen(swarm: Swarm, folds: List<String>, toggle: (String) -> Unit,
+    selected: Pair<MachineLink, String>?, pair: () -> Unit, files: (MachineLink, Project) -> Unit,
     chat: (MachineLink, Project, Terminal) -> Unit) {
     val sections = swarm.links.map { link -> link to key(link) { overview(link) } }
     val colors = MaterialTheme.colorScheme
     var projectsOpen by remember { mutableStateOf(false) }
-    val noSessions = sections.none { (_, section) -> section.projects.any { p -> p.terminals.any { it.isPi } } }
+    var now by remember { mutableStateOf(System.currentTimeMillis() / 1000) }
+    LaunchedEffect(Unit) { while (true) { delay(1000); now = System.currentTimeMillis() / 1000 } }
     Scaffold(
         containerColor = colors.background,
         topBar = { TopAppBar(title = { Text("Anvil", fontWeight = FontWeight.SemiBold, letterSpacing = (-0.8).sp) }, actions = {
+            if (sections.isNotEmpty()) IconButton(onClick = { projectsOpen = true }) {
+                Icon(painterResource(R.drawable.ic_folder), "Projects")
+            }
             if (sections.isNotEmpty()) IconButton(onClick = pair) {
                 Icon(painterResource(R.drawable.ic_pair), "Pair a Machine")
             }
         }, colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.background)) },
-        floatingActionButton = { if (sections.isNotEmpty()) ExtendedFloatingActionButton(onClick = { projectsOpen = true },
-            icon = { Icon(painterResource(R.drawable.ic_folder), "Projects") }, text = { Text("Projects") },
-            containerColor = colors.primary, contentColor = colors.onPrimary) },
     ) { padding ->
         LazyColumn(Modifier.padding(padding).fillMaxSize().clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
-            .background(colors.surface), contentPadding = PaddingValues(top = 10.dp, bottom = 84.dp)) {
+            .background(colors.surface), contentPadding = PaddingValues(vertical = 10.dp)) {
             if (sections.isEmpty()) item { Button(onClick = pair, modifier = Modifier.padding(18.dp)) { Text("Pair a Machine") } }
             for ((link, section) in sections) {
-                if (link.state != LinkState.Online) item { ListItem(headlineContent = { Text(link.record.host) }, supportingContent = { LinkStateText(link.state) }) }
+                if (sections.size > 1 || link.state != LinkState.Online) item { ListItem(headlineContent = { Text(link.record.host) }, supportingContent = { LinkStateText(link.state) }) }
                 if (section.loading) item { ProjectSkeleton(folders = false) }
                 section.error?.let { item { Text(it, color = colors.error) } }
                 if (section.empty) item { EmptyProjects(link) }
-                for (project in section.projects) {
-                    if (noSessions) item { ProjectRow(project) { files(link, project) } }
-                    items(project.terminals.filter { it.isPi }, key = { "${link.record.machine}/${it.id}" }) { terminal ->
-                        TerminalRow(terminal, project, link.record.host, if (link.level == "full")
-                            Modifier.clickable { chat(link, project, terminal) } else Modifier)
+                for (project in section.projects.sortedByDescending { it.scratch }) {
+                    val id = "${link.record.machine}/${project.path}"
+                    val collapsed = id in folds
+                    item(key = "project:$id") { ProjectHeader(project, collapsed) {
+                        if (project.terminals.isEmpty()) files(link, project) else toggle(id)
+                    } }
+                    if (collapsed) continue
+                    val groups = project.terminals.groupBy { it.ageGroup(now) }
+                    for (group in listOf("", "Older than a week", "Older than a month")) {
+                        val terminals = groups[group] ?: continue
+                        if (group.isNotEmpty()) {
+                            val groupId = "age:$group:$id"
+                            item(key = groupId) { FoldLine(group, groupId !in folds, terminals.size, Modifier.padding(start = 24.dp)) { toggle(groupId) } }
+                            if (groupId !in folds) continue
+                        }
+                        items(terminals, key = { "terminal:${link.record.machine}/${it.id}" }) { terminal ->
+                            TerminalRow(terminal, now, selected == (link to terminal.id), if (terminal.isPi && link.level == "full")
+                                Modifier.clickable { chat(link, project, terminal) } else Modifier)
+                        }
                     }
                 }
             }
@@ -220,7 +239,7 @@ private fun ProjectSkeleton(folders: Boolean) {
 
 @Composable
 private fun ProjectRow(project: Project, open: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable(onClick = open).padding(horizontal = 18.dp, vertical = 13.dp),
+    Row(Modifier.fillMaxWidth().clickable(onClick = open).semantics { contentDescription = "Open files in ${project.name}" }.padding(horizontal = 18.dp, vertical = 13.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(painterResource(R.drawable.ic_folder), null, Modifier.size(19.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(project.name, fontSize = 16.sp)
@@ -312,19 +331,64 @@ private fun overview(link: MachineLink): Overview {
 }
 
 @Composable
-private fun TerminalRow(terminal: Terminal, project: Project, host: String, modifier: Modifier) {
-    val status = terminal.status()
+private fun FoldLine(label: String, collapsed: Boolean, count: Int?, modifier: Modifier = Modifier, click: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    Column(modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 11.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-            Icon(painterResource(R.drawable.ic_folder), null, Modifier.size(15.dp), tint = colors.onSurfaceVariant)
-            Text(project.name, Modifier.weight(1f), fontSize = 14.sp, lineHeight = 18.sp, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            status?.let { (label, tone) -> Text(label, fontSize = 13.sp, lineHeight = 18.sp, color = toneColor(tone)) }
+    Row(modifier.fillMaxWidth().clickable(onClick = click).padding(horizontal = 14.dp, vertical = 13.dp),
+        horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(if (collapsed) "▸" else "▾", color = colors.onSurfaceVariant)
+        Text(label.uppercase(), fontSize = 12.sp, letterSpacing = 0.6.sp, color = colors.onSurfaceVariant)
+        HorizontalDivider(Modifier.weight(1f), color = colors.outlineVariant)
+        count?.let { Text(it.toString(), fontSize = 12.sp, color = colors.onSurfaceVariant) }
+    }
+}
+
+private val badgeColors = listOf(Color(0xffaf4f52), Color(0xff40865c), Color(0xffa56b20), Color(0xff526bc4), Color(0xff8c5cb7), Color(0xff237e85))
+
+@Composable
+private fun ProjectHeader(project: Project, collapsed: Boolean, click: () -> Unit) {
+    if (project.scratch) { FoldLine("Scratch", collapsed, null, click = click); return }
+    val color = remember(project.name) {
+        val hash = project.name.toByteArray().fold(0) { n, b -> (n * 31 + (b.toInt() and 255)) % 65521 }
+        badgeColors[hash % badgeColors.size]
+    }
+    Row(Modifier.fillMaxWidth().clickable(onClick = click).padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(23.dp).background(color.copy(alpha = 0.18f), RoundedCornerShape(6.dp)), contentAlignment = Alignment.Center) {
+            Text(project.name.take(1).uppercase(), color = if (isSystemInDarkTheme()) Color.White else color,
+                fontSize = 14.sp, lineHeight = 17.sp, fontWeight = FontWeight.Bold)
         }
-        Text(terminal.displayTitle, color = colors.onSurface, fontSize = 17.sp, lineHeight = 22.sp,
-            fontWeight = FontWeight.Medium, letterSpacing = (-0.2).sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        Text(listOf(terminal.agentMessage.takeIf { terminal.agentState == "blocked" }.orEmpty(), terminal.agentModel, host)
-            .filter { it.isNotBlank() }.joinToString(" · "), fontSize = 13.sp, lineHeight = 18.sp, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(project.name, Modifier.weight(1f), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (collapsed) Text("${project.terminals.size}  ▸", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+    }
+}
+
+@Composable
+private fun TerminalRow(terminal: Terminal, now: Long, selected: Boolean, modifier: Modifier) {
+    val colors = MaterialTheme.colorScheme
+    val mark = when {
+        !terminal.isPi -> null
+        terminal.agentModel.contains("gpt", true) -> R.drawable.agent_openai
+        terminal.agentModel.contains("claude", true) || terminal.agentModel.contains("fable", true) -> R.drawable.agent_claude
+        terminal.agentModel.contains("deepseek", true) -> R.drawable.agent_deepseek
+        else -> R.drawable.agent_pi
+    }
+    Row(Modifier.padding(start = 24.dp, end = 8.dp).fillMaxWidth().clip(RoundedCornerShape(8.dp))
+        .background(if (selected) colors.primary.copy(alpha = 0.1f) else Color.Transparent).then(modifier)
+        .padding(horizontal = 8.dp, vertical = 7.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+        if (mark == null) Text("›_", Modifier.size(18.dp), fontSize = 12.sp, color = colors.onSurfaceVariant)
+        else Icon(painterResource(mark), terminal.agentModel.ifBlank { "Pi" }, Modifier.padding(top = 2.dp).size(18.dp),
+            tint = if (mark == R.drawable.agent_claude || mark == R.drawable.agent_deepseek) Color.Unspecified else colors.onSurface)
+        Column(Modifier.weight(1f)) {
+            Text(terminal.title.ifBlank { if (terminal.isPi) "Pi" else "Terminal" }, color = colors.onSurface,
+                fontSize = 15.sp, lineHeight = 20.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            val status = terminal.status()
+            val timestamp = terminal.timeNote(now)
+            if (status != null || timestamp != null) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(status?.first.orEmpty(), Modifier.weight(1f), fontSize = 13.sp, lineHeight = 18.sp,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis, color = toneColor(status?.second ?: Tone.Normal))
+                timestamp?.let { Text(it, fontSize = 13.sp, lineHeight = 18.sp, color = colors.onSurfaceVariant) }
+            }
+        }
     }
 }
 
@@ -349,12 +413,35 @@ private fun toneColor(tone: Tone): Color = when (tone) {
 private fun Terminal.status(): kotlin.Pair<String, Tone>? {
     val state = agentState.ifEmpty { if (agentStep.isNotEmpty()) "working" else "" }
     return when (state) {
-        "blocked" -> "Waiting for you" to Tone.Warn
-        "working" -> "Working" to Tone.Result
+        "blocked" -> (if (agentMessage.isBlank()) "Needs you" else "Needs you: $agentMessage") to Tone.Warn
+        "working" -> agentStep.ifBlank { "Working" } to Tone.Normal
         "done" -> "Done" to Tone.Normal
-        "error" -> "Error" to Tone.Error
+        "error" -> (if (agentMessage.isBlank()) "Error" else "Error: $agentMessage") to Tone.Error
         "idle" -> "Idle" to Tone.Normal
-        "" -> if (busy == true) "Running" to Tone.Normal else null
+        "" -> when { commandStarted > 0 && commandFinished > 0 -> if (commandExit == 0) "Done" to Tone.Normal else "Failed" to Tone.Error
+            commandStarted > 0 || busy == true -> "Running" to Tone.Normal; else -> null }
         else -> state to Tone.Normal
     }
+}
+
+private const val DAY = 86400L
+
+private fun Terminal.ageGroup(now: Long): String = when {
+    activity <= 0 || agentState == "blocked" || agentState == "working" || agentStep.isNotBlank() -> ""
+    now - activity >= 30 * DAY -> "Older than a month"
+    now - activity >= 7 * DAY -> "Older than a week"
+    else -> ""
+}
+
+private fun Terminal.timeNote(now: Long): String? {
+    val command = agentState.isEmpty() && agentStep.isEmpty() && commandStarted > 0
+    val since = if (command) commandStarted else if (agentSince > 0) agentSince else activity
+    if (since <= 0) return null
+    val s = ((if (command && commandFinished > 0) commandFinished else now) - since).coerceAtLeast(0)
+    if (command || agentState in listOf("working", "blocked") || agentStep.isNotEmpty()) return when {
+        s < 60 -> "${s}s"; s < 3600 -> "%dm %02ds".format(s / 60, s % 60); else -> "%dh %02dm".format(s / 3600, s / 60 % 60)
+    }
+    val age = when { s < 60 -> return "now"; s < 3600 -> "${s / 60}m"; s < DAY -> "${s / 3600}h"
+        s < 7 * DAY -> "${s / DAY}d"; s < 30 * DAY -> "${s / (7 * DAY)}w"; s < 365 * DAY -> "${s / (30 * DAY)}mo"; else -> "${s / (365 * DAY)}y" }
+    return if (agentState.isEmpty()) age else "$age ago"
 }

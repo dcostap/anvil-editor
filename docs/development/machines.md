@@ -334,9 +334,11 @@ Run `tests/pi-control.test.cjs`, `runtime/machine_terminal.lua`, `runtime/machin
 
 `android/` is the Companion's Gradle project (`io.github.dcostap.anvil`). It is a Client of the Machine server. See [Machines](../machines.md).
 
-The home screen lists Pi sessions. Each row shows the Project, status, session title, model and host. The folder button opens Projects and paired Machines. If no Machine has a Pi session, home shows the Projects directly. "Pair a Machine" takes the host, the port (default 7690) and a code from `anvil machine code`. It sends `hello` with the code and `Build.MODEL` as the device name. `machines.json` in the app's private storage keeps each Machine's ID, host, port and device ID.
+Home lists the Projects of each Machine, with Scratch first. Tap a Project to fold its Terminal Sessions. An empty Project opens its folder. Pi rows show the model provider's mark, the Terminal title, its current step or status, and a time. Older sessions fold beneath their Project after a week or a month. The folder button opens the Project file picker. The Machine protocol does not report desktop Window ownership, Pane numbers, Snoozes, unread marks, or Dormant Project activity.
 
-The device token is encrypted with an AES/GCM key in Android Keystore. Pairing the same Machine again replaces its record. The home screen uses the desktop Sidebar's Agent Status, such as "Waiting for you".
+"Pair a Machine" takes the host, the port (default 7690) and a code from `anvil machine code`. It sends `hello` with the code and `Build.MODEL` as the device name. `machines.json` in the app's private storage keeps each Machine's ID, host, port and device ID.
+
+The device token is encrypted with an AES/GCM key in Android Keystore. Pairing the same Machine again replaces its record. The home screen uses the desktop Sidebar's Agent Status, such as "Needs you: Approve the edit".
 
 With Full control, tap a Pi session to open its conversation. Wide screens keep the session list beside the conversation. The Companion reads the current branch with `agent_transcript`, including tool calls, expandable results, older pages, and long entries. Send uses `chat.send` with the Terminal ID and the original conversation instance. It does not retry after a disconnect. Drafts stay in memory for that instance. Files opens the Project folder.
 

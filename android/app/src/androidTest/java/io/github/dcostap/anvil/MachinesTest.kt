@@ -86,15 +86,20 @@ class MachinesTest {
         pair()
         rule.onNodeWithText("Approve the edit", substring = true).assertExists()
         rule.onNodeWithText("Anvil").assertExists()
+        val header = hasText(arguments.getString("project")!!) and hasClickAction()
+        rule.onNode(header).performClick()
+        rule.onNodeWithText("Approve the edit", substring = true).assertDoesNotExist()
+        rule.onNode(header).performClick()
+        rule.onNodeWithText("Approve the edit", substring = true).assertExists()
         rule.onNodeWithContentDescription("Projects").performClick()
-        rule.onNode(hasText(arguments.getString("project")!!) and hasClickAction()).performClick()
+        rule.onNodeWithContentDescription("Open files in ${arguments.getString("project")}").performClick()
         rule.onNodeWithText("Back").assertExists()
     }
 
     @Test
     fun opensPiAndReplies() {
         pair()
-        rule.onNodeWithText("Waiting for you").performClick()
+        rule.onNodeWithText("Approve the edit", substring = true).performClick()
         rule.waitUntil(20_000) { rule.onAllNodes(hasText("▸ read")).fetchSemanticsNodes().isNotEmpty() }
         rule.onNodeWithText("▸ read").performClick()
         rule.onNodeWithText("note contents").assertExists()
@@ -113,7 +118,7 @@ class MachinesTest {
         val project = arguments.getString("project")!!
         rule.waitUntil(20_000) { rule.onAllNodes(hasText(project)).fetchSemanticsNodes().isNotEmpty() }
         rule.waitUntil(20_000) {
-            rule.onAllNodes(hasText("Waiting for you", substring = true)).fetchSemanticsNodes().isNotEmpty()
+            rule.onAllNodes(hasText("Approve the edit", substring = true)).fetchSemanticsNodes().isNotEmpty()
         }
     }
 }
