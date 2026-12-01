@@ -1,6 +1,7 @@
 package io.github.dcostap.anvil
 
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -37,14 +38,17 @@ class MachinesTest {
     @Test
     fun pairsAndShowsTheAgentStatusOfEachProject() {
         pair()
-        rule.onNodeWithText("Waiting for you · Approve the edit").assertExists()
+        rule.onNodeWithText("Approve the edit", substring = true).assertExists()
         rule.onNodeWithText("Anvil").assertExists()
+        rule.onNodeWithContentDescription("Projects").performClick()
+        rule.onNode(hasText(arguments.getString("project")!!) and hasClickAction()).performClick()
+        rule.onNodeWithText("Back").assertExists()
     }
 
     @Test
     fun opensPiAndReplies() {
         pair()
-        rule.onNodeWithText("Waiting for you · Approve the edit").performClick()
+        rule.onNodeWithText("Waiting for you").performClick()
         rule.waitUntil(20_000) { rule.onAllNodes(hasText("▸ read")).fetchSemanticsNodes().isNotEmpty() }
         rule.onNodeWithText("▸ read").performClick()
         rule.onNodeWithText("note contents").assertExists()

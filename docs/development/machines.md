@@ -334,7 +334,7 @@ Run `tests/pi-control.test.cjs`, `runtime/machine_terminal.lua`, `runtime/machin
 
 `android/` is the Companion's Gradle project (`io.github.dcostap.anvil`). It is a Client of the Machine server. See [Machines](../machines.md).
 
-The home screen shows paired Machines, their connection state, Projects, and Terminal Sessions. "Pair a Machine" takes the host, the port (default 7690) and a code from `anvil machine code`. It sends `hello` with the code and `Build.MODEL` as the device name. `machines.json` in the app's private storage keeps each Machine's ID, host, port and device ID.
+The home screen lists Pi sessions. Each row shows the Project, status, session title, model and host. The folder button opens Projects and paired Machines. If no Machine has a Pi session, home shows the Projects directly. "Pair a Machine" takes the host, the port (default 7690) and a code from `anvil machine code`. It sends `hello` with the code and `Build.MODEL` as the device name. `machines.json` in the app's private storage keeps each Machine's ID, host, port and device ID.
 
 The device token is encrypted with an AES/GCM key in Android Keystore. Pairing the same Machine again replaces its record. The home screen uses the desktop Sidebar's Agent Status, such as "Waiting for you".
 

@@ -13,6 +13,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -66,16 +67,16 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
             delay(1800)
         }
     }
-    Scaffold(topBar = { TopAppBar(title = { Column {
-        Text(terminal.title.ifBlank { "Pi" }, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text("${project.name} · ${link.record.host}", style = MaterialTheme.typography.labelMedium)
+    Scaffold(containerColor = colors.background, topBar = { TopAppBar(title = { Column {
+        Text(terminal.displayTitle, fontSize = 19.sp, letterSpacing = (-0.3).sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text("${project.name} · ${link.record.host}", color = colors.onSurfaceVariant, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     } }, navigationIcon = { IconButton(onClick = back) { Icon(painterResource(R.drawable.ic_back), "Back") } },
         colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.background),
         actions = { IconButton(onClick = files) { Icon(painterResource(R.drawable.ic_folder), "Files") } }) }) { padding ->
         Column(Modifier.padding(padding).consumeWindowInsets(padding).fillMaxSize().imePadding().clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
             .background(MaterialTheme.colorScheme.surface).padding(horizontal = 16.dp)) {
             LazyColumn(Modifier.fillMaxWidth().weight(1f), reverseLayout = true,
-                verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(vertical = 12.dp)) {
+                verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom), contentPadding = PaddingValues(vertical = 14.dp)) {
                 if (partial.isNotBlank()) item { Text(partial) }
                 items(messages.asReversed(), key = { it.getString("id") }) { message ->
                     val role = message.getString("role")
@@ -90,7 +91,7 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
                             Text((if (expanded) "▾ " else "▸ ") + message.optString("tool_name") +
                                 (if (message.optBoolean("is_error")) " · Failed" else ""),
                                 Modifier.fillMaxWidth().clickable { expanded = !expanded }.padding(vertical = 10.dp),
-                                color = if (message.optBoolean("is_error")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
+                                color = if (message.optBoolean("is_error")) colors.error else colors.onSurfaceVariant, fontSize = 14.sp)
                             if (expanded) SelectionContainer { Text(text, fontFamily = FontFamily.Monospace) }
                         }
                         "assistant" -> SelectionContainer { Text(remember(text, markdown) { markdown.message(text) }) }

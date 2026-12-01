@@ -17,6 +17,18 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -134,24 +146,52 @@ private fun Companion(swarm: Swarm) {
 private fun MachinesScreen(swarm: Swarm, pair: () -> Unit, files: (MachineLink, Project) -> Unit,
     chat: (MachineLink, Project, Terminal) -> Unit) {
     val sections = swarm.links.map { link -> link to key(link) { overview(link) } }
+    val colors = MaterialTheme.colorScheme
+    var projectsOpen by remember { mutableStateOf(false) }
+    val noSessions = sections.none { (_, section) -> section.projects.any { p -> p.terminals.any { it.isPi } } }
     Scaffold(
-        topBar = { TopAppBar(title = { Text("Anvil") }, actions = { TextButton(onClick = pair) { Text("Pair a Machine") } }) },
+        containerColor = colors.background,
+        topBar = { TopAppBar(title = { Text("Anvil", fontWeight = FontWeight.SemiBold, letterSpacing = (-0.8).sp) }, actions = {
+            if (sections.isNotEmpty()) IconButton(onClick = pair) {
+                Icon(painterResource(R.drawable.ic_pair), "Pair a Machine")
+            }
+        }, colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.background)) },
+        floatingActionButton = { if (sections.isNotEmpty()) ExtendedFloatingActionButton(onClick = { projectsOpen = true },
+            icon = { Icon(painterResource(R.drawable.ic_folder), "Projects") }, text = { Text("Projects") },
+            containerColor = colors.primary, contentColor = colors.onPrimary) },
     ) { padding ->
         LazyColumn(Modifier.padding(padding).fillMaxSize().clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
-            .background(MaterialTheme.colorScheme.surface)) {
+            .background(colors.surface), contentPadding = PaddingValues(top = 10.dp, bottom = 84.dp)) {
+            if (sections.isEmpty()) item { Button(onClick = pair, modifier = Modifier.padding(18.dp)) { Text("Pair a Machine") } }
             for ((link, section) in sections) {
-                item { ListItem(headlineContent = { Text(link.record.host) }, trailingContent = { LinkStateText(link.state) }) }
+                if (link.state != LinkState.Online) item { ListItem(headlineContent = { Text(link.record.host) }, supportingContent = { LinkStateText(link.state) }) }
                 section.error?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
                 for (project in section.projects) {
-                    item { ListItem(headlineContent = { Text(project.name) }, trailingContent = { Text("Files ›") },
-                        modifier = Modifier.clickable { files(link, project) }) }
-                    items(project.terminals) { terminal ->
-                        TerminalRow(terminal, section.now, if (terminal.isPi && link.level == "full")
+                    if (noSessions) item { ProjectRow(project) { files(link, project) } }
+                    items(project.terminals.filter { it.isPi }, key = { "${link.record.machine}/${it.id}" }) { terminal ->
+                        TerminalRow(terminal, project, link.record.host, if (link.level == "full")
                             Modifier.clickable { chat(link, project, terminal) } else Modifier)
                     }
                 }
             }
         }
+    }
+    if (projectsOpen) ModalBottomSheet(onDismissRequest = { projectsOpen = false }, containerColor = colors.surface) {
+        LazyColumn(contentPadding = PaddingValues(bottom = 16.dp)) {
+            for ((link, section) in sections) {
+                item { ListItem(headlineContent = { Text(link.record.host, fontWeight = FontWeight.SemiBold) }, trailingContent = { LinkStateText(link.state) }) }
+                items(section.projects) { project -> ProjectRow(project) { projectsOpen = false; files(link, project) } }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProjectRow(project: Project, open: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(onClick = open).padding(horizontal = 18.dp, vertical = 13.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(painterResource(R.drawable.ic_folder), null, Modifier.size(19.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(project.name, fontSize = 16.sp)
     }
 }
 
@@ -215,13 +255,12 @@ private fun PairScreen(swarm: Swarm, paired: (MachineLink) -> Unit, back: () -> 
     }
 }
 
-private data class Overview(val projects: List<Project>, val error: String?, val now: Long)
+private data class Overview(val projects: List<Project>, val error: String?)
 
 @Composable
 private fun overview(link: MachineLink): Overview {
     var projects by remember(link) { mutableStateOf(emptyList<Project>()) }
     var error by remember(link) { mutableStateOf<String?>(null) }
-    var now by remember { mutableStateOf(System.currentTimeMillis() / 1000) }
     // The Machine sends no change events for Terminal Sessions, so the screen lists them again every 2 seconds,
     // as the desktop does.
     LaunchedEffect(link, link.state) {
@@ -232,22 +271,33 @@ private fun overview(link: MachineLink): Overview {
             } catch (e: MachineError) {
                 error = e.message
             }
-            now = System.currentTimeMillis() / 1000
             delay(2000)
         }
     }
-    return Overview(projects, error, now)
+    return Overview(projects, error)
 }
 
 @Composable
-private fun TerminalRow(terminal: Terminal, now: Long, modifier: Modifier) {
-    val status = terminal.status(now)
-    ListItem(
-        headlineContent = { Text(terminal.title.ifEmpty { "Terminal" }) },
-        supportingContent = status?.let { (text, tone) -> { Text(text, color = toneColor(tone)) } },
-        trailingContent = if (terminal.agentModel.isEmpty()) null else ({ Text(terminal.agentModel) }),
-        modifier = modifier.padding(start = 16.dp),
-    )
+private fun TerminalRow(terminal: Terminal, project: Project, host: String, modifier: Modifier) {
+    val status = terminal.status()
+    val colors = MaterialTheme.colorScheme
+    Column(modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 11.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            Icon(painterResource(R.drawable.ic_folder), null, Modifier.size(15.dp), tint = colors.onSurfaceVariant)
+            Text(project.name, Modifier.weight(1f), fontSize = 14.sp, lineHeight = 18.sp, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            status?.let { (label, tone) -> Text(label, fontSize = 13.sp, lineHeight = 18.sp, color = toneColor(tone)) }
+        }
+        Text(terminal.displayTitle, color = colors.onSurface, fontSize = 17.sp, lineHeight = 22.sp,
+            fontWeight = FontWeight.Medium, letterSpacing = (-0.2).sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(listOf(terminal.agentMessage.takeIf { terminal.agentState == "blocked" }.orEmpty(), terminal.agentModel, host)
+            .filter { it.isNotBlank() }.joinToString(" · "), fontSize = 13.sp, lineHeight = 18.sp, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+internal val Terminal.displayTitle: String get() {
+    val name = title.substringAfter("π - ").substringAfter("π – ").trim()
+    if (agentState == "done" && agentMessage.isNotBlank() && name.startsWith("$agentMessage - ")) return agentMessage
+    return name.ifEmpty { "Pi" }
 }
 
 private enum class Tone { Normal, Warn, Error, Result }
@@ -262,27 +312,15 @@ private fun toneColor(tone: Tone): Color = when (tone) {
 
 // What the Terminal's agent does, as the desktop Sidebar's agent line says it. Without an agent, a running command
 // shows as Running. Returns null when there is nothing to say.
-private fun Terminal.status(now: Long): kotlin.Pair<String, Tone>? {
+private fun Terminal.status(): kotlin.Pair<String, Tone>? {
     val state = agentState.ifEmpty { if (agentStep.isNotEmpty()) "working" else "" }
-    fun line(vararg parts: String) = parts.filter { it.isNotEmpty() }.joinToString(" · ")
     return when (state) {
-        "blocked" -> line("Waiting for you", agentMessage) to Tone.Warn
-        "working" -> line(agentStep.ifEmpty { agentMessage }.ifEmpty { "Working" },
-            if (agentSince > 0) duration(now - agentSince) else "") to Tone.Normal
-        "done" -> line("Done", agentMessage) to Tone.Result
-        "error" -> line("Error", agentMessage) to Tone.Error
+        "blocked" -> "Waiting for you" to Tone.Warn
+        "working" -> "Working" to Tone.Result
+        "done" -> "Done" to Tone.Normal
+        "error" -> "Error" to Tone.Error
         "idle" -> "Idle" to Tone.Normal
         "" -> if (busy == true) "Running" to Tone.Normal else null
-        else -> line(state, agentMessage) to Tone.Normal
-    }
-}
-
-// A short duration such as "8s", "3m 05s" or "1h 20m", as the desktop shows it.
-private fun duration(seconds: Long): String {
-    val s = maxOf(0L, seconds)
-    return when {
-        s < 60 -> "${s}s"
-        s < 3600 -> "%dm %02ds".format(s / 60, s % 60)
-        else -> "%dh %02dm".format(s / 3600, s % 3600 / 60)
+        else -> state to Tone.Normal
     }
 }
