@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineScope
@@ -26,6 +27,8 @@ sealed interface LinkState {
     data class Offline(val reason: String) : LinkState
 }
 
+data class PiDraft(val text: String = "", val sending: Boolean = false, val error: String? = null)
+
 // The connection to one paired Machine. While started, it connects again after each disconnect, with a growing
 // delay up to 5 seconds, as the desktop Client does.
 class MachineLink(
@@ -34,6 +37,31 @@ class MachineLink(
     var state by mutableStateOf<LinkState>(LinkState.Connecting)
         private set
     private var features: Set<String> = emptySet()
+    private val drafts = mutableStateMapOf<Pair<String, String>, PiDraft>()
+
+    fun draft(key: Pair<String, String>) = drafts[key] ?: PiDraft()
+
+    fun edit(key: Pair<String, String>, text: String) {
+        if (draft(key).sending || key.second.isEmpty()) return
+        if (text.isEmpty()) drafts.remove(key) else drafts[key] = PiDraft(text)
+    }
+
+    // Keep the receipt with the draft when the user leaves the conversation.
+    fun send(project: String, key: Pair<String, String>) {
+        val draft = drafts[key] ?: return
+        if (draft.sending || draft.text.isBlank() || state != LinkState.Online) return
+        drafts[key] = draft.copy(sending = true, error = null)
+        scope.launch {
+            try {
+                val recipient = JSONObject().put("terminal", key.first).put("instance", key.second)
+                request("chat.send", JSONObject().put("project", project).put("recipient", recipient).put("text", draft.text))
+                drafts.remove(key)
+            } catch (e: MachineError) {
+                drafts[key] = draft.copy(error = if (e.code == "disconnected")
+                    "Delivery not confirmed. Check the conversation before sending again." else e.message)
+            }
+        }
+    }
 
     // "full" when this phone can write files, from the last `hello`.
     var level by mutableStateOf("view")
@@ -55,6 +83,7 @@ class MachineLink(
         job = null
         connection?.close()
         connection = null
+        state = LinkState.Connecting
     }
 
     private suspend fun run() {
@@ -121,7 +150,7 @@ data class Project(val path: String, val scratch: Boolean, val terminals: List<T
 // A running Terminal Session, from its record on the Machine. Times are Unix seconds, or 0.
 data class Terminal(
     val id: String, val title: String, val busy: Boolean?, val agentState: String, val agentMessage: String,
-    val agentStep: String, val agentModel: String, val agentSince: Long,
+    val agentStep: String, val agentModel: String, val agentSince: Long, val isPi: Boolean,
 ) {
     companion object {
         fun from(item: JSONObject) = Terminal(
@@ -131,6 +160,7 @@ data class Terminal(
             agentState = item.optString("agent_state"), agentMessage = item.optString("agent_message"),
             agentStep = item.optString("agent_step"), agentModel = item.optString("agent_model"),
             agentSince = item.optLong("agent_since"),
+            isPi = item.optString("agent_app") == "pi",
         )
     }
 }

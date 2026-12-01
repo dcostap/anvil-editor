@@ -1,8 +1,10 @@
 package io.github.dcostap.anvil
 
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
@@ -34,6 +36,24 @@ class MachinesTest {
 
     @Test
     fun pairsAndShowsTheAgentStatusOfEachProject() {
+        pair()
+        rule.onNodeWithText("Waiting for you · Approve the edit").assertExists()
+        rule.onNodeWithText("Anvil").assertExists()
+    }
+
+    @Test
+    fun opensPiAndReplies() {
+        pair()
+        rule.onNodeWithText("Waiting for you · Approve the edit").performClick()
+        rule.waitUntil(20_000) { rule.onAllNodes(hasText("▸ read")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("▸ read").performClick()
+        rule.onNodeWithText("note contents").assertExists()
+        rule.onNode(hasSetTextAction()).performTextReplacement("Continue")
+        rule.onNodeWithContentDescription("Send").performClick()
+        rule.waitUntil(20_000) { rule.onAllNodes(hasText("Received: Continue")).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    private fun pair() {
         assumeTrue("Run through tests/lua/companion/machines.lua", host != null)
         rule.onNodeWithText("Pair a Machine").performClick()
         rule.onNodeWithTag("host").performTextReplacement(host!!)
@@ -45,6 +65,5 @@ class MachinesTest {
         rule.waitUntil(20_000) {
             rule.onAllNodes(hasText("Waiting for you", substring = true)).fetchSemanticsNodes().isNotEmpty()
         }
-        rule.onNodeWithText("Waiting for you · Approve the edit").assertExists()
     }
 }

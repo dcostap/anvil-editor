@@ -334,9 +334,11 @@ Run `tests/pi-control.test.cjs`, `runtime/machine_terminal.lua`, `runtime/machin
 
 `android/` is the Companion's Gradle project (`io.github.dcostap.anvil`). It is a Client of the Machine server. See [Machines](../machines.md).
 
-The app opens to the paired Machines with their connection state. "Pair a Machine" takes the host, the port (default 7690) and a code from `anvil machine code`. It sends `hello` with the code and `Build.MODEL` as the device name. `machines.json` in the app's private storage keeps each Machine's ID, host, port and device ID.
+The home screen shows paired Machines, their connection state, Projects, and Terminal Sessions. "Pair a Machine" takes the host, the port (default 7690) and a code from `anvil machine code`. It sends `hello` with the code and `Build.MODEL` as the device name. `machines.json` in the app's private storage keeps each Machine's ID, host, port and device ID.
 
-The device token is encrypted with an AES/GCM key in Android Keystore. Pairing the same Machine again replaces its record. A Machine screen lists its Projects and their Terminal Sessions, with the Agent Status as the desktop Sidebar says it, such as "Waiting for you".
+The device token is encrypted with an AES/GCM key in Android Keystore. Pairing the same Machine again replaces its record. The home screen uses the desktop Sidebar's Agent Status, such as "Waiting for you".
+
+With Full control, tap a Pi session to open its conversation. Wide screens keep the session list beside the conversation. The Companion reads the current branch with `agent_transcript`, including tool calls, expandable results, older pages, and long entries. Send uses `chat.send` with the Terminal ID and the original conversation instance. It does not retry after a disconnect. Drafts stay in memory for that instance. Files opens the Project folder.
 
 It sends `projects.list` and `terminal.list` again every 2 seconds while it shows. Connections run only while the app shows. A lost connection retries with a growing delay, up to 5 seconds.
 

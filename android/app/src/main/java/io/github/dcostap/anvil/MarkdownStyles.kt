@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -87,16 +88,29 @@ class LivePreview(colors: MarkdownColors) : OutputTransformation {
             // A parse runs for each change on the UI thread. Very large notes stay plain, so typing stays smooth.
             spans = if (current.length <= MAX_STYLED) MarkdownStyles.spans(current) else emptyList()
         }
+        applyStyles(spans, { element -> focused && selection.min <= element.end && selection.max >= element.start }) { style, span ->
+            addStyle(style, span.start, span.end)
+        }
+    }
+
+    fun message(text: String) = buildAnnotatedString {
+        append(text)
+        if (text.length <= MAX_STYLED) applyStyles(MarkdownStyles.spans(text), { false }) { style, span ->
+            addStyle(style, span.start, span.end)
+        }
+    }
+
+    private inline fun applyStyles(spans: List<MarkdownSpan>, editing: (MarkdownSpan) -> Boolean,
+        apply: (SpanStyle, MarkdownSpan) -> Unit) {
         for (span in spans) {
             val style = if (span.kind in 1..6) headings[span.kind - 1] else styles[span.kind] ?: continue
-            addStyle(style, span.start, span.end)
+            apply(style, span)
         }
         // Markers come last, so they win over the styles of their elements.
         for (span in spans) {
             if (span.kind != MarkdownSpan.MARKER) continue
             val element = spans.getOrNull(span.owner) ?: continue
-            val editing = focused && selection.min <= element.end && selection.max >= element.start
-            if (!editing) addStyle(hidden, span.start, span.end)
+            if (!editing(element)) apply(hidden, span)
         }
     }
 

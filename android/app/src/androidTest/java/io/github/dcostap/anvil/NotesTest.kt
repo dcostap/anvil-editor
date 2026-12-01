@@ -40,7 +40,6 @@ class NotesTest {
 
     private fun openProject() {
         waitForText(record.host)
-        rule.onNodeWithText(record.host).performClick()
         val name = project.substringAfterLast('\\')
         waitForText(name)
         rule.onNodeWithText(name).performClick()

@@ -69,6 +69,7 @@ test.describe("Companion Machines", function()
   end)
 
   test.after_each(function(context)
+    context.finished = true
     if context.owner then context.owner:close() end
     machine_server.stop(context.server)
     if context.session then context.session:close() end
@@ -77,13 +78,14 @@ test.describe("Companion Machines", function()
 
   -- Starts the server for the test's Project, makes a pairing code with `level` and runs the instrumented test
   -- class on the emulator. Returns the runner's output.
-  local function instrument(context, level, class, tests)
+  local function instrument(context, level, class, tests, ready)
     local found
     context.server, found = machine_server.start(USERDIR, {context.project})
     context.owner = MachineClient.new(machine_server.discovery_path(USERDIR))
     wait_until(function() return context.owner.state == "ready" end, "The owner did not connect")
     local err, pairing = call(context.owner, "pairing.start", {level = level})
     test.equal(err, nil)
+    if ready then ready() end
     -- The emulator reaches this PC's loopback address through 10.0.2.2.
     local code, output = run {context.adb, "-s", context.serial, "shell", "am", "instrument", "-w",
       "-e", "host", "10.0.2.2", "-e", "port", tostring(found.port), "-e", "code", pairing.code,
@@ -107,14 +109,58 @@ test.describe("Companion Machines", function()
     return text
   end
 
-  test.it("pairs and shows a waiting agent in its Project", function(context)
+  local function start_terminal(context)
     context.session = assert(require("terminal_native").new {cols = 80, rows = 10, cell_width = 8, cell_height = 16,
       cwd = context.project, project_path = context.project, shell = BLOCKED_SHELL})
     wait_until(function()
       local _, status = context.session:update()
       return status.agent_state == "blocked" and status.busy == true
     end, "The session did not report its agent")
-    instrument(context, "view", "MachinesTest", 1)
+  end
+
+  test.it("pairs and shows a waiting agent in its Project", function(context)
+    start_terminal(context)
+    instrument(context, "view", "MachinesTest#pairsAndShowsTheAgentStatusOfEachProject", 1)
+  end)
+
+  test.it("opens a Pi transcript and sends a human reply", function(context)
+    start_terminal(context)
+    local json = require "core.lsp.json"
+    instrument(context, "full", "MachinesTest#opensPiAndReplies", 1, function()
+      local endpoint = USERDIR .. "/machine/agents/" .. context.session:stats().session_id .. ".json"
+      wait_until(function() return system.get_file_info(endpoint) end, "The Terminal has no endpoint")
+      local ep = json.decode(read(endpoint))
+      require("core").add_thread(function()
+        local report = {instance = "companion-test", capabilities = {transcript = true}, tasks = json.array()}
+        while not context.finished do
+          local done, reply
+          require("core.http").post(ep.url .. "/agent", "application/json", nil, {body = json.encode(report), decode_json = false,
+            headers = {Authorization = "Bearer " .. ep.token, ["Content-Type"] = "application/json"}, on_done = function(ok, _, body)
+              done, reply = true, ok and json.decode(body)
+            end})
+          while not done and not context.finished do coroutine.yield(.05) end
+          report.transcripts, report.receipts = json.array(), json.array()
+          for _, query in ipairs(reply and reply.transcript_requests or {}) do
+            local rows = json.array()
+            if not query.options.after and query.options.include_tools then
+              rows[1] = {id = "call", role = "assistant", text = "→ read {}"}
+              rows[2] = {id = "output", role = "toolResult", tool_name = "read", text = "note contents"}
+            elseif context.answer and query.options.after == "output" then
+              rows[1] = {id = "answer", role = "assistant", text = "Received: " .. context.answer}
+            end
+            table.insert(report.transcripts, {id = query.id, result = {messages = rows}})
+          end
+          for _, command in ipairs(reply and reply.commands or {}) do
+            if command.action == "human" and command.instance == report.instance then
+              context.answer = command.text
+              table.insert(report.receipts, {id = command.id, status = "accepted"})
+            end
+          end
+          coroutine.yield(.1)
+        end
+      end)
+    end)
+    test.equal(context.answer, "Continue")
   end)
 
   test.it("edits the notes of a Project and saves them on the Machine", function(context)

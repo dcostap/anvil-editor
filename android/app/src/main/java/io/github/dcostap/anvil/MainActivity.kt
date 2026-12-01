@@ -7,9 +7,16 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -17,8 +24,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExtendedFloatingActionButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -31,6 +36,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,7 +58,11 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         swarm = Swarm(this)
         setContent {
-            MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
+            MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme(
+                primary = Color(0xFF214BE2), background = Color(0xFFF4F4F6), surface = Color(0xFFFCFCFD),
+                surfaceContainer = Color(0xFFF0F0F2), outlineVariant = Color(0xFFE1E1E5),
+                onSurface = Color(0xFF151519), onSurfaceVariant = Color(0xFF646470),
+            )) {
                 Companion(swarm)
             }
         }
@@ -78,7 +88,7 @@ class MainActivity : ComponentActivity() {
 private sealed interface Screen {
     data object Machines : Screen
     data object Pair : Screen
-    data class Machine(val link: MachineLink) : Screen
+    data class Chat(val link: MachineLink, val project: Project, val terminal: Terminal) : Screen
     data class Folder(val link: MachineLink, val path: String, val name: String) : Screen
     data class Note(val note: io.github.dcostap.anvil.Note) : Screen
 }
@@ -89,11 +99,29 @@ private fun Companion(swarm: Swarm) {
     val stack = remember { mutableStateListOf<Screen>(Screen.Machines) }
     val back: () -> Unit = { stack.removeAt(stack.lastIndex) }
     BackHandler(stack.size > 1, back)
-    when (val shown = stack.last()) {
-        Screen.Machines -> MachinesScreen(swarm, open = { stack.add(Screen.Machine(it)) }, pair = { stack.add(Screen.Pair) })
-        Screen.Pair -> PairScreen(swarm, paired = { stack[stack.lastIndex] = Screen.Machine(it) }, back = back)
-        is Screen.Machine -> MachineScreen(shown.link, back = back,
-            open = { stack.add(Screen.Folder(shown.link, it.path, it.name)) })
+    val shown = stack.last()
+    val home = @Composable {
+        MachinesScreen(swarm, pair = { stack.add(Screen.Pair) },
+            files = { link, project -> stack.add(Screen.Folder(link, project.path, project.name)) },
+            chat = { link, project, terminal ->
+                val next = Screen.Chat(link, project, terminal)
+                if (shown is Screen.Chat) stack[stack.lastIndex] = next else stack.add(next)
+            })
+    }
+    when (shown) {
+        Screen.Machines -> home()
+        Screen.Pair -> PairScreen(swarm, paired = { back() }, back = back)
+        is Screen.Chat -> BoxWithConstraints {
+            val wide = maxWidth >= 720.dp
+            Row {
+                if (wide) Box(Modifier.weight(0.35f)) { home() }
+                Box(Modifier.weight(0.65f)) { key(shown.link, shown.terminal.id) {
+                    ConversationScreen(shown.link, shown.project, shown.terminal, back) {
+                        stack.add(Screen.Folder(shown.link, shown.project.path, shown.project.name))
+                    }
+                } }
+            }
+        }
         is Screen.Folder -> FolderScreen(shown.link, shown.path, shown.name, back = back,
             openFolder = { path, name -> stack.add(Screen.Folder(shown.link, path, name)) },
             openNote = { stack.add(Screen.Note(swarm.notes.open(shown.link, it))) })
@@ -103,18 +131,25 @@ private fun Companion(swarm: Swarm) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun MachinesScreen(swarm: Swarm, open: (MachineLink) -> Unit, pair: () -> Unit) {
+private fun MachinesScreen(swarm: Swarm, pair: () -> Unit, files: (MachineLink, Project) -> Unit,
+    chat: (MachineLink, Project, Terminal) -> Unit) {
+    val sections = swarm.links.map { link -> link to key(link) { overview(link) } }
     Scaffold(
-        topBar = { TopAppBar(title = { Text("Machines") }) },
-        floatingActionButton = { ExtendedFloatingActionButton(onClick = pair) { Text("Pair a Machine") } },
+        topBar = { TopAppBar(title = { Text("Anvil") }, actions = { TextButton(onClick = pair) { Text("Pair a Machine") } }) },
     ) { padding ->
-        LazyColumn(Modifier.padding(padding)) {
-            items(swarm.links, key = { it.record.machine }) { link ->
-                ListItem(
-                    headlineContent = { Text(link.record.host) },
-                    supportingContent = { LinkStateText(link.state) },
-                    modifier = Modifier.clickable { open(link) },
-                )
+        LazyColumn(Modifier.padding(padding).fillMaxSize().clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
+            .background(MaterialTheme.colorScheme.surface)) {
+            for ((link, section) in sections) {
+                item { ListItem(headlineContent = { Text(link.record.host) }, trailingContent = { LinkStateText(link.state) }) }
+                section.error?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
+                for (project in section.projects) {
+                    item { ListItem(headlineContent = { Text(project.name) }, trailingContent = { Text("Files ›") },
+                        modifier = Modifier.clickable { files(link, project) }) }
+                    items(project.terminals) { terminal ->
+                        TerminalRow(terminal, section.now, if (terminal.isPi && link.level == "full")
+                            Modifier.clickable { chat(link, project, terminal) } else Modifier)
+                    }
+                }
             }
         }
     }
@@ -180,11 +215,12 @@ private fun PairScreen(swarm: Swarm, paired: (MachineLink) -> Unit, back: () -> 
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+private data class Overview(val projects: List<Project>, val error: String?, val now: Long)
+
 @Composable
-private fun MachineScreen(link: MachineLink, back: () -> Unit, open: (Project) -> Unit) {
-    var projects by remember { mutableStateOf<List<Project>?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
+private fun overview(link: MachineLink): Overview {
+    var projects by remember(link) { mutableStateOf(emptyList<Project>()) }
+    var error by remember(link) { mutableStateOf<String?>(null) }
     var now by remember { mutableStateOf(System.currentTimeMillis() / 1000) }
     // The Machine sends no change events for Terminal Sessions, so the screen lists them again every 2 seconds,
     // as the desktop does.
@@ -200,36 +236,17 @@ private fun MachineScreen(link: MachineLink, back: () -> Unit, open: (Project) -
             delay(2000)
         }
     }
-    Scaffold(
-        topBar = {
-            TopAppBar(title = { Text(link.record.host) }, navigationIcon = { TextButton(onClick = back) { Text("Back") } })
-        },
-    ) { padding ->
-        LazyColumn(Modifier.padding(padding)) {
-            if (link.state != LinkState.Online) item { ListItem(headlineContent = { LinkStateText(link.state) }) }
-            error?.let { item { ListItem(headlineContent = { Text(it, color = MaterialTheme.colorScheme.error) }) } }
-            for (project in projects.orEmpty()) {
-                item(key = "project:" + project.path) {
-                    HorizontalDivider()
-                    ListItem(headlineContent = { Text(project.name, style = MaterialTheme.typography.titleMedium) },
-                        modifier = Modifier.clickable { open(project) })
-                }
-                items(project.terminals, key = { "terminal:" + it.id }) { terminal ->
-                    TerminalRow(terminal, now)
-                }
-            }
-        }
-    }
+    return Overview(projects, error, now)
 }
 
 @Composable
-private fun TerminalRow(terminal: Terminal, now: Long) {
+private fun TerminalRow(terminal: Terminal, now: Long, modifier: Modifier) {
     val status = terminal.status(now)
     ListItem(
         headlineContent = { Text(terminal.title.ifEmpty { "Terminal" }) },
         supportingContent = status?.let { (text, tone) -> { Text(text, color = toneColor(tone)) } },
         trailingContent = if (terminal.agentModel.isEmpty()) null else ({ Text(terminal.agentModel) }),
-        modifier = Modifier.padding(start = 16.dp),
+        modifier = modifier.padding(start = 16.dp),
     )
 }
 
