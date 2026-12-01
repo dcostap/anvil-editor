@@ -23,6 +23,7 @@
 #include "../system_events.h"
 #include "../key_text.h"
 #include "../win32_frame.h"
+#include "../win32_clipboard.h"
 #include "../resize_diagnostics.h"
 #include "../shutdown_diagnostics.h"
 #include "../session_end.h"
@@ -1839,10 +1840,13 @@ static int f_get_clipboard(lua_State *L) {
 }
 
 
+// Returns true when the clipboard has the text.
 static int f_set_clipboard(lua_State *L) {
   const char *text = luaL_checkstring(L, 1);
-  SDL_SetClipboardText(text);
-  return 0;
+  // The Machine server has no video subsystem. On Windows it writes the clipboard without SDL.
+  if (!SDL_WasInit(SDL_INIT_VIDEO)) lua_pushboolean(L, win32_clipboard_set_text(text));
+  else lua_pushboolean(L, SDL_SetClipboardText(text));
+  return 1;
 }
 
 

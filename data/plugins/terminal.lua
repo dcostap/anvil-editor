@@ -2699,6 +2699,22 @@ function TerminalView:on_mouse_pressed(button, x, y, clicks)
       core.log_quiet("Terminal right-click paste: %s", tostring(pasted))
       return true
     end
+    -- A program that gets the click can paste from the clipboard of the computer that it runs on, as Pi does. On a
+    -- Machine, the click waits until the Machine has this PC's clipboard text, so the paste matches Ctrl+V.
+    local supported = false
+    for _, name in ipairs(fs.machine and fs.machine.features or {}) do supported = supported or name == "clipboard.set" end
+    if supported then
+      local _, _, pixel_x, pixel_y = self:mouse_position(x, y)
+      local modifiers, session = mouse_modifiers(), self.session
+      self.right_click_handled = true
+      fs.machine:request("clipboard.set", {}, system.get_clipboard() or "", function(err)
+        if err then core.log_quiet("Terminal right-click: the Machine kept its clipboard: %s", err.message or err.code) end
+        if self.session ~= session then return end
+        self:send_mouse("press", "right", pixel_x, pixel_y, modifiers)
+        self:send_mouse("release", "right", pixel_x, pixel_y, modifiers)
+      end)
+      return true
+    end
   end
   local col, row, pixel_x, pixel_y = self:mouse_position(x, y)
   self.pending_selection_drag = nil

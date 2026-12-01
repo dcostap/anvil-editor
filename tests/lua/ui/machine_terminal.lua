@@ -450,6 +450,41 @@ test.describe("Terminal on a Machine", function()
     test.ok(warnings[1]:find("folder", 1, true) and not warnings[1]:find("MiB", 1, true), warnings[1])
   end)
 
+  test.it("gives the Machine this PC's clipboard text before a right-click reaches the program", function(context)
+    -- The Machine runs on this PC in the test, so both share one clipboard. This PC's text comes from a stub; only the
+    -- Machine can put it on the real clipboard. Another program reads it, because SDL keeps its own copy while this
+    -- process owns the clipboard.
+    local get_clipboard, previous = system.get_clipboard, system.get_clipboard()
+    local function clipboard_of_other_program()
+      local pipe = io.popen([[powershell.exe -NoProfile -Command "[Console]::OutputEncoding = ]]
+        .. [[[Text.Encoding]::UTF8; [Console]::Write((Get-Clipboard -Raw))"]])
+      local text = pipe:read("*a")
+      pipe:close()
+      return (text:gsub("\r\n", "\n"))
+    end
+    local ok, err = pcall(function()
+      local view = open(context, {})
+      wait_text(view, "ANVIL_ECHO_READY:project")
+      system.set_clipboard("before")
+      system.get_clipboard = function() return "this PC's text\nsecond line ñ" end
+      local events, clipboard_at_press = {}, nil
+      view.send_mouse = function(_, action, button)
+        if action == "press" then clipboard_at_press = clipboard_of_other_program() end
+        events[#events + 1] = action .. " " .. button
+      end
+      view.position.x, view.position.y = 0, 0
+      view.snapshot.mouse_tracking = true
+      test.ok(view:on_mouse_pressed("right", 20, 30))
+      test.ok(view:on_mouse_released("right", 20, 30))
+      wait_until(view, function() return #events == 2 end, "The program did not get the right-click")
+      test.same(events, {"press right", "release right"})
+      test.equal(clipboard_at_press, "this PC's text\nsecond line ñ", "The program got the click before the clipboard")
+    end)
+    system.get_clipboard = get_clipboard
+    system.set_clipboard(previous or "")
+    assert(ok, err)
+  end)
+
   test.it("closes a busy session without a question while another device shows it, and keeps its shell", function(context)
     -- The shell's child process keeps the session busy.
     config.plugins.terminal.shell = [[cmd.exe /d /c ping -n 600 127.0.0.1]]

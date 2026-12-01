@@ -194,6 +194,7 @@ if host_machine.system() == 'windows'
     )
     anvil_sources += [
         'win32_frame.c',
+        'win32_clipboard.c',
         'd3d11_backend.c',
         d3d11_quad_shader,
         shell_compose_shader,
