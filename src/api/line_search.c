@@ -1,4 +1,5 @@
 #include "api.h"
+#include "fuzzy.h"
 #define PCRE2_CODE_UNIT_WIDTH 8
 #include <pcre2.h>
 #include <ctype.h>
@@ -122,10 +123,11 @@ static size_t encoded_run_end(const char *text, size_t len, size_t pos) {
 /* PCRE2 receives the suffix, as regex.find_offsets does. Its exclusive end
  * becomes the old scanner's inclusive end before applying the EOL rule. */
 static void scan_line(lua_State *L, Index *out, const char *text, size_t len,
-                      const char *query, size_t qlen, pcre2_code *re,
+                      const char *query, size_t qlen, FuzzyLiteral *literal, pcre2_code *re,
                       pcre2_match_data *md, int sensitive, const size_t *failure,
                       const unsigned char *fold) {
   if (len >= UINT32_MAX) luaL_error(L, "line search line exceeds 4GB");
+  bool ascii = literal && fuzzy_text_is_ascii(text, (uint32_t)len);
   for (size_t pos = 0; pos < len;) {
     size_t first, end;
     if (re) {
@@ -140,6 +142,13 @@ static void scan_line(lua_State *L, Index *out, const char *text, size_t len,
       if (v[0] > v[1]) luaL_error(L, "regex matching error: invalid match range");
       first = pos + v[0];
       end = pos + v[1] + 1; /* regex.find_offsets returns exclusive end + 1 */
+    } else if (literal) {
+      FuzzySpan span;
+      bool found = ascii ? fuzzy_literal_find_ascii(literal, text, (uint32_t)len, (uint32_t)pos, &span)
+                         : fuzzy_literal_find(literal, text, (uint32_t)len, (uint32_t)pos, &span);
+      if (!found) break;
+      first = span.start - 1;
+      end = span.end;
     } else {
       first = plain_find(text, len, query, qlen, pos, sensitive, failure, fold);
       if (first == SIZE_MAX) break;
@@ -151,7 +160,9 @@ static void scan_line(lua_State *L, Index *out, const char *text, size_t len,
       continue;
     }
     size_t s = first + 1;
-    if (end >= s && (end != len || s != end))
+    /* A literal Replace with accent matching off must not leave a mark behind. */
+    if (end >= s && (end != len || s != end)
+        && (re || literal || !fuzzy_starts_with_combining_mark(text + end, len - end)))
       append_range(L, out, s, end == len ? end : end + 1);
     pos = end > first + 1 ? end : first + 1;
   }
@@ -311,27 +322,38 @@ static int index_coverage(lua_State *L) {
 }
 
 static size_t scan_lines(lua_State *L, Index *out, int lines_arg, int query_arg,
-                       int regex_arg, int case_arg, size_t first, size_t last,
+                       int compiled_arg, int case_arg, size_t first, size_t last,
                        size_t base, uint64_t deadline, size_t long_limit,
                        Range *nearest, size_t *nearest_line, size_t caret_line, size_t caret_col,
                        int stop_on_nearest) {
+  int top = lua_gettop(L), sensitive = lua_toboolean(L, case_arg);
   size_t qlen;
   const char *query = luaL_checklstring(L, query_arg, &qlen);
-  pcre2_code *re = lua_isnil(L, regex_arg) ? NULL : api_regex_compiled(L, regex_arg);
-  pcre2_match_data **guard = lua_newuserdata(L, sizeof(*guard));
-  *guard = NULL;
-  luaL_setmetatable(L, MATCH_DATA_TYPE);
-  pcre2_match_data *md = *guard = re ? pcre2_match_data_create_from_pattern(re, NULL) : NULL;
-  if (re && !md) luaL_error(L, "out of memory matching regex");
-  size_t *failure = lua_newuserdata(L, (qlen ? qlen : 1) * sizeof(size_t));
-  failure[0] = 0;
-  for (size_t i = 1, j = 0; i < qlen; i++) {
-    while (j && query[i] != query[j]) j = failure[j - 1];
-    if (query[i] == query[j]) j++;
-    failure[i] = j;
-  }
+  FuzzyLiteral *literal = NULL;
+  pcre2_code *re = NULL;
+  pcre2_match_data **guard = NULL, *md = NULL;
+  size_t *failure = NULL;
   unsigned char fold[256];
-  for (int i = 0; i < 256; i++) fold[i] = tolower(i);
+  if (!lua_isnil(L, compiled_arg)) {
+    literal = api_fuzzy_literal(L, compiled_arg);
+    if (!literal) {
+      re = api_regex_compiled(L, compiled_arg);
+      guard = lua_newuserdata(L, sizeof(*guard));
+      *guard = NULL;
+      luaL_setmetatable(L, MATCH_DATA_TYPE);
+      md = *guard = pcre2_match_data_create_from_pattern(re, NULL);
+      if (!md) luaL_error(L, "out of memory matching regex");
+    }
+  } else {
+    failure = lua_newuserdata(L, (qlen ? qlen : 1) * sizeof(size_t));
+    failure[0] = 0;
+    for (size_t i = 1, j = 0; i < qlen; i++) {
+      while (j && query[i] != query[j]) j = failure[j - 1];
+      if (query[i] == query[j]) j++;
+      failure[i] = j;
+    }
+    for (int i = 0; i < 256; i++) fold[i] = tolower(i);
+  }
   const char *previous_text = NULL;
   size_t previous_len = 0;
   size_t line;
@@ -350,7 +372,7 @@ static size_t scan_lines(lua_State *L, Index *out, int lines_arg, int query_arg,
       lua_pop(L, 1);
     } else {
       block->offset = out->count;
-      scan_line(L, out, text, len, query, qlen, re, md, lua_toboolean(L, case_arg), failure, fold);
+      scan_line(L, out, text, len, query, qlen, literal, re, md, sensitive, failure, fold);
       block->count = out->count - block->offset;
       previous_text = text; previous_len = len;
       lua_pop(L, 1);
@@ -367,9 +389,11 @@ static size_t scan_lines(lua_State *L, Index *out, int lines_arg, int query_arg,
     if (stop_on_nearest && nearest_line && *nearest_line) { line++; break; }
     if (deadline && line % 32 == 0 && SDL_GetTicksNS() >= deadline) { line++; break; }
   }
-  pcre2_match_data_free(md);
-  *guard = NULL;
-  lua_pop(L, 2);
+  if (guard) {
+    pcre2_match_data_free(md);
+    *guard = NULL;
+  }
+  lua_settop(L, top);
   return line;
 }
 
@@ -567,6 +591,15 @@ static int search_next(lua_State *L) {
   return 0;
 }
 
+static int search_before_combining_mark(lua_State *L) {
+  size_t len;
+  const char *text = luaL_checklstring(L, 1, &len);
+  lua_Integer first = luaL_checkinteger(L, 2);
+  lua_pushboolean(L, first >= 1 && (uint64_t)first <= len
+    && fuzzy_starts_with_combining_mark(text + (first - 1), len - (size_t)(first - 1)));
+  return 1;
+}
+
 int luaopen_line_search(lua_State *L) {
   luaL_newmetatable(L, MATCH_DATA_TYPE);
   lua_pushcfunction(L, match_data_gc); lua_setfield(L, -2, "__gc");
@@ -581,7 +614,7 @@ int luaopen_line_search(lua_State *L) {
   luaL_setfuncs(L, methods, 0);
   lua_pop(L, 1);
   static const luaL_Reg functions[] = { { "scan", search_scan }, { "begin", search_begin },
-    { "next", search_next }, { NULL, NULL } };
+    { "next", search_next }, { "before_combining_mark", search_before_combining_mark }, { NULL, NULL } };
   luaL_newlib(L, functions);
   return 1;
 }

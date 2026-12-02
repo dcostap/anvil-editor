@@ -85,6 +85,12 @@ FuzzyLiteral *fuzzy_literal_create(const char *query, uint32_t len, bool case_se
 void fuzzy_literal_free(FuzzyLiteral *query);
 bool fuzzy_literal_find(FuzzyLiteral *query, const char *text, uint32_t len,
   uint32_t offset, FuzzySpan *span);
+/* Check a line once, then use the ASCII matcher for all matches on that line. */
+bool fuzzy_text_is_ascii(const char *text, uint32_t len);
+bool fuzzy_literal_find_ascii(const FuzzyLiteral *query, const char *text, uint32_t len,
+  uint32_t offset, FuzzySpan *span);
+/* True when the text starts with a combining mark used by accent folding. */
+bool fuzzy_starts_with_combining_mark(const char *text, size_t len);
 /* Caller frees the ripgrep/PCRE2 candidate pattern. Check candidates with find:
  * it admits extra combining marks and can use only a prefix of a long query. */
 char *fuzzy_literal_pattern(const FuzzyLiteral *query);

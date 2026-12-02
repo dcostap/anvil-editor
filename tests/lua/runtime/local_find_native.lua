@@ -33,6 +33,37 @@ test.it("native line ranges match the original line scanner", function()
   end
 end)
 
+test.it("keeps accent ranges in source bytes for scans and line edits", function()
+  local lines = { "", "\255\0café\n", "cafe\204\129 cafe\n", ("cafe"):rep(80) .. "\n" }
+  for _, ignore_accents in ipairs { false, true } do
+    local search = scan.compile("cafe", false, false, ignore_accents)
+    local expected = ignore_accents and {
+      { line = 2, col1 = 3, col2 = 8 },
+      { line = 3, col1 = 1, col2 = 7 },
+      { line = 3, col1 = 8, col2 = 12 },
+    } or { { line = 3, col1 = 8, col2 = 12 } }
+    local ranges = {}
+    for line, text in ipairs(lines) do
+      scan.line(text, search, function(first, last)
+        ranges[#ranges + 1] = { line = line, col1 = first, col2 = last }
+      end)
+    end
+    test.same(ranges, expected)
+    local index = native.scan(lines, search.query, search.compiled, false)
+    test.equal(#index, #expected)
+    for i, match in ipairs(expected) do test.same(index[i], match) end
+    index:replace({ "cafè\n", lines[2], lines[3], lines[4] }, search.query, search.compiled, false, 1, 1, 1, 1)
+    test.equal(#index, #expected + (ignore_accents and 1 or 0))
+    if ignore_accents then test.same(index[1], { line = 1, col1 = 1, col2 = 6 }) end
+  end
+  local empty = scan.compile("", false, false, true)
+  test.equal(#native.scan(lines, empty.query, empty.compiled, false), 0)
+  local accented = scan.compile("CAFÉ", false, false, true)
+  local index = native.scan({ "CAFE\0cafe\n" }, accented.query, accented.compiled, false)
+  test.equal(#index, 2)
+  test.same(index[2], { line = 1, col1 = 6, col2 = 10 })
+end)
+
 test.it("returns the first caret candidate before completing the scan", function()
   local lines = {}
   for i = 1, 200 do lines[i] = "hit hit\n" end

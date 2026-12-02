@@ -173,6 +173,54 @@ test.describe("TextView Prompt Bar find", function()
     test.equal(table.concat(buffer.lines), "hit first\nhit second\n\n")
   end)
 
+  test.it("finds accent variants in unsaved text and selects the full source spelling", function(context)
+    local view, buffer = open_editor(context, "café\ncafe\204\129\nCAFÉ\nniño\nnino")
+    view:with_selection_state(function() buffer:set_selection(1, 1) end)
+    test.ok(command.perform("editor:find"))
+    local input = active_find_input_for(view)
+    input:set_text("cafe")
+    assert_selection(view, 1, 1, 1, 6)
+    test.ok(command.perform("editor:find_field_next"))
+    assert_selection(view, 2, 1, 2, 7)
+    test.ok(command.perform("editor:find_field_next"))
+    assert_selection(view, 3, 1, 3, 6)
+    test.ok(command.perform("editor:toggle_sensitivity"))
+    assert_selection(view, 1, 1, 1, 6)
+    test.equal(input.local_find_state.info, "1 / 2")
+    test.ok(command.perform("editor:toggle_regex"))
+    input:set_text("^cafe$")
+    test.equal(input.local_find_state.info, "No results")
+    test.ok(command.perform("editor:toggle_regex"))
+    input:set_text("nino")
+    assert_selection(view, 5, 1, 5, 5)
+    test.equal(input.local_find_state.info, "1 / 1")
+  end)
+
+  test.it("requires an opt-in to replace different accents", function(context)
+    local view, buffer = open_editor(context, "café\ncafe\ncafe\204\129")
+    view:with_selection_state(function() buffer:set_selection(1, 1) end)
+    test.ok(command.perform("editor:find"))
+    active_find_input_for(view):set_text("cafe")
+    test.ok(command.perform("editor:replace"))
+    local input = active_find_input_for(view)
+    test.equal(input:get_text(), "cafe")
+    assert_selection(view, 2, 1, 2, 5)
+    test.ok(command.perform("editor:find_toggle_replace_field"))
+    active_find_input_for(view):set_text("X")
+    context.warning = MessageBox.warning
+    MessageBox.warning = function(_, _, callback) callback(nil, 1) end
+    test.ok(command.perform("editor:find_replace_all_confirm"))
+    test.equal(table.concat(buffer.lines), "café\nX\ncafe\204\129\n")
+    local toggle
+    for _, option in ipairs(view:get_local_find_layout().toggles) do
+      if option.key == "ignore_accents" then toggle = option; break end
+    end
+    test.not_nil(toggle)
+    test.ok(view:on_local_find_mouse_pressed("left", toggle.x + toggle.w / 2, toggle.y + toggle.h / 2, 1))
+    test.ok(command.perform("editor:find_replace_all_confirm"))
+    test.equal(table.concat(buffer.lines), "X\nX\nX\n")
+  end)
+
   test.it("preserves the position before local find when closing the search", function(context)
     local old_options = config.plugins.navigation_history
     config.plugins.navigation_history = {

@@ -774,6 +774,11 @@ static int f_match(lua_State *L) {
 
 #define LITERAL_TYPE "FuzzyLiteral"
 
+FuzzyLiteral *api_fuzzy_literal(lua_State *L, int index) {
+  FuzzyLiteral **query = luaL_testudata(L, index, LITERAL_TYPE);
+  return query ? *query : NULL;
+}
+
 static FuzzyLiteral *literal_of(lua_State *L) {
   return *(FuzzyLiteral **)luaL_checkudata(L, 1, LITERAL_TYPE);
 }
@@ -803,8 +808,10 @@ static int literal_find(lua_State *L) {
   size_t len;
   const char *text = luaL_checklstring(L, 2, &len);
   luaL_argcheck(L, len <= UINT32_MAX, 2, "text is too large");
+  lua_Integer first = luaL_optinteger(L, 3, 1);
+  luaL_argcheck(L, first >= 1, 3, "invalid start position");
   FuzzySpan span;
-  if (!fuzzy_literal_find(query, text, (uint32_t)len, 0, &span)) return 0;
+  if ((uint64_t)first > len || !fuzzy_literal_find(query, text, (uint32_t)len, (uint32_t)(first - 1), &span)) return 0;
   lua_pushinteger(L, span.start);
   lua_pushinteger(L, span.end);
   return 2;

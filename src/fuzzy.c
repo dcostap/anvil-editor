@@ -89,6 +89,12 @@ static bool is_combining_codepoint(uint32_t cp) {
   return false;
 }
 
+bool fuzzy_starts_with_combining_mark(const char *text, size_t len) {
+  uint32_t cp;
+  return len && (unsigned char)*text >= 0x80
+    && decode_utf8(text, text + len, &cp) && is_combining_codepoint(cp);
+}
+
 static uint32_t fold_codepoint(uint32_t cp, uint32_t out[8], uint32_t count) {
   if (cp < 0x80 || cp == 0xD1 || cp == 0xF1) {
     if (count < 8) out[count++] = cp;
@@ -303,6 +309,35 @@ void fuzzy_literal_free(FuzzyLiteral *query) {
   free(query->needle);
   free(query->failure);
   free(query);
+}
+
+bool fuzzy_text_is_ascii(const char *text, uint32_t len) {
+  unsigned char bits = 0;
+  for (uint32_t i = 0; i < len; ++i) bits |= (unsigned char)text[i];
+  return bits < 0x80;
+}
+
+bool fuzzy_literal_find_ascii(const FuzzyLiteral *query, const char *text, uint32_t len,
+  uint32_t offset, FuzzySpan *span) {
+  uint32_t size = query->len;
+  if (!size || offset >= len || size > len - offset) return false;
+  if (size == 1 && query->case_sensitive) {
+    const char *match = memchr(text + offset, (unsigned char)query->needle[0], len - offset);
+    if (!match) return false;
+    uint32_t col = (uint32_t)(match - text) + 1;
+    *span = (FuzzySpan) { col, col };
+    return true;
+  }
+  const char *needle = query->needle;
+  for (uint32_t i = offset, matched = 0; i < len; ++i) {
+    char ch = query->case_sensitive ? text[i] : lower_ascii_char(text[i]);
+    while (matched && ch != needle[matched]) matched = query->failure[matched - 1];
+    if (ch == needle[matched] && ++matched == size) {
+      *span = (FuzzySpan) { i + 1 - (size - 1), i + 1 };
+      return true;
+    }
+  }
+  return false;
 }
 
 bool fuzzy_literal_find(FuzzyLiteral *query, const char *text, uint32_t len,

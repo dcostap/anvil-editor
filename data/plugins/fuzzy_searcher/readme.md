@@ -10,7 +10,9 @@ Results show the original text. Highlights and selections use its original posit
 
 Text Search uses ripgrep to find candidate lines, then checks them with the native matcher. Long queries use a bounded scanner prefix, but the matcher checks the whole query. Searches in Git commits need Git's PCRE2 support.
 
-Buffer Find, Replace, and explicit regular expressions keep their own matching rules. Everything-backed Path Search uses Everything's matching rules. Search does not change file text or file names. Letters without a canonical accent decomposition, such as `ø` and `ł`, stay distinct.
+Plain-text Local Find (`Ctrl+F`) uses the same accent rules on the open Buffer, including unsaved edits. In Replace (`Ctrl+R`), select the `é` toggle to ignore accents. The toggle starts off each time you enter Replace. Regular expressions do not use these rules.
+
+Everything-backed Path Search uses Everything's matching rules. Search does not change file text or file names. Letters without a canonical accent decomposition, such as `ø` and `ł`, stay distinct.
 
 # Bookmark Search
 

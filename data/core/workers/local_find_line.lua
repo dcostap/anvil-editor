@@ -2,7 +2,7 @@ local scanner = require "core.local_find_scan"
 local worker = {}
 
 function worker.run(payload, context)
-  local search, err = scanner.compile(payload.query, payload.regex, payload.case_sensitive)
+  local search, err = scanner.compile(payload.query, payload.regex, payload.case_sensitive, payload.ignore_accents)
   if not search then error(err) end
   local batch = {}
   local function flush()

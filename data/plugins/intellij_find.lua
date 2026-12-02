@@ -267,12 +267,16 @@ local function build_match_indexes_by_line(matches)
   return by_line
 end
 
+local function ignores_accents(state)
+  return not state.regex and (state.mode ~= "replace" or state.ignore_accents)
+end
+
 local function find_all_matches(buffer, state, ranges, checkpoint, external_line, reveal)
   local query = field_text(state.find)
   if not buffer or query == "" then return {}, nil end
 
   local matches, by_line = {}, {}
-  local search, err = find_scanner.compile(query, state.regex, state.case_sensitive)
+  local search, err = find_scanner.compile(query, state.regex, state.case_sensitive, ignores_accents(state))
   if not search then return {}, err end
 
   if not ranges then
@@ -343,6 +347,7 @@ local function same_query(state)
   return state.match_query == field_text(state.find)
     and state.match_regex == state.regex
     and state.match_case_sensitive == state.case_sensitive
+    and state.match_ignore_accents == ignores_accents(state)
 end
 
 local function matches_are_current(buffer, state)
@@ -355,6 +360,7 @@ local function remember_matches(buffer, state, indexes)
   state.match_query = field_text(state.find)
   state.match_regex = state.regex
   state.match_case_sensitive = state.case_sensitive
+  state.match_ignore_accents = ignores_accents(state)
   if type(state.matches) == "userdata" then
     state.match_index = state.matches
     -- Small searches keep their inspectable result table. Large searches stay
@@ -410,7 +416,8 @@ Buffer.register_text_transaction_handler("local-find", function(buffer, transact
           state.match_revision = nil
           core.log_quiet("Local find: deferred long-line edit scan in %s", buffer:get_name())
         elseif state.match_index then
-          local search, err = find_scanner.compile(field_text(state.find), state.regex, state.case_sensitive)
+          local search, err = find_scanner.compile(field_text(state.find), state.regex, state.case_sensitive,
+            ignores_accents(state))
           if search then
             local shift = 0
             for _, range in ipairs(ranges) do
@@ -595,6 +602,12 @@ local function cancel_scan(state)
   state.pending = nil
 end
 
+local function scan_is_current(view, state, scan)
+  return scan.buffer == view.buffer and scan.revision == view.buffer.text_revision
+    and scan.query == field_text(state.find) and scan.regex == state.regex
+    and scan.case_sensitive == state.case_sensitive and scan.ignore_accents == ignores_accents(state)
+end
+
 local function advance_scan(view, state)
   local scan = state.pending
   if not scan then return end
@@ -607,9 +620,7 @@ local function advance_scan(view, state)
       break
     end
   end
-  if scan.buffer ~= view.buffer or scan.revision ~= view.buffer.text_revision
-      or scan.query ~= field_text(state.find) or scan.regex ~= state.regex
-      or scan.case_sensitive ~= state.case_sensitive then
+  if not scan_is_current(view, state, scan) then
     cancel_scan(state)
     state.current = scan.current
     refresh_matches(view, state, scan.opts)
@@ -650,14 +661,12 @@ refresh_matches = function(view, state, opts)
   opts = opts or {}
   if not matches_are_current(view.buffer, state) then
     local pending = state.pending
-    if pending and pending.buffer == view.buffer
-        and pending.revision == view.buffer.text_revision
-        and pending.query == field_text(state.find) and pending.regex == state.regex
-        and pending.case_sensitive == state.case_sensitive then return end
+    if pending and scan_is_current(view, state, pending) then return end
     cancel_scan(state)
     local scan = { buffer = view.buffer, revision = view.buffer.text_revision,
       query = field_text(state.find), regex = state.regex,
-      case_sensitive = state.case_sensitive, opts = opts, actions = {}, current = state.current,
+      case_sensitive = state.case_sensitive, ignore_accents = ignores_accents(state),
+      opts = opts, actions = {}, current = state.current,
       selection = copy_selection(view) }
     scan.start_line, scan.start_col = selection_search_start(opts.early_origin or state.origin or scan.selection)
     state.pending = scan
@@ -682,12 +691,9 @@ refresh_matches = function(view, state, opts)
         scan.job = assert(worker_pool.system():submit {
           kind = "local_find_line", priority = "interactive",
           payload = { text = text, query = scan.query, regex = scan.regex,
-            case_sensitive = scan.case_sensitive },
+            case_sensitive = scan.case_sensitive, ignore_accents = scan.ignore_accents },
           is_stale = function()
-            return state.pending ~= scan or view.buffer ~= scan.buffer
-              or scan.buffer.text_revision ~= scan.revision
-              or field_text(state.find) ~= scan.query or state.regex ~= scan.regex
-              or state.case_sensitive ~= scan.case_sensitive
+            return state.pending ~= scan or not scan_is_current(view, state, scan)
           end,
           on_result = function(message)
             local batch = message.payload
@@ -804,6 +810,10 @@ end
 
 local function open_find(view, as_replace)
   local state = ensure_state(view)
+  local mode = as_replace and "replace" or "find"
+  -- The selection can be an accent variant of the query. Keep the query when switching modes.
+  local keep_query = state.visible and state.mode ~= mode and field_text(state.find) ~= ""
+  if not state.visible or state.mode ~= mode then state.ignore_accents = false end
   if not state.visible then
     navigation_history.flush_edit(view, nil, true)
     state.history_origin = {
@@ -813,7 +823,7 @@ local function open_find(view, as_replace)
   end
   state.visible = true
   state.input_active = true
-  state.mode = as_replace and "replace" or "find"
+  state.mode = mode
   state.focus = "find"
   state.origin = copy_selection(view)
   state.found = false
@@ -821,7 +831,7 @@ local function open_find(view, as_replace)
   state.preserve_current_after_input = false
 
   state.suppress_input_change = true
-  local selected = single_line_selection_text(view)
+  local selected = keep_query and "" or single_line_selection_text(view)
   if selected ~= "" then
     state.find:set_text(selected)
   elseif field_text(state.find) == "" and last_global_query ~= "" then
@@ -1057,6 +1067,10 @@ local FIND_OPTIONS = {
   { key = "case_sensitive", label = "Aa", tooltip = "Match Case", command = "editor:toggle_sensitivity" },
   { key = "regex", label = ".*", tooltip = "Regular Expression", command = "editor:toggle_regex" },
 }
+local REPLACE_OPTIONS = {
+  { key = "ignore_accents", label = "é", tooltip = "Ignore Accents", command = "editor:toggle_ignore_accents" },
+  FIND_OPTIONS[1], FIND_OPTIONS[2],
+}
 local FIND_INFO_SAMPLES = { "8888 / 8888", "Invalid regex", "No results", "Searching…" }
 
 -- The card sits at the top right of its Editor and leaves the scrollbar clear.
@@ -1086,7 +1100,8 @@ local function find_bar_layout(view, state)
   layout.info = { x = layout.find.x + field_w + pad, y = layout.find.y, w = info_w, h = field_h }
 
   local toggle_right
-  layout.toggles, toggle_right = find_card.place_toggles(FIND_OPTIONS, layout.find, font)
+  local options = rows == 2 and not state.regex and REPLACE_OPTIONS or FIND_OPTIONS
+  layout.toggles, toggle_right = find_card.place_toggles(options, layout.find, font)
   layout.find_input = {
     x = layout.find.x + text_pad, y = layout.find.y,
     w = toggle_right - layout.find.x - text_pad, h = field_h,
@@ -1543,6 +1558,15 @@ command.add(active_find_state, {
   end,
   ["editor:toggle_regex"] = function(view, state)
     toggle_option(view, state, "regex")
+  end,
+})
+
+command.add(function()
+  local ok, view, state = active_find_state()
+  return ok and state.mode == "replace" and not state.regex, view, state
+end, {
+  ["editor:toggle_ignore_accents"] = function(view, state)
+    toggle_option(view, state, "ignore_accents")
   end,
 })
 
