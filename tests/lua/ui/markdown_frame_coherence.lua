@@ -296,6 +296,22 @@ test.describe("Markdown frame coherence", function()
     )
   end)
 
+  test.it("keeps an indented continuation aligned when the caret enters it", function(context)
+    local view, buffer = make_view(context, table.concat({
+      " - Previous item",
+      " - Next step: Pick one real supplier order linked to a sales order. Receive it. Press the new button and check",
+      "   the sales order opens.",
+    }, "\n"), { wrapped = true })
+    for _, pos in ipairs({ {1, 5}, {2, 20}, {3, 14}, {1, 5} }) do
+      buffer:set_selection(pos[1], pos[2])
+      view:update()
+      local parent = view:get_line_screen_position(2, 4)
+      local child = view:get_line_screen_position(3, 4)
+      test.ok(math.abs(parent - child) < 0.1, string.format(
+        "caret on line %d: item text at %.2f, continuation at %.2f", pos[1], parent, child))
+    end
+  end)
+
   test.it("keeps unindented lazy list continuations at the source margin", function(context)
     local view, buffer = make_view(context, table.concat({
       "- first",

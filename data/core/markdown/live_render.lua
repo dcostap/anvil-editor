@@ -2758,10 +2758,11 @@ local function semantic_block_fragments(view, line_text, line, reveal_units)
   end
   local fragments, seen = {}, {}
   local callout = callout_runtime.for_line(view, line)
-  if whole_line_reveal and not callout then return {} end
+  local reveal_source = whole_line_reveal and not callout
+  if reveal_source and not line_text:find("^[ \t]") then return fragments end
   local table_node = table_for_line(view, line)
   if table_node then
-    if config.markdown_live_interactive_tables ~= true then return {} end
+    if reveal_source or config.markdown_live_interactive_tables ~= true then return fragments end
     return table_row_fragments(view, table_node, line) or {}
   end
   local semantic_nodes = semantic_line(view, line) or {}
@@ -2920,6 +2921,8 @@ local function semantic_block_fragments(view, line_text, line, reveal_units)
       end
     end
   end
+  -- Source reveal changes the fragments, not the list's text margin.
+  if reveal_source then return fragments, continuation_indent end
   for _, node in ipairs(semantic_nodes) do
     local attributes = node.attributes or {}
     if node.type == "link_reference" and attributes.reference_label
