@@ -119,8 +119,8 @@ function ImageView:set_image(image, label, path, open_animation)
     -- Keep source dimensions for zoom. Reduce oversized display textures only once.
     local scale = math.min(1, MAX_TEXTURE_SIZE / w, MAX_TEXTURE_SIZE / h)
     if scale < 1 then
-      self.display_image = image:scaled(math.max(1, math.floor(w * scale)), math.max(1, math.floor(h * scale)), "linear")
-      core.log_quiet("Image View reduced display texture: %s (%dx%d)", label or path or "Image", w, h)
+      self.display_image, self.errmsg = image:scaled(math.max(1, math.floor(w * scale)), math.max(1, math.floor(h * scale)), "linear")
+      if not self.display_image then self.image, self.open_animation = nil, nil end
     end
   end
   self.transition, self.panning, self.glide = nil, nil, nil
@@ -143,12 +143,12 @@ function ImageView:show_bytes(path, bytes, read_err)
   self:set_image(image, nil, path, animation_type and function()
     return canvas.open_animation_data(bytes, animation_type)
   end or nil)
-  self.errmsg = load_err
+  self.errmsg = load_err or self.errmsg
   local scroll = self.restore_scroll
   self.restore_scroll = nil
-  if image and scroll then self.image_x, self.image_y = -scroll.x, -scroll.y end
+  if self.image and scroll then self.image_x, self.image_y = -scroll.x, -scroll.y end
   core.redraw = true
-  return image ~= nil
+  return self.image ~= nil
 end
 
 -- A Machine's image comes from the Machine. The View shows it when its bytes arrive.
@@ -176,7 +176,7 @@ function ImageView:load_in_background(path)
   end
   self.load_pool = require("core.worker_pool").named("file_io", { worker_count = 1 })
   self.load_job = self.load_pool:submit {
-    kind = "file_read", priority = "interactive", payload = { path = path },
+    kind = "file_read", priority = "interactive", payload = { path = path, max_bytes = canvas.image_file_limit },
     on_result = function(message) finish(message.payload.bytes, message.payload.error) end,
     on_error = function(message) finish(nil, tostring(message.error)) end,
   }
@@ -202,10 +202,10 @@ function ImageView:load(path)
   self:cancel_load()
   local image, err = canvas.load_image(path)
   self:set_image(image, nil, path, image and ImageView.file_animation_opener(path))
-  self.errmsg = err
-  if not image then
-    core.log_quiet("Image View failed to load %s: %s", tostring(path), tostring(err))
-    return false, err
+  self.errmsg = err or self.errmsg
+  if not self.image then
+    core.log_quiet("Image View failed to load %s: %s", tostring(path), tostring(self.errmsg))
+    return false, self.errmsg
   end
   core.log_quiet("Image View loaded: %s", path)
   return true

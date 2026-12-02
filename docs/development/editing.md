@@ -22,6 +22,8 @@ A binary Buffer does not keep its bytes exactly, so Autosave does not save it. O
 
 A new image cannot start as text. Run `ui/binary_file_open.lua` after changes.
 
+Image loads accept files up to 256 MiB and decoded images up to 64 Mi pixels. PNG, JPEG, GIF, BMP, and QOI loaders check the header dimensions before decoding. Other formats check the surface after decoding, so their decoder can still allocate more than this limit. Run `ui/graphics.lua` and `ui/imageview.lua` after changes.
+
 ## Link activation
 
 Markdown and Terminal links share the URI scheme rule in `core.system_link`: only `http`, `https`, `mailto` and `file` are allowed. Markdown attachments and absolute file links use the same system-opening check, inside or outside the vault. File URIs are decoded before the check.

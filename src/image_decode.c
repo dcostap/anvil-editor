@@ -4,6 +4,56 @@
 #include <stdio.h>
 #include <jpeglib.h>
 
+bool anvil_image_size_allowed(Uint32 width, Uint32 height) {
+  return (Uint64)width * height <= 64 * 1024 * 1024 || SDL_SetError("Image exceeds the 64 Mi-pixel limit");
+}
+
+/* JPEG stores the dimensions after a variable number of metadata segments. */
+static void jpeg_dimensions(SDL_IOStream *src, Uint32 *w, Uint32 *h) {
+  Uint8 marker, precision;
+  Uint16 len, width, height;
+  if (SDL_SeekIO(src, 2, SDL_IO_SEEK_SET) < 0) return;
+  while (SDL_ReadU8(src, &marker) && marker == 0xff) {
+    do { if (!SDL_ReadU8(src, &marker)) return; } while (marker == 0xff);
+    if (marker == 0xda || marker == 0xd9 || !SDL_ReadU16BE(src, &len) || len < 2) return;
+    if (marker >= 0xc0 && marker <= 0xcf && marker != 0xc4 && marker != 0xc8 && marker != 0xcc) {
+      if (SDL_ReadU8(src, &precision) && SDL_ReadU16BE(src, &height) && SDL_ReadU16BE(src, &width)) {
+        *w = width;
+        *h = height;
+      }
+      return;
+    }
+    if (SDL_SeekIO(src, len - 2, SDL_IO_SEEK_CUR) < 0) return;
+  }
+}
+
+bool anvil_image_check_stream(SDL_IOStream *src) {
+  Uint8 head[32];
+  Uint32 w = 0, h = 0;
+  if (SDL_GetIOSize(src) > ANVIL_IMAGE_FILE_LIMIT) return SDL_SetError("Image file exceeds 256 MiB");
+  size_t n = SDL_ReadIO(src, head, sizeof(head));
+  if (n >= 24 && !SDL_memcmp(head, "\x89PNG\r\n\x1a\n", 8)) {
+    SDL_SeekIO(src, 16, SDL_IO_SEEK_SET);
+    SDL_ReadU32BE(src, &w); SDL_ReadU32BE(src, &h);
+  } else if (n >= 12 && !SDL_memcmp(head, "qoif", 4)) {
+    SDL_SeekIO(src, 4, SDL_IO_SEEK_SET);
+    SDL_ReadU32BE(src, &w); SDL_ReadU32BE(src, &h);
+  } else if (n >= 10 && !SDL_memcmp(head, "GIF", 3)) {
+    w = head[6] | head[7] << 8; h = head[8] | head[9] << 8;
+  } else if (n >= 26 && head[0] == 'B' && head[1] == 'M') {
+    SDL_SeekIO(src, 18, SDL_IO_SEEK_SET);
+    if (head[14] == 12 && !head[15] && !head[16] && !head[17]) {
+      w = head[18] | head[19] << 8; h = head[20] | head[21] << 8;
+    } else {
+      SDL_ReadU32LE(src, &w); SDL_ReadU32LE(src, &h);
+      if ((Sint32)h < 0) h = 0u - h;
+    }
+  } else if (n >= 2 && head[0] == 0xff && head[1] == 0xd8) {
+    jpeg_dimensions(src, &w, &h);
+  }
+  return SDL_SeekIO(src, 0, SDL_IO_SEEK_SET) == 0 && anvil_image_size_allowed(w, h);
+}
+
 /* A decoded image may be this much smaller than its drawn size. Wallpapers show behind a tint, where a slight
    upscale is not visible, and the next larger scale costs four times the pixels. */
 #define MIN_COVERAGE 0.8

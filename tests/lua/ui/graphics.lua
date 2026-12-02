@@ -182,6 +182,26 @@ test.describe("graphics apis", function()
     test.equal(copy:get_size(), 15 * SCALE)
   end)
 
+  test.test("rejects oversized image headers before reading pixels", function(context)
+    local headers = {
+      png = "\137PNG\r\n\26\n\0\0\0\13IHDR\0\0\39\16\0\0\39\16\8\6\0\0\0",
+      jpg = "\255\216\255\224\0\4xx\255\192\0\17\8\39\16\39\16",
+      gif = "GIF89a\16\39\16\39",
+      bmp = "BM" .. string.rep("\0", 12) .. "\40\0\0\0\16\39\0\0\16\39\0\0",
+      qoi = "qoif\0\0\39\16\0\0\39\16",
+    }
+    for ext, header in pairs(headers) do
+      local path = context.temp_root .. PATHSEP .. "large." .. ext
+      write_file(path, header)
+      local image, err = canvas.load_image(path)
+      test.equal(image, nil)
+      test.ok(err:find("pixel limit", 1, true), err)
+      image, err = canvas.load_image_data(header)
+      test.equal(image, nil)
+      test.ok(err:find("pixel limit", 1, true), err)
+    end
+  end)
+
   test.test("supports canvas pixel, copy, scaling, and drawing operations", function()
     local c = canvas.new(2, 2, {0, 0, 0, 255}, true)
     local width, height = c:get_size()
@@ -222,6 +242,16 @@ test.describe("graphics apis", function()
     test.type(w, "number")
     test.type(h, "number")
     c:render()
+  end)
+
+  test.test("draws at the far edge of wide and tall canvases", function()
+    for _, size in ipairs({ { 9000, 2 }, { 2, 9000 } }) do
+      local w, h = size[1], size[2]
+      local c = canvas.new(w, h, {0, 0, 0, 255}, true)
+      c:draw_rect(w - 1, h - 1, 1, 1, {255, 0, 0, 255}, true)
+      c:render()
+      test.equal(c:get_pixels(w - 1, h - 1, 1, 1), string.char(255, 0, 0, 255))
+    end
   end)
 
   test.test("draws rounded rects with a vertical gradient and a soft edge", function()

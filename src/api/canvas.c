@@ -9,6 +9,7 @@
 #include "api.h"
 #include "utils/lxlauxlib.h"
 #include "../renderer.h"
+#include "../image_decode.h"
 #include "../rencache.h"
 #include "../d3d11_backend.h"
 #include "../memory_stats.h"
@@ -71,9 +72,23 @@ error:
 }
 
 
+static int load_image_stream(lua_State *L, SDL_IOStream *stream, const char *type) {
+  SDL_Surface *surface = NULL;
+  if (stream) {
+    if (anvil_image_check_stream(stream)) surface = IMG_LoadTyped_IO(stream, false, type);
+    SDL_CloseIO(stream);
+    if (surface && !anvil_image_size_allowed(surface->w, surface->h)) {
+      SDL_DestroySurface(surface);
+      surface = NULL;
+    }
+  }
+  return api_canvas_push_image(L, surface);
+}
+
 static int f_load_image(lua_State *L) {
   const char *file = luaL_checkstring(L, 1);
-  return api_canvas_push_image(L, IMG_Load(file));
+  const char *ext = strrchr(file, '.');
+  return load_image_stream(L, SDL_IOFromFile(file, "rb"), ext ? ext + 1 : NULL);
 }
 
 
@@ -86,8 +101,7 @@ static int f_load_image_data(lua_State *L) {
   }
 
   SDL_IOStream *stream = SDL_IOFromConstMem(data, size);
-  if (!stream) return api_canvas_push_image(L, NULL);
-  return api_canvas_push_image(L, IMG_Load_IO(stream, true));
+  return load_image_stream(L, stream, NULL);
 }
 
 
@@ -730,6 +744,8 @@ static const luaL_Reg animationLib[] = {
 
 int luaopen_canvas(lua_State *L) {
   luaL_newlib(L, lib);
+  lua_pushinteger(L, ANVIL_IMAGE_FILE_LIMIT);
+  lua_setfield(L, -2, "image_file_limit");
 
   luaL_newmetatable(L, API_TYPE_CANVAS);
   luaL_setfuncs(L, canvasLib, 0);

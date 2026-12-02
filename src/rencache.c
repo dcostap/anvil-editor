@@ -859,6 +859,15 @@ static RenColor rencache_detect_frame_clear_color(RenCache *ren_cache) {
 /* Hashes each command into the cells that it covers. Puts the merged pixel rects of the cells that changed since
  * the last frame in rect_buf, and returns their count. rencache_swap_cells ends the frame. */
 static int rencache_find_changed_rects(RenCache *ren_cache) {
+  /* The cell loops include the right and bottom endpoints. Never index the
+     fixed grid for a surface that does not fit, including offscreen images. */
+  if (ren_cache->screen_rect.width >= RENCACHE_CELLS_X * RENCACHE_CELL_SIZE ||
+      ren_cache->screen_rect.height >= RENCACHE_CELLS_Y * RENCACHE_CELL_SIZE) {
+    /* A decoded image with no drawing commands already has its pixels. */
+    if (!ren_cache->window && !ren_cache->command_buf_idx) return 0;
+    ren_cache->rect_buf[0] = ren_cache->screen_rect;
+    return 1;
+  }
   Command *cmd = NULL;
   RenRect cr = ren_cache->screen_rect;
   RenTransform transform = identity_transform();
