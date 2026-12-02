@@ -2911,13 +2911,12 @@ local function semantic_block_fragments(view, line_text, line, reveal_units)
       local source_leading_width = body_font:get_width(
         string.rep(" ", markdown_visual_indent_width(markdown_indent_width(leading)))
       )
-      local width = target_x - source_leading_width
       -- Keep unindented lazy continuations at their source margin.
       -- Caret reveal must not change their geometry.
       -- A blank separator has no list content to align. Keep its selection
       -- and caret at the source margin, even between two list items.
-      if leading ~= "" and line_text:find("%S") and width > 0.1 then
-        continuation_indent = width
+      if leading ~= "" and line_text:find("%S") and target_x > source_leading_width then
+        continuation_indent = target_x
       end
     end
   end
@@ -3299,6 +3298,8 @@ local function prose_render_line(view, line_text, render_line)
         render_line.continuation_indent_col = #leading + 1
       end
       local previous_width, source_width = 0, 0
+      local indent_width = render_line.markdown_list_indent_width
+      local total = indent_width and markdown_visual_indent_width(markdown_indent_width(leading))
       for col = 1, #leading do
         local char = leading:sub(col, col)
         source_width = char == "\t"
@@ -3308,7 +3309,8 @@ local function prose_render_line(view, line_text, render_line)
         fragments[#fragments + 1] = {
           source_col1 = col, source_col2 = col + 1,
           text = char, font = font,
-          width = font:get_width(string.rep(" ", visual_width - previous_width)),
+          width = indent_width and indent_width * (visual_width - previous_width) / total
+            or font:get_width(string.rep(" ", visual_width - previous_width)),
         }
         previous_width = visual_width
       end
@@ -5060,6 +5062,21 @@ local function build_edit_projection(view, transaction, pre_edit_lines)
         },
         source, projected_selection_state
       ) or render
+    end
+    -- Typing on an empty continuation materializes its shown indentation
+    -- before the parser can publish the new line's list membership.
+    if not render.markdown_list_indent_width and not current_list and captured
+      and source:find("^[ \t]") and line > 1
+      and (captured.source_text:match("^[ \t]*$") or source:match("^[ \t]+$"))
+    then
+      local previous = next_lines[line - 1]
+      local prior = previous and previous.render_line or cached_render_line(view, line - 1)
+      if prior and prior.markdown_list_indent_width
+        and source:match("^[ \t]+") == prior.source_text:match("^[ \t]+")
+      then
+        render.markdown_list_indent_width = prior.markdown_list_indent_width
+        render = prose_render_line(view, source, render)
+      end
     end
     if render.position_rows then
       render.position_rows = nil
@@ -6883,8 +6900,7 @@ local function build_render_line(view, line, _context)
       source_text = text,
       semantic_generation = semantic_generation,
       fragments = fragments,
-      -- Indentation belongs to line geometry, not to a zero-length source span.
-      x_offset = continuation_indent,
+      markdown_list_indent_width = continuation_indent,
     }))
     return apply_task_completion_presentation(view, text, line, render_line)
   end

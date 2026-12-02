@@ -106,8 +106,29 @@ test.describe("Markdown layout stability", function()
     buffer:insert(1, 1, " - item\n   continued\n\n\n   - next")
     local view = make_editor(context, buffer, 500, 300)
     core.set_active_view(view)
-    buffer:set_selection(3, 1)
+    buffer:set_selection(2, 1, 2, 4)
+    local left = view:get_line_screen_position(1, 1)
+    test.ok(math.abs(view:get_line_screen_position(2, 1) - left) < 0.01)
+    for col = 2, 4 do
+      local x = view:get_line_screen_position(2, col)
+      test.ok(x > left, "each selected space must occupy part of the indent")
+      left = x
+    end
+    buffer:set_selection(2, #buffer.lines[2])
+    local item_x = view:get_line_screen_position(1, 4)
+    test.ok(command.perform("core:newline"))
+    local line, col = buffer:get_selection()
+    local immediate_x = view:get_caret_screen_position(line, col)
+    test.ok(math.abs(immediate_x - item_x) < 0.01, string.format(
+      "Enter moved the caret to %.2f instead of %.2f at %d:%d", immediate_x, item_x, line, col))
+    ready(model.peek(buffer))
+    prepare(view)
+    local margin = view:get_line_screen_position(1, 1)
+    test.ok(math.abs(view:get_line_screen_position(2, 1) - margin) < 0.01,
+      "the continuation starts to the right of the selectable margin")
     local blank_x = view:get_caret_screen_position(3, 1)
+    test.ok(math.abs(blank_x - item_x) < 0.01,
+      "Enter did not place the caret under the list text")
     test.ok(view:on_text_input("x"))
     test.equal(buffer.lines[3], "   x\n")
     test.ok(math.abs(view:get_line_screen_position(3, 4) - blank_x) < 0.01)

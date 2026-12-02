@@ -140,6 +140,8 @@ Markdown keeps its indentation. Paste as Plain Text (`core:paste_as_plain_text`)
 
 ## Markdown list levels
 
+In Live Preview, the leading spaces on a list continuation span the distance from the left margin to the item text. They remain selectable. Enter on that continuation carries its indentation to the new line. The first typed letter starts at the blank caret. Run `ui/markdown_layout_stability.lua` after changes.
+
 In Markdown, Tab and Shift+Tab move list items by one list level, not by the Buffer's indent size. A caret moves its item. A selection that starts at an item moves all its lines as one block, so nested items keep their shape. Tab adds four spaces. Shift+Tab moves the item to its parent item's indentation, or four spaces back when no parent item is above it in the same block of lines. The indentation is always spaces, because the semantic grammar reads a tab before a marker as indented code. Other selections use the normal indent step. `shift_markdown_list_levels` in `data/core/commands/text.lua` owns this rule. Run `ui/smart_indent.lua` and `ui/markdown_list_navigation.lua` after changes.
 
 ## Changes Baseline
