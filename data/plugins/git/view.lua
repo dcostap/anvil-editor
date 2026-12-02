@@ -259,9 +259,10 @@ local COMMIT_LINE_RENDER_PROVIDER = {
 
 local MAX_GRAPH_LANES = 16
 
-local function graph_lane_x(x, lane)
+local function graph_lane_x(x, lane, phase)
   local spacing = math.max(8, 10 * SCALE)
-  return x + style.padding.x * 0.4 + (math.min(lane, MAX_GRAPH_LANES) - 0.5) * spacing
+  local center = x + style.padding.x * 0.4 + (math.min(lane, MAX_GRAPH_LANES) - 0.5) * spacing
+  return math.floor(center - phase + 0.5) + phase
 end
 
 local function graph_color(index)
@@ -269,23 +270,22 @@ local function graph_color(index)
   return colors[((tonumber(index) or 1) - 1) % #colors + 1]
 end
 
-local function draw_graph_line(x1, y1, x2, y2, color)
+local function draw_graph_line(x1, y1, x2, y2, width, color)
+  if x1 == x2 then
+    renderer.draw_rect(x1 - width / 2, y1, width, y2 - y1, color)
+    return
+  end
   local dx, dy = x2 - x1, y2 - y1
   local length = math.sqrt(dx * dx + dy * dy)
-  if length <= 0 then return end
-  local half = math.max(0.65, SCALE * 0.65)
+  local half = width / 2
   local px, py = -dy / length * half, dx / length * half
+  local floor = math.floor
   renderer.draw_poly({
-    { x1 + px, y1 + py }, { x2 + px, y2 + py },
-    { x2 - px, y2 - py }, { x1 - px, y1 - py },
+    { floor(x1 + px + 0.5), floor(y1 + py + 0.5) },
+    { floor(x2 + px + 0.5), floor(y2 + py + 0.5) },
+    { floor(x2 - px + 0.5), floor(y2 - py + 0.5) },
+    { floor(x1 - px + 0.5), floor(y1 - py + 0.5) },
   }, color)
-end
-
-local function draw_graph_node(x, y, color)
-  local radius = math.max(3, 3 * SCALE)
-  renderer.draw_rounded_rect(
-    x - radius, y - radius, radius * 2, radius * 2, radius, color
-  )
 end
 
 local function graph_gutter_width(view)
@@ -301,20 +301,26 @@ local function draw_graph_gutter(view, line, x, y)
   local row = view.git_graph_rows and view.git_graph_rows[line]
   local height = view:get_line_height()
   if not row then return height end
-  local top, middle, bottom = y, y + height / 2, y + height
+  -- The stroke and dot need the same pixel center: half-integer for odd widths.
+  local width = math.max(1, math.floor(1.3 * SCALE + 0.5))
+  local phase = width % 2 / 2
+  local radius = math.floor(math.max(3, 3 * SCALE) - phase + 0.5) + phase
+  local middle = math.floor(y + height / 2 - phase + 0.5) + phase
+  local top, bottom = y, y + height
   for _, segment in ipairs(row.segments or {}) do
-    local from_x = graph_lane_x(x, segment.from_lane)
-    local to_x = graph_lane_x(x, segment.to_lane)
+    local from_x = graph_lane_x(x, segment.from_lane, phase)
+    local to_x = graph_lane_x(x, segment.to_lane, phase)
     local color = graph_color(segment.color)
     if segment.kind == "continuation" then
-      draw_graph_line(from_x, top, to_x, bottom, color)
+      draw_graph_line(from_x, top, to_x, bottom, width, color)
     else
-      draw_graph_line(from_x, middle, to_x, bottom, color)
+      draw_graph_line(from_x, middle, to_x, bottom, width, color)
     end
   end
-  local node_x = graph_lane_x(x, row.node_lane)
-  if row.incoming then draw_graph_line(node_x, top, node_x, middle, graph_color(row.node_color)) end
-  draw_graph_node(node_x, middle, graph_color(row.node_color))
+  local node_x = graph_lane_x(x, row.node_lane, phase)
+  local node_color = graph_color(row.node_color)
+  if row.incoming then draw_graph_line(node_x, top, node_x, middle, width, node_color) end
+  renderer.draw_rounded_rect(node_x - radius, middle - radius, radius * 2, radius * 2, radius, node_color)
   return height
 end
 

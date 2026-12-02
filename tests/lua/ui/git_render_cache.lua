@@ -7,6 +7,49 @@ local test = require "core.test"
 test.describe("Git commit rendering", function()
   test.after_each(function(context)
     if context.clip_rect_stack then core.clip_rect_stack = context.clip_rect_stack end
+    if context.scale then SCALE = context.scale end
+  end)
+
+  test.it("centers commit dots on their graph line at fractional positions", function(context)
+    context.scale = SCALE
+    local view = GitView({ path = USERDIR }, { defer_refresh = true })
+    view.model:log_tab().commits = {
+      { hash = "bbb", parents = { "aaa" } },
+      { hash = "aaa", parents = {} },
+    }
+    view:update_pane_buffers()
+    local list = view:pane_view("log-list")
+    local window = renwindow.create("Git graph alignment", 96, 128)
+
+    local function center(y)
+      local total, sum = 0, 0
+      for x = 0, 63 do
+        local color = renwindow.get_color(window, x, y)
+        local weight = color[1] + color[2] + color[3]
+        total, sum = total + weight, sum + (x + 0.5) * weight
+      end
+      test.ok(total > 0, "expected visible graph pixels")
+      return sum / total
+    end
+
+    for _, scale in ipairs { 1, 1.25, 1.5 } do
+      SCALE = scale
+      local height = list:get_line_height()
+      for _, x in ipairs { 16, 16.25, 16.5, 16.75 } do
+        local y = 12.25
+        renderer.begin_frame(window)
+        renderer.set_clip_rect(0, 0, 96, 128)
+        renderer.draw_rect(0, 0, 96, 128, { 0, 0, 0, 255 })
+        list:draw_line_gutter(1, x, y)
+        list:draw_line_gutter(2, x, y + height)
+        renderer.end_frame()
+
+        local line = center(math.floor(y + height * 0.8))
+        local dot = center(math.floor(y + height * 1.5))
+        test.ok(math.abs(line - dot) < 0.1,
+          string.format("scale %.2f, x %.2f: line at %.2f, dot at %.2f", scale, x, line, dot))
+      end
+    end
   end)
 
   test.it("keeps the commit graph below the header while scrolling", function(context)
