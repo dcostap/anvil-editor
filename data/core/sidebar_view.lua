@@ -13,9 +13,10 @@ local icons = require("core.context_menu").icons
 -- The shell owns identity and lifecycle. This view sends only Project, Pane and Terminal Session actions.
 -- A right-click on a Project or a Terminal Tab, or the Context Menu key on the cursor's row, opens that row's
 -- Context Menu. The menu can extend over the Project, because the Sidebar's surface covers the whole Window.
--- A click on a loaded Project in this Window toggles its children. An empty Project opens its initial Pane.
--- Dormant Projects and Projects in other Windows open on click. Project clicks act at the release, because a press
--- on a loaded Project can start a drag that reorders the loaded Projects. See "Project reorder".
+-- A click on a Project row selects that Project. An empty Project opens its initial Pane. A loaded Project in this
+-- Window shows a chevron after its name; a click on the chevron toggles its children. Project clicks act at the
+-- release, because a press on a loaded Project can start a drag that reorders the loaded Projects. See "Project
+-- reorder".
 -- Left on a collapsed loaded Project asks to unload it. A second Left unloads it; any other input cancels.
 -- Layout: a search field below the window caption, then the main list: the Scratch Project's section in every Window,
 -- then loaded Projects with their Tabs, one for each Pane, and the Terminal Sessions that no Pane shows.
@@ -1335,11 +1336,16 @@ function SidebarView:on_mouse_pressed(button, x, y)
   end
 end
 
--- A click on a Project row: a loaded Project in this Window toggles its children, other Projects open.
+-- True when `x` is on the chevron that a Project row draws after its name.
+function SidebarView:on_chevron(row, x)
+  return row.chevron_x ~= nil and x >= row.chevron_x and x < row.chevron_x + 17 * SCALE
+end
+
+-- A click on a Project row: the Scratch header or a Project's chevron toggles its children, other clicks select.
 function SidebarView:click_project(key, x, y)
   local row = x >= 0 and x < self.width and self:row_at(y)
   if not row or row.id_key ~= key then return end
-  if row.project.state ~= "dormant" and row.key and not in_other_window(row.project, self.window_id) then
+  if row.key and (row.project.scratch or self:on_chevron(row, x)) then
     self:toggle(row.key, row.collapsed)
   else
     self:activate_row(row)
@@ -2218,7 +2224,7 @@ function SidebarView:step(dt)
     if drop.alpha <= 0 then self.marks.drop = nil end
   end
   for _, row in ipairs(self.rows) do
-    if row.key and (row.kind ~= "project" or row.project.scratch) then
+    if row.key then
       local target = row.collapsed and 0 or 1
       self.chevrons[row.key] = ease(self.chevrons[row.key], target, MOVE_RATE * 0.8, 0.01)
     end
@@ -2592,11 +2598,14 @@ function SidebarView:draw_project(row, y, width, now)
   local note_color
   if asking then note, note_color = "Unload?", fade(style.warn, asking) end
   local name_color = dormant and not project.exists and style.dim or style.text
-  -- A collapsed Project that can open shows a chevron after its name.
-  local folded = row.key and row.collapsed
+  -- A Project that folds shows a chevron after its name.
   local name_end = self:label_with_note(look.name(project), name_color, note, bx + size + 8 * SCALE, y, row, right,
-    hints, dormant and style.font or font_variant("bold"), note_color, folded and 11 * SCALE or nil)
-  if folded then chevron(name_end + 8.5 * SCALE, cy, 0, self.hover == row and style.text or style.dim) end
+    hints, dormant and style.font or font_variant("bold"), note_color, row.key and 11 * SCALE or nil)
+  row.chevron_x = row.key and name_end or nil
+  if row.key then
+    local hovered = self.hover == row and self:on_chevron(row, self.hover_x)
+    chevron(name_end + 8.5 * SCALE, cy, self.chevrons[row.key], hovered and style.text or style.dim)
+  end
 end
 
 function SidebarView:draw_row(row, y, width, now)

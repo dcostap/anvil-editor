@@ -262,7 +262,7 @@ A Sidebar that focus shows floats: it slides opaque over the Project, and the Pr
 
 Sidebar width and the Project list remain shared. Each Window saves its own Project and group folds. A click on a Project row acts when the button is released on the same row.
 
-Clicking a loaded Project row in this Window expands or collapses it without selecting it. An empty Project selects itself and takes the keyboard for its Project Launcher. Clicking a Tab selects its Project.
+Clicking a Project row selects that Project. A loaded Project in this Window shows a chevron after its name. Clicking the chevron expands or collapses the Project without selecting it. Clicking the Scratch header expands or collapses it. An empty Project selects itself and takes the keyboard for its Project Launcher. Clicking a Tab selects its Project.
 
 A drag of a loaded Project row in the main list moves that Project. The other Projects slide out of its way, and the dragged Project lifts on a card. The drop sends `reorder` with the row, its new neighbour, and before or after.
 
