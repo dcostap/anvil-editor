@@ -48,6 +48,21 @@ test.describe("Pane requests", function()
     test.same(panes.ordered(), {a})
   end)
 
+  test.it("shows the Project Launcher for a Sidebar Project click and keeps the Panes", function()
+    local launcher = require "core.project_launcher"
+    local a, b = create(), create()
+    panes.focus(a)
+    request {action = "open_project", keyboard = true}
+    test.equal(panes.active(), a, "A keyboard entry did not keep the active Pane")
+    request {action = "open_project"}
+    test.ok(launcher.shown(), "A click did not show the Project Launcher")
+    test.is_nil(panes.active())
+    test.same(panes.ordered(), {a, b})
+    request {action = "focus", pane = b.id}
+    test.equal(panes.active(), b)
+    test.not_ok(launcher.shown(), "A Pane focus did not hide the Project Launcher")
+  end)
+
   test.it("keeps the Project keyboard focus when a Sidebar close selects another Pane Group", function()
     local a, b = create(), create()
     panes.focus(a)

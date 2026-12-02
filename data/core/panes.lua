@@ -353,6 +353,15 @@ function M.focus(target, feedback)
   return pane
 end
 
+---Shows the Project Launcher in place of the visible Pane Group. The Panes stay; a Pane focus shows its group again.
+function M.show_launcher()
+  if not M.active_pane and not M.visible_group_value then return end
+  M.active_pane, M.visible_group_value = nil, nil
+  if core.clear_active_view then core.clear_active_view() end
+  request_refresh()
+  quiet("Pane manager: Project Launcher shows")
+end
+
 function M.neighbor(target, direction)
   local source = M.find(target)
   if not source then return nil end

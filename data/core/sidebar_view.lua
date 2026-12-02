@@ -13,10 +13,10 @@ local icons = require("core.context_menu").icons
 -- The shell owns identity and lifecycle. This view sends only Project, Pane and Terminal Session actions.
 -- A right-click on a Project or a Terminal Tab, or the Context Menu key on the cursor's row, opens that row's
 -- Context Menu. The menu can extend over the Project, because the Sidebar's surface covers the whole Window.
--- A click on a Project row selects that Project. An empty Project opens its initial Pane. A loaded Project in this
--- Window shows a chevron after its name; a click on the chevron toggles its children. Project clicks act at the
--- release, because a press on a loaded Project can start a drag that reorders the loaded Projects. See "Project
--- reorder".
+-- A click on a Project row selects that Project. A loaded Project in this Window then shows its Project Launcher, and
+-- its Panes stay. On a hovered loaded Project, the badge becomes a fold button that toggles its children. Project
+-- clicks act at the release, because a press on a loaded Project can start a drag that reorders the loaded Projects.
+-- See "Project reorder".
 -- Left on a collapsed loaded Project asks to unload it. A second Left unloads it; any other input cancels.
 -- Layout: a search field below the window caption, then the main list: the Scratch Project's section in every Window,
 -- then loaded Projects with their Tabs, one for each Pane, and the Terminal Sessions that no Pane shows.
@@ -482,8 +482,7 @@ function SidebarView:activate_row(row, from_keyboard)
   end
   if row.kind == "project" or row.kind == "tab" or row.kind == "terminal" then self:choose(row, from_keyboard) end
   if row.kind == "project" then
-    if from_keyboard
-      or row.project.state == "ready" and not row.key and not in_other_window(row.project, self.window_id) then
+    if from_keyboard or row.project.state == "ready" and not in_other_window(row.project, self.window_id) then
       self.action("request", "select", row.project.path, {action = "open_project", keyboard = from_keyboard or nil})
     else
       self.action("select", row.project.row_id)
@@ -1336,16 +1335,17 @@ function SidebarView:on_mouse_pressed(button, x, y)
   end
 end
 
--- True when `x` is on the chevron that a Project row draws after its name.
-function SidebarView:on_chevron(row, x)
-  return row.chevron_x ~= nil and x >= row.chevron_x and x < row.chevron_x + 17 * SCALE
+-- True when `x` is on the fold button of a Project row: its badge and the margin around it.
+function SidebarView:on_fold_button(row, x)
+  local m = self:metrics()
+  return row.key ~= nil and not row.project.scratch and x < m.pad + 10 * SCALE + m.badge
 end
 
--- A click on a Project row: the Scratch header or a Project's chevron toggles its children, other clicks select.
+-- A click on a Project row: the Scratch header or a Project's fold button toggles its children, other clicks select.
 function SidebarView:click_project(key, x, y)
   local row = x >= 0 and x < self.width and self:row_at(y)
   if not row or row.id_key ~= key then return end
-  if row.key and (row.project.scratch or self:on_chevron(row, x)) then
+  if row.key and (row.project.scratch or self:on_fold_button(row, x)) then
     self:toggle(row.key, row.collapsed)
   else
     self:activate_row(row)
@@ -2328,8 +2328,8 @@ local function ring(x, y, w, h, radius, stroke, color)
 end
 
 -- A small triangle that points right when closed and turns to point down as it opens.
-local function chevron(cx, cy, openness, color)
-  local size = 3.5 * SCALE
+local function chevron(cx, cy, openness, color, size)
+  size = size or 3.5 * SCALE
   local angle = (openness or 0) * math.pi / 2
   local c, s = math.cos(angle), math.sin(angle)
   local function point(x, y) return {cx + x * c - y * s, cy + x * s + y * c} end
@@ -2499,10 +2499,8 @@ end
 
 -- Draws a label shortened before a right-aligned note, then the note. The note keeps the same inset from the
 -- row highlight's right edge as the row's content keeps from its left edge. The first hint that fits follows the
--- label in the dim colour. `mark_w` keeps that much space free after the label, for the caller to draw a mark in.
--- Returns the label's right edge.
-function SidebarView:label_with_note(label, color, note, x, y, row, right, hints, font, note_color, mark_w)
-  mark_w = mark_w or 0
+-- label in the dim colour. Returns the label's right edge.
+function SidebarView:label_with_note(label, color, note, x, y, row, right, hints, font, note_color)
   font = font or style.font
   local ty = y + math.floor((row.h - font:get_height()) / 2)
   local note_ty = y + math.floor((row.h - style.font:get_height()) / 2)
@@ -2510,10 +2508,10 @@ function SidebarView:label_with_note(label, color, note, x, y, row, right, hints
   local note_w = note and style.font:get_width(note) + 8 * SCALE or 0
   if note_w > (right - x) / 2 then note, note_w = nil, 0 end
   local available = math.max(0, right - x - note_w)
-  label = tab.fit(font, label, math.max(0, available - mark_w))
+  label = tab.fit(font, label, available)
   text(label, x, ty, color, font)
   local label_end = x + font:get_width(label)
-  local hint_x = label_end + mark_w + 8 * SCALE
+  local hint_x = label_end + 8 * SCALE
   for _, hint in ipairs(hints or {}) do
     if hint_x + style.font:get_width(hint) <= x + available then
       text(hint, hint_x, note_ty, style.dim)
@@ -2579,10 +2577,19 @@ function SidebarView:draw_project(row, y, width, now)
     renderer.draw_rounded_rect(left, y + 1, math.max(2 * m.radius, (right - left) * asking), row.h - 2, m.radius,
       fade(style.warn, 0.16 * asking))
   end
-  -- Keep the badge dim, including for the Window's Selected Project.
+  -- Keep the badge dim, including for the Window's Selected Project. On a hovered Project that folds, the badge
+  -- becomes the fold button.
   local size = m.badge
   local bx = left + 6 * SCALE
-  look.draw_badge(project, bx, math.floor(cy - size / 2), size, font_variant("bold"), style.background2)
+  local by = math.floor(cy - size / 2)
+  if row.key and self.hover == row then
+    local on_button = self:on_fold_button(row, self.hover_x)
+    local fill = fade(style.text, on_button and 0.16 or 0.07)
+    renderer.draw_rounded_rect(bx, by, size, size, math.floor(size * 0.3), fill)
+    chevron(bx + size / 2, cy, self.chevrons[row.key], on_button and style.text or style.dim, 4.5 * SCALE)
+  else
+    look.draw_badge(project, bx, by, size, font_variant("bold"), style.background2)
+  end
   -- The pill centres on the column of its Terminals' attention dots.
   if row.pending and (row.collapsed or dormant) then
     local tx, tw = self:tab_bounds(row, width)
@@ -2598,14 +2605,8 @@ function SidebarView:draw_project(row, y, width, now)
   local note_color
   if asking then note, note_color = "Unload?", fade(style.warn, asking) end
   local name_color = dormant and not project.exists and style.dim or style.text
-  -- A Project that folds shows a chevron after its name.
-  local name_end = self:label_with_note(look.name(project), name_color, note, bx + size + 8 * SCALE, y, row, right,
-    hints, dormant and style.font or font_variant("bold"), note_color, row.key and 11 * SCALE or nil)
-  row.chevron_x = row.key and name_end or nil
-  if row.key then
-    local hovered = self.hover == row and self:on_chevron(row, self.hover_x)
-    chevron(name_end + 8.5 * SCALE, cy, self.chevrons[row.key], hovered and style.text or style.dim)
-  end
+  self:label_with_note(look.name(project), name_color, note, bx + size + 8 * SCALE, y, row, right, hints,
+    dormant and style.font or font_variant("bold"), note_color)
 end
 
 function SidebarView:draw_row(row, y, width, now)

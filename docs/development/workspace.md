@@ -32,13 +32,13 @@ Run `ui/panes.lua`, `ui/recent_panes.lua`, `ui/snoozed_panes.lua`, `ui/pane_requ
 
 ## Project Launcher
 
-The Project Launcher (`core.project_launcher`) shows while no Pane Group shows. A new Project starts empty, with the Launcher. The Root Panel draws it over the wallpaper: the Project's badge and name (only the name for Scratch), and a row of buttons: File Tree, Terminal, Pi and Open in OS File Explorer.
+The Project Launcher (`core.project_launcher`) shows while no Pane Group shows. A new Project starts empty, with the Launcher. A click on a Project row in the Sidebar also shows it; the Panes stay, and a Pane focus shows its group again. The Root Panel draws it over the wallpaper: the Project's badge and name (only the name for Scratch), and a row of buttons: File Tree, Terminal, Pi and Open in OS File Explorer.
 
 Each button runs its command in a new Pane. Open in OS File Explorer opens the Project's folder. The Scratch Project has no folder buttons, and a Project on a Machine has no Open in OS File Explorer button.
 
 With no View to take keys, the Root Panel sends unused keys to the Launcher. It uses the bindings of Dialog focus, confirmation, Point of Interest Activation, prompt submission and caret moves. The Launcher starts with no keyboard selection.
 
-The first move key selects the first button, and confirmation does nothing until then. Keyboard activation of a Sidebar Project row selects the first button immediately. A forwarded Sidebar key also selects it if the key gives the Project the keyboard and leaves its Launcher showing.
+The first move key selects the first button, and confirmation does nothing until then. Keyboard activation of a Sidebar Project row keeps the active Pane. If the Launcher shows, it selects the first button immediately. A forwarded Sidebar key also selects it if the key gives the Project the keyboard and leaves its Launcher showing.
 
 Mouse entry does not select a button. Run `ui/project_launcher.lua` after changes. Check the `project-launcher` render scenario after visual changes.
 
@@ -262,7 +262,7 @@ A Sidebar that focus shows floats: it slides opaque over the Project, and the Pr
 
 Sidebar width and the Project list remain shared. Each Window saves its own Project and group folds. A click on a Project row acts when the button is released on the same row.
 
-Clicking a Project row selects that Project. A loaded Project in this Window shows a chevron after its name. Clicking the chevron expands or collapses the Project without selecting it. Clicking the Scratch header expands or collapses it. An empty Project selects itself and takes the keyboard for its Project Launcher. Clicking a Tab selects its Project.
+Clicking a Project row selects that Project. A loaded Project in this Window then shows its Project Launcher and takes the keyboard, and the Project row keeps the highlight. When the pointer is on a loaded Project row in this Window, its badge becomes a fold button. Clicking it expands or collapses the Project without selecting it. Clicking the Scratch header expands or collapses it. Clicking a Tab selects its Project.
 
 A drag of a loaded Project row in the main list moves that Project. The other Projects slide out of its way, and the dragged Project lifts on a card. The drop sends `reorder` with the row, its new neighbour, and before or after.
 

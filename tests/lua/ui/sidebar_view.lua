@@ -105,13 +105,10 @@ local function find_text(texts, text)
   for _, item in ipairs(texts) do if item.text == text then return item end end
 end
 
--- A click on the chevron after the drawn name of the Project whose row is at `y`.
-local function click_chevron(view, name, y)
-  local name_right
-  for _, item in ipairs(drawn_texts(view, view.width)) do
-    if item.text == name and math.abs(item.y - y) < 16 * SCALE then name_right = math.max(name_right or 0, item.right) end
-  end
-  click(view, test.not_nil(name_right, "no drawn name " .. name) + 8 * SCALE, y)
+-- A click on the fold button of the Project whose row is at `y`: the place of its badge.
+local function click_fold(view, y)
+  local m = view:metrics()
+  click(view, m.pad + 6 * SCALE + m.badge / 2, y)
 end
 
 -- The names of the rows that carry the selection highlight.
@@ -393,7 +390,7 @@ test.describe("Sidebar list actions", function()
     test.same(actions, {{"select", 9}, {"select", 7}})
   end)
 
-  test.it("selects a loaded Project clicked on its row and folds it only from its chevron", function()
+  test.it("shows a loaded Project's Launcher when its row is clicked and folds it only from its badge", function()
     local actions, action = recorder()
     local view = SidebarView(action)
     local model = {
@@ -404,19 +401,23 @@ test.describe("Sidebar list actions", function()
       windows={{id=5,selected_project=11}},
     }
     view:set_model(model, 5)
-    for _, x in ipairs {20, 230} do
+    local open = {"request", "select", "C:/B", {action="open_project"}}
+    for _, x in ipairs {60, 230} do
       click(view, x, row_y(view, "project", 2))
       test.equal(count(view, "tab"), 2, "A click on the row folds the Project")
     end
-    test.same(actions, {{"select", 2}, {"select", 2}})
-    click_chevron(view, "B", row_y(view, "project", 2))
-    test.equal(count(view, "tab"), 1, "The chevron does not fold the Project")
+    test.same(actions, {open, open})
+    click_fold(view, row_y(view, "project", 2))
+    test.equal(count(view, "tab"), 1, "The fold button does not fold the Project")
     view:set_model(model, 5)
     test.equal(count(view, "tab"), 1, "A model refresh expands the folded Project")
-    click_chevron(view, "B", row_y(view, "project", 2))
-    test.equal(count(view, "tab"), 2, "The chevron does not expand the Project")
-    test.same(actions, {{"select", 2}, {"select", 2},
-      {"collapsed", "project:C:/B", true}, {"collapsed", "project:C:/B", false}})
+    click_fold(view, row_y(view, "project", 2))
+    test.equal(count(view, "tab"), 2, "The fold button does not expand the Project")
+    test.same(actions, {open, open, {"collapsed", "project:C:/B", true}, {"collapsed", "project:C:/B", false}})
+    -- The Project row keeps the selection while its Launcher shows.
+    model[2].panes.active, model.windows[1].selected_project = nil, 22
+    view:set_model(model, 5)
+    test.equal(highlighted(view), "B")
     view:on_mouse_pressed("left", 20, row_y(view, "tab", 2))
     test.same(actions[#actions], {"request", "select", "C:/B", {action="focus", pane="b"}})
   end)
@@ -436,11 +437,11 @@ test.describe("Sidebar list actions", function()
       panes={active=1,{id="pane",name="A.lua"}}}, windows={{id=5,selected_project=31}}}
     view:set_model(model, 5)
     test.equal(count(view, "tab"), 1)
-    click_chevron(view, "A", row_y(view, "project"))
+    click_fold(view, row_y(view, "project"))
     test.equal(count(view, "tab"), 0, "The chevron does not collapse the Selected Project's children")
     view:set_model(model, 5)
     test.equal(count(view, "tab"), 0, "A model refresh expands the collapsed Project")
-    click_chevron(view, "A", row_y(view, "project"))
+    click_fold(view, row_y(view, "project"))
     test.equal(count(view, "tab"), 1, "The chevron does not expand the collapsed Project's children")
     test.same(actions, {{"collapsed", "project:C:/A", true}, {"collapsed", "project:C:/A", false}})
   end)
@@ -928,7 +929,7 @@ test.describe("Sidebar age groups", function()
       return table.concat(names, ",")
     end
     local function toggle_first()
-      click_chevron(view, "A", row_y(view, "project", 1))
+      click_fold(view, row_y(view, "project", 1))
     end
     view:set_model(model(1), 1)
     test.equal(shown_tabs(), "A.lua", "The Selected Project does not expand")
@@ -1523,7 +1524,7 @@ test.describe("Sidebar Snoozes", function()
       test.same(project.pending, {count = 2, kind = "blocked"})
       test.ok(find_text(drawn_texts(view), "2"), "The collapsed Project does not show its count")
       -- Clicking the Project's chevron expands it.
-      click_chevron(view, "P", row_y(view, "project", 1, is_p))
+      click_fold(view, row_y(view, "project", 1, is_p))
       test.not_ok(find_row(view, "project", is_p).collapsed)
       test.is_nil(find_text(drawn_texts(view), "2"), "The expanded Project still shows its count")
     end)
@@ -2023,7 +2024,7 @@ test.describe("Sidebar motion", function()
       view:set_model({alpha, project(2, "Beta")})
       drawn_texts(view)
       local header = text_y(view, "Alpha")
-      click_chevron(view, "Alpha", view:row_y(1) + 2)
+      click_fold(view, view:row_y(1) + 2)
       for _ = 1, 30 do
         advance(1 / 120)
         local texts = drawn_texts(view)
@@ -2167,7 +2168,7 @@ test.describe("Sidebar Project reorder", function()
     view:on_mouse_pressed("left", 60, y)
     test.same(actions, {}, "The press acted before its release")
     view:on_mouse_released("left", 60, y)
-    test.same(actions, {{"select", 2}})
+    test.same(actions, {{"request", "select", "C:/B", {action="open_project"}}})
     view:on_mouse_pressed("left", 60, project_y(view, "C:/C"))
     view:on_mouse_released("left", 60, project_y(view, "C:/A"))
     test.equal(#actions, 1, "A release on another row acted")

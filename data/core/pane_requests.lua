@@ -188,9 +188,10 @@ end
 
 local function execute(request, x, y)
   local action = request.action
-  -- The Sidebar enters a Project with this request. Keyboard entry selects its first Launcher button, if shown.
+  -- The Sidebar enters a Project with this request. Keyboard entry keeps the active Pane and selects the first Launcher
+  -- button, if the Launcher shows. A click shows the Launcher.
   if action == "open_project" then
-    if request.keyboard then require("core.project_launcher").focus_from_keyboard() end
+    if request.keyboard then require("core.project_launcher").focus_from_keyboard() else panes.show_launcher() end
     return true
   end
   if action == "drag" then
