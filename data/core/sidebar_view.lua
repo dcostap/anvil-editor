@@ -1335,10 +1335,11 @@ function SidebarView:on_mouse_pressed(button, x, y)
   end
 end
 
--- True when `x` is on the fold button of a Project row: its badge and the margin around it.
+-- True when `x` is on the fold button of a Project row: the place of its badge.
 function SidebarView:on_fold_button(row, x)
   local m = self:metrics()
-  return row.key ~= nil and not row.project.scratch and x < m.pad + 10 * SCALE + m.badge
+  local bx = m.pad + 6 * SCALE
+  return row.key ~= nil and not row.project.scratch and x >= bx and x < bx + m.badge
 end
 
 -- A click on a Project row: the Scratch header or a Project's fold button toggles its children, other clicks select.

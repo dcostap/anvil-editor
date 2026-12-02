@@ -402,18 +402,19 @@ test.describe("Sidebar list actions", function()
     }
     view:set_model(model, 5)
     local open = {"request", "select", "C:/B", {action="open_project"}}
-    for _, x in ipairs {60, 230} do
+    -- The edge left of the badge is not on the fold button.
+    for _, x in ipairs {2, 60, 230} do
       click(view, x, row_y(view, "project", 2))
       test.equal(count(view, "tab"), 2, "A click on the row folds the Project")
     end
-    test.same(actions, {open, open})
+    test.same(actions, {open, open, open})
     click_fold(view, row_y(view, "project", 2))
     test.equal(count(view, "tab"), 1, "The fold button does not fold the Project")
     view:set_model(model, 5)
     test.equal(count(view, "tab"), 1, "A model refresh expands the folded Project")
     click_fold(view, row_y(view, "project", 2))
     test.equal(count(view, "tab"), 2, "The fold button does not expand the Project")
-    test.same(actions, {open, open, {"collapsed", "project:C:/B", true}, {"collapsed", "project:C:/B", false}})
+    test.same(actions, {open, open, open, {"collapsed", "project:C:/B", true}, {"collapsed", "project:C:/B", false}})
     -- The Project row keeps the selection while its Launcher shows.
     model[2].panes.active, model.windows[1].selected_project = nil, 22
     view:set_model(model, 5)
