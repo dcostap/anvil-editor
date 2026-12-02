@@ -290,10 +290,8 @@ end, {
   ["sidebar:show_project_in_folder"] = function(view, project) view.action("show_in_folder", project.row_id) end,
 })
 
--- The Context Menu items of a row. A Project has New Terminal and New Pi. While it is loaded, it also has Reopen
--- Closed Pane, Move and Unload, or else Open in New Window. The Scratch Project's folder holds no work, and it follows
--- the user, so it has no folder or Window actions. A Tab has Duplicate and Close, and a Terminal Tab also
--- has Snooze times. A running Pi Tab also has Copy Agent Address. Other rows have no menu.
+-- Project menu items can open Views or act on the Project. Scratch has no folder or Window actions.
+-- A Tab has Duplicate and Close. A Terminal Tab also has Snooze times. A running Pi Tab has Copy Agent Address.
 function SidebarView:context_menu(row)
   if row.kind == "tab" then
     local path, pane, items = row.project.path, row.tab.id, {}
@@ -338,6 +336,12 @@ function SidebarView:context_menu(row)
         args = {self, project.path, "terminal:open_at_project_root"}}
       items[#items + 1] = {label = "New Pi", icon = icons.pi, command = "sidebar:perform",
         args = {self, project.path, "terminal:open_pi"}}
+    end
+    items[#items + 1] = {label = "New Empty Text Editor", icon = icons.new_file, command = "sidebar:perform",
+      args = {self, project.path, "editor:open"}}
+    if not project.scratch then
+      items[#items + 1] = {label = "New File Tree", icon = icons.file_tree, command = "sidebar:perform",
+        args = {self, project.path, "filetree:open_at_project_root"}}
     end
     -- A Project keeps its closed Panes in memory, so an unloaded Project has none.
     if loaded then

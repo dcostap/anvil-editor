@@ -64,7 +64,7 @@ Its items are `sidebar:` commands. The Sidebar surface covers the whole Window. 
 
 The Sidebar reports the menu's rectangles as raised areas. The shell draws them above the Project. While they show, the shell sends all pointer and keyboard input to the Sidebar.
 
-Project rows offer New Terminal, New Pi, Move, Unload or Open in New Window, Copy Path and Show in File Explorer. A loaded Project also offers Reopen Closed Pane. The Scratch Project offers only New Terminal, New Pi and Reopen Closed Pane.
+Project rows offer New Terminal, New Pi, New Empty Text Editor and New File Tree. The File Tree opens at the Project root. Project rows also offer Move, Unload or Open in New Window, Copy Path and Show in File Explorer. A loaded Project offers Reopen Closed Pane. The Scratch Project has no File Tree, folder or Window actions.
 
 The Sidebar does not unload it. Tabs offer Duplicate and Close. Terminal Tabs also offer Snooze, and Mark as Read for an Unread Result.
 

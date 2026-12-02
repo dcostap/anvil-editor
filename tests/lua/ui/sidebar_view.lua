@@ -244,19 +244,29 @@ test.describe("Sidebar list actions", function()
     -- The new Pane and the reopened Pane show in their Project.
     choose(menu[2], "New Terminal")
     choose(menu[2], "New Pi")
+    choose(menu[2], "New Empty Text Editor")
+    choose(menu[2], "New File Tree")
     choose(menu[2], "Reopen Closed Pane")
-    test.same({actions[5], actions[6], actions[7]}, {
+    test.same({actions[5], actions[6], actions[7], actions[8], actions[9]}, {
       {"request", "select", "C:/A", {action = "perform", command = "terminal:open_at_project_root"}},
       {"request", "select", "C:/A", {action = "perform", command = "terminal:open_pi"}},
+      {"request", "select", "C:/A", {action = "perform", command = "editor:open"}},
+      {"request", "select", "C:/A", {action = "perform", command = "filetree:open_at_project_root"}},
       {"request", "select", "C:/A", {action = "perform", command = "core:reopen_last_closed_pane"}}})
     -- A Dormant Project opens in a new Window instead, and the right-click neither selects nor starts it.
     local dormant_y = row_y(view, "project", 2)
     view:on_mouse_pressed("right", 230, dormant_y, 240)
     view:on_mouse_released("right", 230, dormant_y)
-    test.equal(#actions, 8)
-    choose(actions[8][2], "Open in New Window")
-    choose(actions[8][2], "Copy Path")
-    test.same({actions[9], actions[10]}, {{"open_window", 9}, {"copy_path", 9}})
+    test.equal(#actions, 10)
+    local dormant_menu = actions[10][2]
+    choose(dormant_menu, "Open in New Window")
+    choose(dormant_menu, "Copy Path")
+    choose(dormant_menu, "New Empty Text Editor")
+    choose(dormant_menu, "New File Tree")
+    test.same({actions[11], actions[12], actions[13], actions[14]}, {
+      {"open_window", 9}, {"copy_path", 9},
+      {"request", "select", "C:/B", {action = "perform", command = "editor:open"}},
+      {"request", "select", "C:/B", {action = "perform", command = "filetree:open_at_project_root"}}})
   end)
 
   test.it("opens the cursor row's Context Menu below the row from the keyboard", function()
@@ -768,11 +778,11 @@ test.describe("Sidebar age groups", function()
     test.ok(named, "The Scratch Project does not show its name")
     -- Its folder holds no work, and it follows the user, so it has no folder or Window actions.
     local _, row = row_index(view, function(row) return row.project == scratch end)
-    test.equal(menu_labels(view:context_menu(row)), "New Terminal|New Pi")
+    test.equal(menu_labels(view:context_menu(row)), "New Terminal|New Pi|New Empty Text Editor")
     scratch.state, scratch.window_id = "ready", 7
     view:set_model({scratch}, 7)
     _, row = row_index(view, function(row) return row.project == scratch end)
-    test.equal(menu_labels(view:context_menu(row)), "New Terminal|New Pi|Reopen Closed Pane")
+    test.equal(menu_labels(view:context_menu(row)), "New Terminal|New Pi|New Empty Text Editor|Reopen Closed Pane")
     view:on_focus(true)
     view.cursor = row_index(view, function(row) return row.project == scratch end)
     view:on_key_pressed("left")

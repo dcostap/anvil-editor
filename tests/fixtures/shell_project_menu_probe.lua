@@ -139,7 +139,8 @@ if path:match("/driver$") then
    local point = find_row(window, original.row_id, "The Project has no Sidebar row")
    -- Right-clicks the Project's row with the shell's routing probe message: posted Win32 input is ignored on an
    -- inactive desktop. Checks the menu's items and chooses `choice`, or nothing for "".
-   local LOADED = "New Terminal|New Pi|Reopen Closed Pane|-|Move to New Window|Unload|-|Copy Path|Show in File Explorer"
+   local NEW_VIEWS = "New Terminal|New Pi|New Empty Text Editor|New File Tree"
+   local LOADED = NEW_VIEWS .. "|Reopen Closed Pane|-|Move to New Window|Unload|-|Copy Path|Show in File Explorer"
    local function menu(choice, items)
     local found = menus.open(window, point)
     assert(found, "A right-click on the Project's row showed no menu")
@@ -153,6 +154,12 @@ if path:match("/driver$") then
    local expected = (root .. "/Project"):gsub("/", "\\"):lower()
    wait(function() return (system.get_clipboard() or ""):lower() == expected end, 5,
     "Copy Path did not copy the Project's path")
+   menu("New Empty Text Editor", LOADED)
+   local editor = wait(function() return load("editor") end, 10, "The Project did not show an empty untitled Editor")
+   menu("New File Tree", LOADED)
+   local tree = wait(function() return load("tree") end, 10, "The Project did not show a File Tree")
+   assert(tree.pane ~= editor.pane, "New File Tree replaced the Editor Pane")
+   assert(common.path_equals(tree.root, root .. "/Project"), "New File Tree did not open at the Project root")
    menu("Move to New Window", LOADED)
    wait(function() return load("project").window == 2 end, 15, "The Project did not move to a new Window")
    if background then
@@ -196,7 +203,7 @@ if path:match("/driver$") then
    for step = 1, 2 do user32.PostMessageW(window, 0x804a, step, header) end
    coroutine.yield(.3)
    point = find_row(window, original.row_id, "The Dormant Project has no row in the Sidebar")
-   menu("", "New Terminal|New Pi|-|Open in New Window|-|Copy Path|Show in File Explorer")
+   menu("", NEW_VIEWS .. "|-|Open in New Window|-|Copy Path|Show in File Explorer")
    -- After the first Window closed, a click on the Dormant Project in the other Window's Sidebar loads it there.
    os.remove(root .. "/project.lua")
    coroutine.yield(.5)
@@ -215,11 +222,11 @@ if path:match("/driver$") then
   quit()
  end)
 elseif path == root .. "/Project" then
- -- Reports the Window that shows this Project and a Terminal that opens in it, and toggles its Sidebar when the
- -- driver asks.
+ -- Reports this Project's Window and new Views. Toggles the Sidebar when the driver asks.
  local panes = require "core.panes"
+ local Editor, FileTree = require "core.editor", require("plugins.filetree").View
  core.add_background_thread(function()
-  local last
+  local last, active
   while not load("finish") do
    local window = system.get_anvil_window_id()
    if window ~= last then last = window; save("project", {window = window}) end
@@ -227,6 +234,16 @@ elseif path == root .. "/Project" then
     if pane.current_view.terminal_view then
      save("terminal", {opened = true})
      panes.close(pane, {force = true})
+    end
+   end
+   local pane = panes.active()
+   if pane ~= active then
+    active = pane
+    local view = pane and pane.current_view
+    if view and view:extends(FileTree) then
+     save("tree", {pane = pane.id, root = view.root_dir})
+    elseif view and view:extends(Editor) and not view.buffer.filename and table.concat(view.buffer.lines) == "\n" then
+     save("editor", {pane = pane.id})
     end
    end
    if load("toggle-sidebar") then
