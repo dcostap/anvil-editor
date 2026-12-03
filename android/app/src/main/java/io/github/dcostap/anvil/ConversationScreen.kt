@@ -1,22 +1,19 @@
 package io.github.dcostap.anvil
 
+import android.content.ClipData
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.withStyle
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
@@ -24,26 +21,41 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, back: () -> Unit, files: () -> Unit) {
     val scope = rememberCoroutineScope()
     val colors = MaterialTheme.colorScheme
-    val markdown = remember(colors) { LivePreview(MarkdownColors(colors.primary, colors.onSurfaceVariant,
-        colors.surfaceVariant, colors.tertiaryContainer)) }
     var instance by remember { mutableStateOf("") }
     val messages = remember { mutableStateListOf<JSONObject>() }
     var partial by remember { mutableStateOf("") }
+    var working by remember { mutableStateOf(false) }
     var older by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
     var readError by remember { mutableStateOf<String?>(null) }
@@ -51,6 +63,7 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
     val conversation = terminal.id to instance
     val draft = link.draft(conversation)
     var revision by remember { mutableIntStateOf(0) }
+    val list = rememberLazyListState()
     fun target() = JSONObject().put("terminal", terminal.id).also { if (instance.isNotEmpty()) it.put("instance", instance) }
     suspend fun page(cursor: String? = null, value: String = ""): JSONObject {
         val args = target().put("project", project.path).put("format", "json").put("include_tools", true)
@@ -70,14 +83,30 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
                 .put("entry_id", message.getString("id")).put("offset", offset).put("max_chars", 32000)
             val part = entries(JSONObject(link.call("agent_transcript", args).bytes.toString(Charsets.UTF_8))).single()
             if (offset > 0) part.put("text", text + part.getString("text"))
+            // A single entry has no call IDs. Keep the ones from its page.
+            message.optJSONArray("tool_call_ids")?.let { part.put("tool_call_ids", it) }
             val index = messages.indexOf(message)
             if (index >= 0) messages[index] = part
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { actionError = e.message }
     }
+    suspend fun loadOlder() {
+        if (older.isEmpty() || loading) return
+        loading = true
+        try {
+            val result = page("before", older)
+            messages.addAll(0, entries(result)); older = result.optString("next_before")
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { actionError = e.message }
+        finally { loading = false }
+    }
     val shown by remember { derivedStateOf { blocks(messages.toList()) } }
     // An entry with tool calls shows as several blocks. "Read more" goes under its last text.
     val lastParts by remember { derivedStateOf { shown.filterIsInstance<Prose>().associate { it.message.optString("id") to it.key } } }
+    // While Pi works, its newest text does not end the turn yet.
+    val unfinished by remember { derivedStateOf {
+        shown.lastOrNull { it is Prose && (it.role == "assistant" || it.role == "user") }?.takeIf { (it as Prose).role == "assistant" }?.key
+    } }
     LaunchedEffect(link.state, revision) {
         while (link.state == LinkState.Online) {
             try {
@@ -89,6 +118,7 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
                 if (last == null) older = result.optString("next_before")
                 messages.addAll(entries(result))
                 partial = result.optJSONObject("partial_message")?.optString("text").orEmpty()
+                working = result.optBoolean("active_turn")
                 readError = null
                 if (result.has("next_after")) continue
             } catch (e: CancellationException) { throw e }
@@ -96,55 +126,101 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
             delay(1800)
         }
     }
+    // Earlier messages load when the top of the conversation comes into view.
+    val atTop by remember { derivedStateOf {
+        val info = list.layoutInfo
+        info.totalItemsCount > 0 && (info.visibleItemsInfo.lastOrNull()?.index ?: 0) >= info.totalItemsCount - 2
+    } }
+    LaunchedEffect(atTop, older) { if (atTop) loadOlder() }
+    val atBottom by remember { derivedStateOf { list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset < 200 } }
     Scaffold(containerColor = colors.background, topBar = { TopAppBar(title = { Column {
-        Text(terminal.displayTitle, fontSize = 19.sp, letterSpacing = (-0.3).sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text("${project.name} · ${link.record.host}", color = colors.onSurfaceVariant, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(terminal.displayTitle, fontSize = 17.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.2).sp,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(if (link.state == LinkState.Online) project.name else "${project.name} · Offline", color = colors.onSurfaceVariant,
+            fontSize = 12.5.sp, lineHeight = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     } }, navigationIcon = { IconButton(onClick = back) { Icon(painterResource(R.drawable.ic_back), "Back") } },
         colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.background),
         actions = { IconButton(onClick = files) { Icon(painterResource(R.drawable.ic_folder), "Files") } }) }) { padding ->
-        Column(Modifier.padding(padding).consumeWindowInsets(padding).fillMaxSize().imePadding().clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
-            .background(MaterialTheme.colorScheme.surface).padding(horizontal = 16.dp)) {
-            LazyColumn(Modifier.fillMaxWidth().weight(1f), reverseLayout = true,
-                verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom), contentPadding = PaddingValues(vertical = 14.dp)) {
-                if (partial.isNotBlank()) item(key = "partial") { Text(remember(partial, markdown) { markdown.message(partial) }, listMotion()) }
-                itemsIndexed(shown.asReversed(), key = { _, block -> block.key }) { index, block ->
-                    Column(listMotion()) {
-                        when (block) {
-                            is Activity -> ActivityRow(block, newest = index == 0 && partial.isBlank()) { readMore(it) }
-                            is Prose -> {
-                                ProseRow(block, markdown)
-                                val id = block.message.optString("id")
-                                if (block.message.optBoolean("truncated") && lastParts[id] == block.key) ReadMore { readMore(block.message) }
+        Column(Modifier.padding(padding).consumeWindowInsets(padding).fillMaxSize().imePadding()
+            .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)).background(colors.surface)) {
+            Box(Modifier.fillMaxWidth().weight(1f)) {
+                LazyColumn(Modifier.fillMaxSize().fadeTop(), list, reverseLayout = true,
+                    verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.Bottom),
+                    contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 20.dp, bottom = 12.dp)) {
+                    if (working && partial.isBlank()) item(key = "working") {
+                        Text("Working", listMotion(), style = LocalTextStyle.current.copy(brush = shimmer(colors.onSurfaceVariant)), fontSize = 14.sp)
+                    }
+                    if (partial.isNotBlank()) item(key = "partial") { MessageText(partial, listMotion()) }
+                    itemsIndexed(shown.asReversed(), key = { _, block -> block.key }) { index, block ->
+                        Column(listMotion()) {
+                            when (block) {
+                                is Activity -> ActivityRow(block, live = index == 0 && working) { readMore(it) }
+                                is Prose -> {
+                                    val id = block.message.optString("id")
+                                    // A cut tool call has its own "Read more".
+                                    val cut = block.message.optBoolean("truncated") && !block.message.optBoolean("capped")
+                                    val more: (suspend () -> Unit)? = if (cut && lastParts[id] == block.key) {
+                                        { readMore(block.message) }
+                                    } else null
+                                    ProseRow(block, more)
+                                    if (block.last && !(working && block.key == unfinished)) Footer(block)
+                                }
                             }
                         }
                     }
-                }
-                if (older.isNotEmpty()) item { TextButton(enabled = !loading, onClick = {
-                    loading = true
-                    scope.launch {
-                        try {
-                            val result = page("before", older)
-                            messages.addAll(0, entries(result)); older = result.optString("next_before")
-                        } catch (e: CancellationException) { throw e }
-                        catch (e: Exception) { actionError = e.message }
-                        finally { loading = false }
+                    if (loading) item(key = "loading") {
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                        }
                     }
-                }) { Text("Earlier messages") } }
+                }
+                androidx.compose.animation.AnimatedVisibility(!atBottom, Modifier.align(Alignment.BottomEnd).padding(12.dp),
+                    enter = fadeIn() + scaleIn(initialScale = 0.8f), exit = fadeOut() + scaleOut(targetScale = 0.8f)) {
+                    FilledTonalIconButton(onClick = { scope.launch { list.animateScrollToItem(0) } }, Modifier.size(40.dp)) {
+                        Icon(painterResource(R.drawable.ic_send), "Newest messages", Modifier.rotate(180f))
+                    }
+                }
             }
-            if (link.state != LinkState.Online) Text("Disconnected")
-            (draft.error ?: actionError ?: readError)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            if (readError != null && !loading && link.state == LinkState.Online) TextButton(onClick = {
-                messages.clear(); older = ""; partial = ""; revision++
-            }) { Text("Reload conversation") }
-            OutlinedTextField(draft.text, { link.edit(conversation, it) }, modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                colors = OutlinedTextFieldDefaults.colors(unfocusedBorderColor = colors.outlineVariant,
-                    unfocusedContainerColor = colors.background, focusedContainerColor = colors.background),
-                shape = RoundedCornerShape(28.dp), placeholder = { Text("Message Pi") }, maxLines = 5,
-                readOnly = draft.sending || instance.isEmpty(), trailingIcon = { FilledIconButton(enabled = !draft.sending && draft.text.isNotBlank() &&
-                    instance.isNotEmpty() && readError == null && link.state == LinkState.Online, onClick = {
-                    actionError = null
-                    link.send(project.path, conversation)
-                }) { Icon(painterResource(R.drawable.ic_send), "Send") } })
+            (draft.error ?: actionError ?: readError)?.let { error ->
+                Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(error, Modifier.weight(1f), color = colors.error, fontSize = 13.sp, lineHeight = 17.sp)
+                    if (readError != null && !loading && link.state == LinkState.Online) TextButton(onClick = {
+                        messages.clear(); older = ""; partial = ""; revision++
+                    }) { Text("Reload") }
+                }
+            }
+            Composer(draft, enabled = instance.isNotEmpty() && readError == null && link.state == LinkState.Online,
+                edit = { link.edit(conversation, it) }) {
+                actionError = null
+                link.send(project.path, conversation)
+            }
+        }
+    }
+}
+
+// The newest messages scroll out under a soft edge, not a hard cut at the sheet's corners.
+private fun Modifier.fadeTop() = graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
+    drawContent()
+    drawRect(Brush.verticalGradient(0f to Color.Transparent, 24.dp.toPx() / size.height to Color.Black), blendMode = BlendMode.DstIn)
+}
+
+@Composable
+private fun Composer(draft: PiDraft, enabled: Boolean, edit: (String) -> Unit, send: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 10.dp)
+        .background(colors.surfaceContainer, RoundedCornerShape(26.dp)).padding(start = 6.dp, end = 6.dp),
+        verticalAlignment = Alignment.Bottom) {
+        TextField(draft.text, edit, Modifier.weight(1f), readOnly = draft.sending || !enabled, maxLines = 6,
+            placeholder = { Text("Message Pi") }, colors = TextFieldDefaults.colors(
+                focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
+                disabledContainerColor = Color.Transparent, focusedIndicatorColor = Color.Transparent,
+                unfocusedIndicatorColor = Color.Transparent, disabledIndicatorColor = Color.Transparent))
+        FilledIconButton(send, Modifier.padding(bottom = 8.dp).size(40.dp),
+            enabled = enabled && !draft.sending && draft.text.isNotBlank(),
+            colors = IconButtonDefaults.filledIconButtonColors(disabledContainerColor = colors.primary.copy(alpha = 0.16f),
+                disabledContentColor = colors.surface)) {
+            if (draft.sending) CircularProgressIndicator(Modifier.size(18.dp), color = colors.surface, strokeWidth = 2.dp)
+            else Icon(painterResource(R.drawable.ic_send), "Send")
         }
     }
 }
@@ -153,140 +229,147 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
 private fun ReadMore(load: suspend () -> Unit) {
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
-    TextButton(enabled = !busy, onClick = { busy = true; scope.launch { try { load() } finally { busy = false } } }) { Text("Read more") }
+    TextButton(enabled = !busy, onClick = { busy = true; scope.launch { try { load() } finally { busy = false } } },
+        contentPadding = PaddingValues(horizontal = 0.dp)) { Text("Read more", fontSize = 13.sp) }
 }
 
+// The time of an entry: only the time today, the date and time before today.
 @Composable
-private fun ProseRow(block: Prose, markdown: LivePreview) {
+private fun entryTime(message: JSONObject): String? {
+    val context = LocalContext.current
+    return remember(message) {
+        val instant = try { Instant.parse(message.optString("timestamp")) } catch (_: Exception) { return@remember null }
+        val local = instant.atZone(ZoneId.systemDefault())
+        val time = android.text.format.DateFormat.getTimeFormat(context).format(java.util.Date.from(instant))
+        if (local.toLocalDate() == LocalDate.now()) time else local.format(DateTimeFormatter.ofPattern("MMM d")) + ", " + time
+    }
+}
+
+// Time and copy under the user's messages and under the text that ends each reply.
+@Composable
+private fun Footer(block: Prose) {
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
+    val user = block.role == "user"
+    Row(Modifier.fillMaxWidth().padding(top = 2.dp), horizontalArrangement = if (user) Arrangement.End else Arrangement.Start,
+        verticalAlignment = Alignment.CenterVertically) {
+        val time = entryTime(block.message)
+        val copy = @Composable {
+            IconButton(onClick = { scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Pi", block.text))) } },
+                Modifier.size(32.dp)) {
+                Icon(painterResource(R.drawable.ic_copy), "Copy", Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        if (!user) copy()
+        time?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp) }
+        if (user) copy()
+    }
+}
+
+// "subagent-updates" shows as "Subagent updates".
+private fun label(type: String) = type.replace('-', ' ').replace('_', ' ').replaceFirstChar { it.uppercase() }
+
+@Composable
+private fun ProseRow(block: Prose, more: (suspend () -> Unit)?) {
     val colors = MaterialTheme.colorScheme
     when (block.role) {
-        "user" -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
-            SelectionContainer { Text(block.text, Modifier.padding(start = 32.dp).background(
-                colors.surfaceContainer, RoundedCornerShape(18.dp)).padding(14.dp)) }
+        "user" -> Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
+            SelectionContainer { Text(block.text, Modifier.padding(start = 48.dp).background(
+                colors.surfaceContainerHigh, RoundedCornerShape(20.dp)).padding(horizontal = 16.dp, vertical = 11.dp)) }
+            more?.let { ReadMore(it) }
         }
-        "assistant" -> SelectionContainer { Text(remember(block.text, markdown) { markdown.message(block.text) }) }
-        "model", "thinking_level" -> Text((if (block.role == "model") "Model: " else "Thinking: ") + block.text,
+        "assistant" -> {
+            SelectionContainer { MessageText(block.text) }
+            more?.let { ReadMore(it) }
+        }
+        "model", "thinking_level" -> Text((if (block.role == "model") "" else "Thinking ") + block.text,
             Modifier.fillMaxWidth(), color = colors.onSurfaceVariant, fontSize = 12.sp, textAlign = TextAlign.Center)
         else -> {
             val message = block.message
-            val label = when (block.role) {
+            val title = when (block.role) {
                 "custom" -> when (val type = message.optString("custom_type")) {
-                    "anvil-task" -> "Task"; "anvil-steering" -> "Steering"; "anvil-reply" -> "Reply"; else -> type.ifEmpty { "Message" }
+                    "anvil-task" -> "Task"; "anvil-steering" -> "Steering"; "anvil-reply" -> "Reply"; "" -> "Message"; else -> label(type)
                 } + message.optString("from").let { if (it.isEmpty()) "" else " from $it" }
                 "compaction_summary", "branch_summary" -> "Summary"
-                else -> block.role
+                else -> label(block.role)
             }
             var open by remember { mutableStateOf(false) }
-            Column(Modifier.fillMaxWidth().animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))
-                .press(RoundedCornerShape(14.dp)) { open = !open }.background(colors.surfaceContainer).padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(label, color = colors.onSurfaceVariant, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                Text(block.text.trim(), fontSize = 14.sp, lineHeight = 19.sp, maxLines = if (open) Int.MAX_VALUE else 3,
-                    overflow = TextOverflow.Ellipsis)
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(colors.surfaceContainer)
+                .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow)).press { open = !open }
+                .padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(title, Modifier.weight(1f), color = colors.onSurfaceVariant, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                    Chevron(!open, Modifier.size(15.dp))
+                }
+                val small = LocalTextStyle.current.copy(fontSize = 14.sp, lineHeight = 20.sp)
+                CompositionLocalProvider(LocalTextStyle provides small) {
+                    if (open) { MessageText(block.text.trim()); more?.let { ReadMore(it) } }
+                    else Text(remember(block.text, colors) { renderMarkdown(block.text.take(400), colors).text.oneLine() },
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
             }
         }
     }
 }
 
-// A group of tool steps folds into one line, as "3 tool calls · 1m 20s". Open, each call shows its name and first
-// text argument, and each result shows its first line. A tap on a step shows all of it.
+// A group of tool calls folds into one line, as "3 tool calls · 1m 20s". Open, each call is one row: a mark, its
+// name, its first text argument and its time. A tap on a call shows its arguments and its result.
 @Composable
-private fun ActivityRow(activity: Activity, newest: Boolean, more: suspend (JSONObject) -> Unit) {
+private fun ActivityRow(activity: Activity, live: Boolean, more: suspend (JSONObject) -> Unit) {
     val colors = MaterialTheme.colorScheme
     var open by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))) {
-        Row(Modifier.press(RoundedCornerShape(8.dp)) { open = !open }.padding(vertical = 6.dp, horizontal = 2.dp),
+        Row(Modifier.press(RoundedCornerShape(8.dp)) { open = !open }.padding(vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
             val count = if (activity.calls > 0) activity.calls else activity.steps.size
             val noun = if (activity.calls > 0) "tool call" else "tool result"
             Text("$count $noun" + (if (count == 1) "" else "s") + (activity.seconds?.takeIf { it > 0 }?.let { " · ${duration(it)}" } ?: ""),
-                color = colors.onSurfaceVariant, fontSize = 14.sp)
-            if (activity.failed > 0) Text("· ${activity.failed} failed", color = colors.error, fontSize = 14.sp)
+                color = colors.onSurfaceVariant, fontSize = 13.5.sp)
+            if (activity.failed > 0) Text("· ${activity.failed} failed", color = colors.error, fontSize = 13.5.sp)
             Chevron(!open, Modifier.size(15.dp))
         }
-        if (!open && newest) (activity.steps.lastOrNull { it is Call } as? Call)?.let {
-            StepLine(it.name, it.summary, colors.onSurface, Modifier.padding(start = 2.dp, bottom = 4.dp))
-        }
-        if (open) {
-            val rail = colors.outlineVariant
-            Column(Modifier.padding(start = 9.dp, top = 2.dp).drawBehind {
-                drawLine(rail, Offset(0f, 0f), Offset(0f, size.height), 1.5.dp.toPx())
-            }.padding(start = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                for (step in activity.steps) key(step.key) {
-                    when (step) {
-                        is Call -> CallStep(step)
-                        is Output -> OutputStep(step, more)
-                    }
-                }
-            }
+        if (!open && live) activity.steps.lastOrNull()?.let { StepRow(it, live = true, more) }
+        if (open) Column(Modifier.padding(top = 2.dp)) {
+            for (step in activity.steps) key(step.key) { StepRow(step, live = live && step === activity.steps.last(), more) }
         }
     }
 }
 
 @Composable
-private fun StepLine(label: String, detail: String, labelColor: Color, modifier: Modifier = Modifier) {
-    Row(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, color = labelColor, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-        Text(detail, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.5.sp, fontFamily = FontFamily.Monospace,
-            maxLines = 1, overflow = TextOverflow.Ellipsis)
-    }
-}
-
-@Composable
-private fun CallStep(call: Call) {
-    var open by remember { mutableStateOf(false) }
-    Column(Modifier.fillMaxWidth()) {
-        StepLine(call.name, if (open) "" else call.summary, MaterialTheme.colorScheme.onSurface,
-            Modifier.fillMaxWidth().press(RoundedCornerShape(6.dp)) { open = !open }.padding(vertical = 6.dp, horizontal = 4.dp))
-        if (open) Column(Modifier.padding(start = 4.dp, bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            for ((name, value) in call.fields()) {
-                if (name.isNotEmpty()) Text(name, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
-                CodeBlock(value)
-            }
-        }
-    }
-}
-
-@Composable
-private fun OutputStep(output: Output, more: suspend (JSONObject) -> Unit) {
+private fun StepRow(step: Step, live: Boolean, more: suspend (JSONObject) -> Unit) {
     val colors = MaterialTheme.colorScheme
     var open by remember { mutableStateOf(false) }
-    val preview = output.text.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+    val output = when (step) { is Call -> step.output; is Output -> step }
+    val failed = output?.failed == true
+    val name = when (step) { is Call -> step.name; is Output -> step.name.ifEmpty { "Result" } }
+    val summary = when (step) { is Call -> step.summary; is Output -> step.summary }
     Column(Modifier.fillMaxWidth()) {
-        StepLine(if (output.failed) "Failed" else "Result", if (open) "" else preview,
-            if (output.failed) colors.error else colors.onSurfaceVariant,
-            Modifier.fillMaxWidth().press(RoundedCornerShape(6.dp)) { open = !open }.padding(vertical = 6.dp, horizontal = 4.dp))
-        if (open) Column(Modifier.padding(start = 4.dp, bottom = 6.dp)) {
-            CodeBlock(output.text)
-            if (output.message.optBoolean("truncated")) ReadMore { more(output.message) }
+        Row(Modifier.fillMaxWidth().press(RoundedCornerShape(8.dp)) { open = !open }.padding(vertical = 7.dp, horizontal = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.CenterVertically) {
+            val mark = when {
+                failed -> colors.error
+                step is Call && output == null && live -> colors.primary
+                else -> colors.outline
+            }
+            Box(Modifier.size(7.dp).background(mark, CircleShape))
+            Text(name, color = if (failed) colors.error else colors.onSurface, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+            Text(if (open) "" else summary, Modifier.weight(1f), color = colors.onSurfaceVariant, fontSize = 12.5.sp,
+                fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            output?.seconds?.let { Text(shortDuration(it), color = colors.onSurfaceVariant, fontSize = 12.sp) }
         }
-    }
-}
-
-// Text as written, in a monospace block. Diff lines show in colour.
-@Composable
-private fun CodeBlock(text: String) {
-    val colors = MaterialTheme.colorScheme
-    val dark = isSystemInDarkTheme()
-    val styled = remember(text, dark) {
-        if (!text.looksLikeDiff()) AnnotatedString(text) else buildAnnotatedString {
-            val added = SpanStyle(color = if (dark) Color(0xFF8FD19E) else Color(0xFF1E7B34))
-            val removed = SpanStyle(color = if (dark) Color(0xFFF29B9B) else Color(0xFFB3261E))
-            val hunk = SpanStyle(color = colors.primary)
-            text.lines().forEachIndexed { index, line ->
-                if (index > 0) append('\n')
-                val style = when {
-                    line.startsWith("@@") -> hunk
-                    line.startsWith("+") && !line.startsWith("+++") -> added
-                    line.startsWith("-") && !line.startsWith("---") -> removed
-                    else -> null
+        if (open) Column(Modifier.padding(start = 18.dp, top = 2.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (step is Call) {
+                for ((field, value) in step.fields()) {
+                    if (field.isNotEmpty()) Text(field, color = colors.onSurfaceVariant, fontSize = 12.sp)
+                    SelectionContainer { CodeBlock(value) }
                 }
-                if (style == null) append(line) else withStyle(style) { append(line) }
+                if (step.cut) ReadMore { more(step.entry) }
+            }
+            if (output != null) {
+                if (step is Call) Text(if (failed) "Error" else "Result", color = if (failed) colors.error else colors.onSurfaceVariant, fontSize = 12.sp)
+                SelectionContainer { CodeBlock(output.text) }
+                if (output.message.optBoolean("truncated")) ReadMore { more(output.message) }
             }
         }
-    }
-    SelectionContainer {
-        Text(styled, Modifier.fillMaxWidth().background(colors.surfaceContainer, RoundedCornerShape(10.dp)).padding(10.dp),
-            fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 17.sp)
     }
 }

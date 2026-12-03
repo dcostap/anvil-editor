@@ -20,7 +20,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.ui.text.TextStyle
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
@@ -425,7 +425,8 @@ private fun TerminalRow(terminal: Terminal, now: Long, selected: Boolean, modifi
                 val working = terminal.agentState == "working" || (terminal.agentState.isEmpty() && terminal.agentStep.isNotEmpty())
                 Crossfade(status, Modifier.weight(1f), tween(180), label = "status") { shownStatus ->
                     val color = toneColor(shownStatus?.second ?: Tone.Normal)
-                    Text(shownStatus?.first.orEmpty(), style = if (working) TextStyle(brush = shimmer(color)) else TextStyle(color = color),
+                    val base = LocalTextStyle.current
+                    Text(shownStatus?.first.orEmpty(), style = if (working) base.copy(brush = shimmer(color)) else base.copy(color = color),
                         fontSize = 13.sp, lineHeight = 18.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
                 timestamp?.let { Text(it, fontSize = 13.sp, lineHeight = 18.sp, color = colors.onSurfaceVariant) }

@@ -342,7 +342,9 @@ The device token is encrypted with an AES/GCM key in Android Keystore. Pairing t
 
 With Full control, tap a Pi session to open its conversation. With View access, the tap tells you to pair again with Full control, because the Machine refuses agent methods from View devices. A tap on another Terminal Session says that the Companion opens Pi sessions only. Wide screens keep the session list beside the conversation. The Companion reads the current branch with `agent_transcript`, including tool calls, older pages, and long entries.
 
-Tool calls and results between two texts fold into one line, such as "3 tool calls · 1m 20s". Open, each call shows its name and its first text argument, and each result shows its first line. A tap shows all arguments or the full result; diffs show in colour. No tool has its own code, so tools from Pi extensions show the same way. Calls carry no ID in the transcript, so results show in Pi's order and are never matched to a call. Messages from other senders, such as tasks, show as folded cards.
+Pi's Markdown shows rendered, with bullets, hanging indents and code boxes. Earlier messages load when you scroll to the top. Your messages and the text that ends each reply show their time and a copy button.
+
+Tool calls between two texts fold into one line, such as "3 tool calls · 1m 20s". Open, each call is one row: a mark, its name, its first text argument and its time. A tap shows all arguments and the result; diffs show in colour. Results pair with their calls through `tool_call_ids` and `tool_call_id`. A Pi from before `tool_call_ids` sends no call IDs, so its results show on their own rows in Pi's order. No tool has its own code, so tools from Pi extensions show the same way. Messages from other senders, such as tasks, show as folded cards.
 
 Send uses `chat.send` with the Terminal ID and the original conversation instance. It does not retry after a disconnect. Drafts stay in memory for that instance. Files opens the Project folder.
 

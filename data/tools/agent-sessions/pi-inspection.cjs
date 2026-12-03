@@ -59,7 +59,12 @@ function conversationEntry(entry, options, toolChars) {
         result.reply_to = message.details?.replyTo;
       }
     }
-    if (message.role === "assistant") result.stop_reason = message.stopReason;
+    if (message.role === "assistant") {
+      result.stop_reason = message.stopReason;
+      // One ID for each `→` line, in order. A tool result's `tool_call_id` names its call.
+      const calls = options.include_tools && Array.isArray(message.content) ? message.content.filter(block => block.type === "toolCall") : [];
+      if (calls.length) result.tool_call_ids = calls.map(block => block.id);
+    }
   }
   return typeof result.text === "string" && result.text.trim() ? result : undefined;
 }

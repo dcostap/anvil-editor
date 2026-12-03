@@ -388,6 +388,7 @@ test("Pi exposes paged conversation text and live parallel tools without startin
     const detailed = await read({before: "agent", include_tools: true, include_summaries: false});
     assert.deepEqual(detailed.messages.map(m => m.id), ["user", "model", "assistant", "tool"]);
     assert.match(detailed.messages[2].text, /npm test/);
+    assert.deepEqual(detailed.messages[2].tool_call_ids, ["call-a"], "Each call line has its ID, so a reader can pair results");
     assert.equal(detailed.messages[3].tool_call_id, "call-a");
     assert.equal(detailed.messages[3].text.length, 400, "Each tool result has its own cap");
     assert.ok(!JSON.stringify(detailed).includes("PRIVATE") && !JSON.stringify(detailed).includes("HIDDEN"));

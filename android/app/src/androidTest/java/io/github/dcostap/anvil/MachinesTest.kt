@@ -122,7 +122,7 @@ class MachinesTest {
         rule.onNodeWithText("Approve the edit", substring = true).performClick()
         rule.waitUntil(20_000) { rule.onAllNodes(hasText("1 tool call", substring = true)).fetchSemanticsNodes().isNotEmpty() }
         rule.onNodeWithText("1 tool call", substring = true).performClick()
-        rule.onNode(hasText("note contents", substring = true) and hasClickAction()).performClick()
+        rule.onNode(hasText("note.md", substring = true) and hasClickAction()).performClick()
         rule.onNodeWithText("note contents").assertExists()
         rule.onNode(hasSetTextAction()).performTextReplacement("Continue")
         rule.onNodeWithContentDescription("Send").performClick()

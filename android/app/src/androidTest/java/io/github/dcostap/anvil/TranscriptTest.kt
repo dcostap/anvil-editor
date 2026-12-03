@@ -16,20 +16,48 @@ class TranscriptTest {
         }
 
     @Test
-    fun keepsParallelResultsInTheOrderPiWroteThem() {
+    fun pairsParallelResultsWithTheirCallsByID() {
         val shown = blocks(listOf(
-            entry("a1", "assistant", "Checking both.\n→ read {\"path\":\"a.txt\"}\n→ read {\"path\":\"b.txt\"}", "2026-12-01T10:00:00Z"),
-            entry("r2", "toolResult", "bee", "2026-12-01T10:00:03Z", "tool_name" to "read"),
-            entry("r1", "toolResult", "ay", "2026-12-01T10:01:05Z", "tool_name" to "read", "is_error" to true),
+            entry("a1", "assistant", "Checking both.\n→ read {\"path\":\"a.txt\"}\n→ read {\"path\":\"b.txt\"}", "2026-12-01T10:00:00Z",
+                "tool_call_ids" to org.json.JSONArray(listOf("ca", "cb"))),
+            entry("r2", "toolResult", "bee", "2026-12-01T10:00:03Z", "tool_name" to "read", "tool_call_id" to "cb"),
+            entry("r1", "toolResult", "ay", "2026-12-01T10:01:05Z", "tool_name" to "read", "tool_call_id" to "ca", "is_error" to true),
             entry("a2", "assistant", "Done."),
         ))
         assertEquals(listOf("Checking both.", "Done."), shown.filterIsInstance<Prose>().map { it.text })
         val activity = shown[1] as Activity
-        assertEquals(listOf("a.txt", "b.txt"), activity.steps.filterIsInstance<Call>().map { it.summary })
-        assertEquals(listOf("bee", "ay"), activity.steps.filterIsInstance<Output>().map { it.text })
+        val calls = activity.steps.map { it as Call }
+        assertEquals(listOf("a.txt" to "ay", "b.txt" to "bee"), calls.map { it.summary to it.output?.text })
         assertEquals(2, activity.calls)
         assertEquals(1, activity.failed)
         assertEquals(65L, activity.seconds)
+    }
+
+    // A Pi from before `tool_call_ids` sends no call IDs. Its results show on their own, in the order Pi wrote them.
+    @Test
+    fun showsResultsWithoutCallIDsOnTheirOwn() {
+        val shown = blocks(listOf(
+            entry("a1", "assistant", "→ read {\"path\":\"a.txt\"}\n→ read {\"path\":\"b.txt\"}"),
+            entry("r2", "toolResult", "bee", null, "tool_name" to "read", "tool_call_id" to "cb"),
+            entry("r1", "toolResult", "ay", null, "tool_name" to "read", "tool_call_id" to "ca"),
+        ))
+        val steps = (shown.single() as Activity).steps
+        assertEquals(listOf(null, null), steps.filterIsInstance<Call>().map { it.output })
+        assertEquals(listOf("bee", "ay"), steps.filterIsInstance<Output>().map { it.text })
+    }
+
+    @Test
+    fun marksTheTextThatEndsEachTurnAndHidesRepeatedModels() {
+        val shown = blocks(listOf(
+            entry("m1", "model", "openai/gpt"),
+            entry("u1", "user", "Go"),
+            entry("a1", "assistant", "Looking.\n→ bash {\"command\":\"ls\"}"),
+            entry("a2", "assistant", "Found it."),
+            entry("m2", "model", "openai/gpt"),
+            entry("u2", "user", "Thanks"),
+        )).filterIsInstance<Prose>()
+        assertEquals(listOf("model", "user", "assistant", "assistant", "user"), shown.map { it.role })
+        assertEquals(listOf(false, true, false, true, true), shown.map { it.last })
     }
 
     @Test

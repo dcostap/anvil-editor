@@ -93,13 +93,6 @@ class LivePreview(colors: MarkdownColors) : OutputTransformation {
         }
     }
 
-    fun message(text: String) = buildAnnotatedString {
-        append(text)
-        if (text.length <= MAX_STYLED) applyStyles(MarkdownStyles.spans(text), { false }) { style, span ->
-            addStyle(style, span.start, span.end)
-        }
-    }
-
     private inline fun applyStyles(spans: List<MarkdownSpan>, editing: (MarkdownSpan) -> Boolean,
         apply: (SpanStyle, MarkdownSpan) -> Unit) {
         for (span in spans) {

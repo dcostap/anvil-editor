@@ -143,8 +143,8 @@ test.describe("Companion Machines", function()
           for _, query in ipairs(reply and reply.transcript_requests or {}) do
             local rows = json.array()
             if not query.options.after and query.options.include_tools then
-              rows[1] = {id = "call", role = "assistant", text = "→ read {}"}
-              rows[2] = {id = "output", role = "toolResult", tool_name = "read", text = "note contents"}
+              rows[1] = {id = "call", role = "assistant", text = "→ read {\"path\":\"note.md\"}", tool_call_ids = {"c1"}}
+              rows[2] = {id = "output", role = "toolResult", tool_name = "read", tool_call_id = "c1", text = "note contents"}
             elseif context.answer and query.options.after == "output" then
               rows[1] = {id = "answer", role = "assistant", text = "Received: " .. context.answer}
             end

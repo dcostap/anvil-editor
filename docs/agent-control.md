@@ -107,7 +107,7 @@ The read uses the current branch's recorded history, including messages from bef
 | `from_start` | Return the first entries of the branch. Default: false. |
 | `query` | Keep entries whose text contains this text, ignoring case. Characters such as `*` and `(` match themselves. A long entry shows the text near its first match. For regular expressions, search `session_file` with your own tools. |
 | `include_summaries` | Include compaction and branch summaries. Default: true. |
-| `include_tools` | Include assistant tool calls and tool-result messages. Default: false. |
+| `include_tools` | Include assistant tool calls and tool-result messages. Default: false. In JSON, an assistant entry lists `tool_call_ids` in the order of its `→` lines, and a tool result has the `tool_call_id` of its call. |
 | `tool_chars` | Cut each tool call's arguments and each tool result to 0–32000 characters in a page. Default: 400. |
 | `include_thinking` | Include the assistant's thinking text. Default: false. |
 | `max_chars` | Share a 256–32000 character budget across the page's text. Default: 12000. |
