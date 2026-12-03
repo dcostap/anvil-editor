@@ -224,7 +224,7 @@ Shell App State keeps each Window's loaded Projects and Selected Project. Shutdo
 
 Restore starts Selected Projects first, then the other loaded Projects through the existing staggered startup. Run `anvil:shell-state` and the `restore-loaded` shell launch probe after changes.
 
-Window Close (`core:close_current_window`, the Close button, Alt+F4) closes one Window. Its Projects become Dormant. The last Window's Close ends the shell, and App State keeps that Window.
+Window Close (`core:close_current_window`, the Close button, Alt+F4) closes one Window. If that Window holds Scratch, Anvil first tries to move Scratch to the most recently active remaining Window. A successful move keeps Scratch and its Terminal Sessions running without a Close question. Projects that stay in the closing Window follow the normal Close rules and become Dormant. The last Window's Close ends the shell, and App State keeps that Window.
 
 Other Windows go on the closed-Window list. Close All Windows (`core:close_all_windows`) saves every Window first, then turns off App State saves. The next start opens them all.
 
@@ -238,7 +238,7 @@ The shell's quit event uses Close All. Taskbar "Close all windows" sends one Win
 
 App State keeps 10 closed Windows. A Window without a Project does not go on the list. A Project that another Window shows stays there.
 
-Run `anvil:shell-state` and the `windows-close-all-terminals`, `windows-close-all-cancel`, `windows-close-reopen` and `windows-close-restart` shell probes after changes.
+Run `anvil:shell-state` and the `windows-close-scratch`, `windows-close-all-terminals`, `windows-close-all-cancel`, `windows-close-reopen` and `windows-close-restart` shell probes after changes.
 
 ## Alt Navigation
 

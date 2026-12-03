@@ -1275,6 +1275,12 @@ bool anvil_hosted_surface_toggle_alt_navigation(void) {
   return !SDL_GetAtomicInt(&hosted.loss_cause);
 }
 
+bool anvil_hosted_surface_close_current_window(void) {
+  if (!hosted.active || hosted.sidebar || SDL_GetAtomicInt(&hosted.loss_cause)) return false;
+  send_message(ANVIL_SURFACE_MSG_CLOSE_CURRENT_WINDOW, NULL, 0);
+  return !SDL_GetAtomicInt(&hosted.loss_cause);
+}
+
 bool anvil_hosted_surface_close_all_windows(void) {
   if (!hosted.active || hosted.sidebar || SDL_GetAtomicInt(&hosted.loss_cause)) return false;
   send_message(ANVIL_SURFACE_MSG_CLOSE_ALL_WINDOWS, NULL, 0);
@@ -1891,6 +1897,7 @@ bool anvil_hosted_surface_simple_mode_saved(bool enabled) { (void)enabled; retur
 bool anvil_hosted_surface_toggle_sidebar(void) { return false; }
 bool anvil_hosted_surface_toggle_alt_navigation(void) { return false; }
 bool anvil_hosted_surface_close_all_windows(void) { return false; }
+bool anvil_hosted_surface_close_current_window(void) { return false; }
 bool anvil_hosted_surface_restart_all_windows(void) { return false; }
 bool anvil_hosted_surface_reopen_closed_window(void) { return false; }
 bool anvil_hosted_surface_focus_sidebar(bool focused) { (void)focused; return false; }

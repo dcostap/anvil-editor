@@ -101,6 +101,7 @@ local function saved_windows()
  return ids
 end
 local names = {[root .. "/Project"] = "a", [root .. "/Replacement"] = "b", [root .. "/Other"] = "c"}
+local scratch_close = action == "windows-close-scratch"
 
 if path:match("/driver$") then
  core.add_background_thread(function()
@@ -151,6 +152,15 @@ if path:match("/driver$") then
     assert(subject:returncode() == 0, "last Window Close ended the shell with a failure")
    end
 
+   if scratch_close then
+    local scratch = wait(function() return load("scratch-ready") end, 20)
+    assert(scratch.window == a.window_id)
+    save("command-scratch", "core:close_current_window")
+    wait(function() return count() == 1 end, 8, "Scratch blocked Window Close")
+    local moved = wait(function() return load("scratch-moved") end, 5)
+    assert(moved.window == b.window_id and moved.host == scratch.host, "Scratch lost its running Terminal")
+    return finish_b()
+   end
    if action == "windows-close-launch" then
     -- Other's launch worker is paused. Window A Close must wait for it, then close Other and Project.
     wait(function() return trace():find("Shell paused the owned Project launch worker", 1, true) end, 10)
@@ -515,6 +525,19 @@ if path:match("/driver$") then
   if subject and subject:running() then subject:terminate(); subject:wait(1) end
   quit()
  end)
+elseif scratch_close and core.is_scratch_project(path) then
+ core.add_background_thread(function()
+  local terminal = require("plugins.terminal").open {shell="cmd.exe /D /Q", cwd=path}
+  wait(function() return terminal.session and terminal.session:stats().host_pid > 0 end, 20)
+  local function state() return {window=system.get_anvil_window_id(), host=terminal.session:stats().host_pid} end
+  local before = state()
+  save("scratch-ready", before)
+  assert(command.perform(wait(function() return load("command-scratch") end)))
+  wait(function() return system.get_anvil_window_id() ~= before.window end, 15)
+  local after = state()
+  terminal:end_session()
+  save("scratch-moved", after)
+ end)
 elseif names[path] then
  local name = names[path]
  if (action == "windows-close-cleanup" and name ~= "b")
@@ -564,7 +587,7 @@ elseif names[path] then
    record=terminal and (USERDIR .. "/terminal-sessions/" .. terminal.session_id .. ".lua")})
   if name == "a" and not load("b-ready") then
    -- The paused launch worker serves the second Project, so select Other before opening Window B.
-   assert(system.select_project(root .. "/Other"))
+   assert(system.select_project(scratch_close and USERDIR .. "/scratch" or root .. "/Other"))
    assert(core.open_project_in_new_window(root .. "/Replacement"))
   end
   -- Answer each Close choice as the driver asks. Each choice is numbered per Project.

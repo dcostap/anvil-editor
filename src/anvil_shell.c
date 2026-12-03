@@ -534,6 +534,7 @@ static bool takes_keyboard(const ShellProject *project) {
 static bool move_project(ShellWindow *requester, uint32_t project_id, uint32_t target_id, bool keep_source);
 static void open_new_window(ShellWindow *requester);
 static void close_all_windows(bool restart);
+static void close_current_window(ShellWindow *window);
 static void advance_close_all(void);
 static void reopen_closed_window(ShellWindow *requester);
 static void present_deferred_dialogs(ShellProject *project);
@@ -1300,6 +1301,7 @@ static bool valid_project_message(uint16_t type, const void *payload, uint32_t s
   case ANVIL_SURFACE_MSG_COLOR_THEME_SAVED:
   case ANVIL_SURFACE_MSG_TOGGLE_SIDEBAR:
   case ANVIL_SURFACE_MSG_TOGGLE_ALT_NAVIGATION:
+  case ANVIL_SURFACE_MSG_CLOSE_CURRENT_WINDOW:
   case ANVIL_SURFACE_MSG_CLOSE_ALL_WINDOWS:
   case ANVIL_SURFACE_MSG_RESTART_ALL_WINDOWS:
   case ANVIL_SURFACE_MSG_REOPEN_CLOSED_WINDOW:
@@ -4632,6 +4634,9 @@ static void handle_message(ShellProject *project, ShellMessage *message) {
     SDL_Log("Shell Sidebar toggle requested: Window=%u", window->id);
     if (!window->closing) set_sidebar_hidden(window, sidebar_shown(window));
     break;
+  case ANVIL_SURFACE_MSG_CLOSE_CURRENT_WINDOW:
+    close_current_window(window);
+    break;
   case ANVIL_SURFACE_MSG_CLOSE_ALL_WINDOWS:
   case ANVIL_SURFACE_MSG_RESTART_ALL_WINDOWS:
     close_all_windows(message->type == ANVIL_SURFACE_MSG_RESTART_ALL_WINDOWS);
@@ -5403,8 +5408,7 @@ static void perform_control(ShellWindow *window, int control) {
   } else if (control == 4) {
     begin_unload(project);
   } else {
-    begin_window_close(window);
-    request_close(project);
+    close_current_window(window);
   }
 }
 
@@ -5950,8 +5954,7 @@ SDL_AppResult anvil_shell_event(void *appstate, SDL_Event *event) {
   }
   switch (event->type) {
   case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
-    begin_window_close(window);
-    request_close(project);
+    close_current_window(window);
     break;
   case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
     update_scale(window);
@@ -7412,11 +7415,27 @@ static void open_new_window(ShellWindow *requester) {
 }
 
 /* The Window that the user activated last, or NULL. */
-static ShellWindow *last_window(void) {
+static ShellWindow *last_window_except(ShellWindow *except) {
   ShellWindow *found = NULL;
   for (ShellWindow *item = shell.windows; item; item = item->next)
-    if (!item->closing && !item->removing && (!found || item->activated > found->activated)) found = item;
+    if (item != except && !item->closing && !item->removing && (!found || item->activated > found->activated)) found = item;
   return found;
+}
+
+static ShellWindow *last_window(void) { return last_window_except(NULL); }
+
+static void close_current_window(ShellWindow *window) {
+  if (!window->closing && !shell.closing_all && !shell.updating) {
+    ShellWindow *target = last_window_except(window);
+    for (ShellProject *p = shell.projects; target && p; p = p->next) {
+      if (p->window_id == window->id && is_scratch(p)) {
+        move_project(window, p->id, target->id, true);
+        break;
+      }
+    }
+  }
+  begin_window_close(window);
+  request_close(window->selected);
 }
 
 /* An external launch selects its Project in the Window that the user activated last, as a Sidebar click does.

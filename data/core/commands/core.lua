@@ -297,6 +297,7 @@ command.add(nil, {
   end),
 
   ["core:close_current_window"] = command.palette(function()
+    if system.is_hosted_surface() then return system.close_current_window() end
     core.quit()
   end),
 

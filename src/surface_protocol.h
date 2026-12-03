@@ -13,7 +13,7 @@
 #include <string.h>
 #include <SDL3/SDL.h>
 
-#define ANVIL_SURFACE_PROTOCOL_VERSION 45u
+#define ANVIL_SURFACE_PROTOCOL_VERSION 46u
 #define ANVIL_SURFACE_MAX_PAYLOAD (64u * 1024u)
 #define ANVIL_SURFACE_NAME_MAX 96
 /* A Terminal Session id: 32 lowercase hex digits. */
@@ -152,6 +152,7 @@ typedef enum {
   ANVIL_SURFACE_MSG_SIMPLE_MODE_SAVED = 122,
   /* Save every Window, keep Terminal Sessions running, and start a new shell. No payload. */
   ANVIL_SURFACE_MSG_RESTART_ALL_WINDOWS = 123,
+  ANVIL_SURFACE_MSG_CLOSE_CURRENT_WINDOW = 124,
 } AnvilSurfaceMessageType;
 
 typedef enum {

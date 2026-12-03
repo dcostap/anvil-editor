@@ -2429,6 +2429,11 @@ static int f_toggle_alt_navigation(lua_State *L) {
 }
 
 /* These Window commands return false outside a shell. */
+static int f_close_current_window(lua_State *L) {
+  lua_pushboolean(L, anvil_hosted_surface_close_current_window());
+  return 1;
+}
+
 static int f_close_all_windows(lua_State *L) {
   lua_pushboolean(L, anvil_hosted_surface_close_all_windows());
   return 1;
@@ -3365,6 +3370,7 @@ static const luaL_Reg lib[] = {
   { "toggle_project_sidebar", f_toggle_project_sidebar },
   { "toggle_alt_navigation", f_toggle_alt_navigation },
   { "close_all_windows",     f_close_all_windows     },
+  { "close_current_window",  f_close_current_window  },
   { "restart_all_windows",   f_restart_all_windows   },
   { "reopen_closed_window",  f_reopen_closed_window  },
   { "focus_project_sidebar", f_focus_project_sidebar },
