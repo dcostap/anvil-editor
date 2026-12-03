@@ -334,7 +334,7 @@ Run `tests/pi-control.test.cjs`, `runtime/machine_terminal.lua`, `runtime/machin
 
 `android/` is the Companion's Gradle project (`io.github.dcostap.anvil`). It is a Client of the Machine server. See [Machines](../machines.md).
 
-Home lists the Projects of each Machine, with Scratch first. Tap a Project to fold its Terminal Sessions. An empty Project opens its folder. Pi rows show the model provider's mark, the Terminal title, its current step or status, and a time. Older sessions fold beneath their Project after a week or a month. The folder button opens the Project file picker. The Machine protocol does not report desktop Window ownership, Pane numbers, Snoozes, unread marks, or Dormant Project activity.
+Home lists the Projects of each Machine, with Scratch first. Tap a Project to fold its Terminal Sessions. An empty Project opens its folder. Pi rows show the model provider's mark, the Terminal title, its current step or status, and a time. Older sessions fold beneath their Project after a week or a month. The folder button opens the Project file picker. When a Machine with no loaded Projects cannot connect, home shows "Can’t reach" with the Machine's short name, and the link tries again by itself. A Machine that refuses this phone shows its reason. The Machine protocol does not report desktop Window ownership, Pane numbers, Snoozes, unread marks, or Dormant Project activity.
 
 "Pair a Machine" takes the host, the port (default 7690) and a code from `anvil machine code`. It sends `hello` with the code and `Build.MODEL` as the device name. `machines.json` in the app's private storage keeps each Machine's ID, host, port and device ID.
 
@@ -368,7 +368,7 @@ Build with `./gradlew assembleDebug` in `android/`. Test on the emulator, not on
 
 Install the app and its test APK with `./gradlew installDebug installDebugAndroidTest`. Then run `tests/lua/companion/machines.lua` through `anvil:lua-runtime --test-args`. It starts a real server and a Terminal with a waiting agent, and runs `MachinesTest` and `NotesTest` on the emulator through `adb`.
 
-Run `MarkdownStylesTest` and `MachinesTest#showsLoadingUntilTheFirstProjectListArrives` with `am instrument` on the emulator. Neither needs a desktop server. The loading test holds the first Project list reply and checks the placeholders on home and in the Project picker. The default suites do not run these checks.
+Run `MarkdownStylesTest`, `TranscriptTest`, `MachinesTest#showsLoadingUntilTheFirstProjectListArrives` and `MachinesTest#showsAnUnreachableMachineCalmly` with `am instrument` on the emulator. None needs a desktop server. The loading test holds the first Project list reply and checks the placeholders on home and in the Project picker. The default suites do not run these checks.
 
 It skips when no emulator has both APKs. Run it after changes to the app or to `hello`, `projects.list`, `terminal.list` or the `files` methods. The connection logs with the tag `AnvilMachine`.
 

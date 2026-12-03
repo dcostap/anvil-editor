@@ -94,6 +94,21 @@ class MachinesTest {
         rule.onNodeWithText("Full control", substring = true).assertExists()
     }
 
+    // A Machine that the network cannot reach shows its short name and keeps trying, not a raw socket error.
+    @Test
+    fun showsAnUnreachableMachineCalmly() {
+        val store = MachineStore(InstrumentationRegistry.getInstrumentation().targetContext)
+        val original = store.load()
+        val port = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
+        try {
+            store.save(listOf(MachineRecord(UUID.randomUUID().toString(), "localhost.example.ts.net", port, "test", "test")))
+            rule.activityRule.scenario.recreate()
+            rule.waitUntil(20_000) { rule.onAllNodes(hasText("Can’t reach localhost")).fetchSemanticsNodes().isNotEmpty() }
+            rule.onNodeWithText("Reconnecting").assertExists()
+            rule.onNodeWithText("Cannot reach", substring = true).assertDoesNotExist()
+        } finally { store.save(original) }
+    }
+
     @After
     fun forgetMachine() {
         if (host == null) return

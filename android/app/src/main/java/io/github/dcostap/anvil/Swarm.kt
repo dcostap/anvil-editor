@@ -24,7 +24,8 @@ import org.json.JSONObject
 sealed interface LinkState {
     data object Connecting : LinkState
     data object Online : LinkState
-    data class Offline(val reason: String) : LinkState
+    // `reason` is null when the network cannot reach the Machine, and the Machine's answer when it refused this phone.
+    data class Offline(val reason: String?) : LinkState
 }
 
 data class PiDraft(val text: String = "", val sending: Boolean = false, val error: String? = null)
@@ -103,7 +104,7 @@ class MachineLink(
                 opened.closed.await()
                 state = LinkState.Connecting
             } catch (e: MachineError) {
-                state = LinkState.Offline(e.message ?: e.code)
+                state = LinkState.Offline(if (e.code == "offline") null else e.message ?: e.code)
             }
             connection = null
             delay(wait)

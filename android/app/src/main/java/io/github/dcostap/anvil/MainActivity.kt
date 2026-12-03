@@ -45,6 +45,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -199,7 +201,9 @@ private fun MachinesScreen(swarm: Swarm, folds: List<String>, toggle: (String) -
             .background(colors.surface), contentPadding = PaddingValues(vertical = 10.dp)) {
             if (sections.isEmpty()) item { Button(onClick = pair, modifier = Modifier.padding(18.dp)) { Text("Pair a Machine") } }
             for ((link, section) in sections) {
-                if (sections.size > 1 || link.state != LinkState.Online) item { ListItem(headlineContent = { Text(link.record.host) }, supportingContent = { LinkStateText(link.state) }) }
+                val offline = link.state as? LinkState.Offline
+                if (offline != null && section.projects.isEmpty()) { item(key = "offline:${link.record.machine}") { OfflineMachine(link, offline, listMotion()) }; continue }
+                if (sections.size > 1 || link.state != LinkState.Online) item(key = "machine:${link.record.machine}") { MachineLine(link, listMotion()) }
                 if (section.loading) item { ProjectSkeleton(folders = false) }
                 section.error?.let { item { Text(it, color = colors.error) } }
                 if (section.empty) item { EmptyProjects(link) }
@@ -235,7 +239,7 @@ private fun MachinesScreen(swarm: Swarm, folds: List<String>, toggle: (String) -
     if (projectsOpen) ModalBottomSheet(onDismissRequest = { projectsOpen = false }, containerColor = colors.surface) {
         LazyColumn(contentPadding = PaddingValues(bottom = 16.dp)) {
             for ((link, section) in sections) {
-                item { ListItem(headlineContent = { Text(link.record.host, fontWeight = FontWeight.SemiBold) }, trailingContent = { LinkStateText(link.state) }) }
+                item { MachineLine(link) }
                 if (section.loading) item { ProjectSkeleton(folders = true) }
                 section.error?.let { item { Text(it, color = colors.error) } }
                 if (section.empty) item { EmptyProjects(link) }
@@ -278,12 +282,33 @@ private fun ProjectRow(project: Project, open: () -> Unit) {
     }
 }
 
+// A Machine's name with a dot for its link: green online, grey while it connects, red while it cannot connect.
 @Composable
-private fun LinkStateText(state: LinkState) {
-    when (state) {
-        LinkState.Connecting -> Text("Connecting")
-        LinkState.Online -> Text("Online", color = MaterialTheme.colorScheme.primary)
-        is LinkState.Offline -> Text(state.reason, color = MaterialTheme.colorScheme.error)
+private fun MachineLine(link: MachineLink, modifier: Modifier = Modifier) {
+    val colors = MaterialTheme.colorScheme
+    val (dot, word) = when (val state = link.state) {
+        LinkState.Online -> Color(0xFF34A853) to null
+        LinkState.Connecting -> colors.outline to "Connecting"
+        is LinkState.Offline -> colors.error to (state.reason ?: "Offline")
+    }
+    Row(modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Box(Modifier.size(8.dp).background(dot, CircleShape))
+        Text(link.record.name, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+        word?.let { Text(it, color = colors.onSurfaceVariant, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+    }
+}
+
+// The whole list while a Machine with no loaded Projects cannot connect. The link tries again by itself.
+@Composable
+private fun OfflineMachine(link: MachineLink, state: LinkState.Offline, modifier: Modifier = Modifier) {
+    val colors = MaterialTheme.colorScheme
+    Column(modifier.fillMaxWidth().padding(start = 32.dp, end = 32.dp, top = 120.dp), horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Icon(painterResource(R.drawable.ic_pair), null, Modifier.padding(bottom = 10.dp).size(36.dp), tint = colors.onSurfaceVariant)
+        Text("Can’t reach ${link.record.name}", fontSize = 18.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
+        state.reason?.let { Text(it, color = colors.onSurfaceVariant, fontSize = 14.sp, textAlign = TextAlign.Center) }
+        Text("Reconnecting", style = LocalTextStyle.current.copy(brush = shimmer(colors.onSurfaceVariant)), fontSize = 14.sp)
     }
 }
 

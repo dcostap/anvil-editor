@@ -14,7 +14,10 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 // A paired Machine: where to reach it, and this phone's device ID and token there.
-data class MachineRecord(val machine: String, val host: String, val port: Int, val device: String, val token: String)
+data class MachineRecord(val machine: String, val host: String, val port: Int, val device: String, val token: String) {
+    // "desktop-toros8f" for "desktop-toros8f.tailf9fe20.ts.net". An IP address stays whole.
+    val name: String get() = if (host.any { it.isLetter() }) host.substringBefore('.') else host
+}
 
 // Keeps the paired Machines in the app's private storage. Each token is encrypted with an AES key in Android
 // Keystore, so a copy of the file cannot log in.
