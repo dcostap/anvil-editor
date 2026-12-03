@@ -25,7 +25,14 @@
  */
 
 #include "lutf8.h"
+#if defined(__GNUC__)
+# pragma GCC diagnostic push
+# pragma GCC diagnostic ignored "-Wunused-variable"
+#endif
 #include "unidata.h"
+#if defined(__GNUC__)
+# pragma GCC diagnostic pop
+#endif
 
 #include <assert.h>
 #include <string.h>

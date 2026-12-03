@@ -127,6 +127,9 @@ else
     arch_tuple = '@0@-@1@'.format(target_machine.cpu_family(), target_machine.system())
 endif
 anvil_cargs += '-DANVIL_ARCH_TUPLE="@0@"'.format(arch_tuple)
+# GCC 15 and later zero only the first member of a union initialized with {0}. Our code expects the whole union,
+# for example SDL_Event, to be zero.
+add_project_arguments(cc.get_supported_arguments('-fzero-init-padding-bits=unions'), language: 'c')
 
 #===============================================================================
 # Linker Settings

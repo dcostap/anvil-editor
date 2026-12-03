@@ -188,10 +188,10 @@ LUAMOD_API int luaopen_compat53_string (lua_State *L) {
 #  endif
 
 #  ifndef LUA_INTEGER_FMT
-#    define LUA_INTEGER_FMT "%ld"
+#    define LUA_INTEGER_FMT "%lld"
 #  endif
 #  ifndef LUAI_UACINT
-#    define LUAI_UACINT lua_Integer
+#    define LUAI_UACINT long long
 #  endif
 
 /* choose which popen implementation to pick */
