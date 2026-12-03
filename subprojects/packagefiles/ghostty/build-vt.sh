@@ -64,7 +64,10 @@ fetch_package() {
 
 for attempt in $(seq 1 40); do
   set +e
-  output=$("$zig" build -Demit-lib-vt=true -Dsimd=false -Doptimize=ReleaseFast 2>&1)
+  # Ghostty defaults to the MSVC ABI on Windows. Its bundled compiler-rt then defines
+  # 64-bit log2l, exp2l and fmodl, which replace MinGW's 80-bit versions: pow returns NaN.
+  output=$("$zig" build -Demit-lib-vt=true -Dsimd=false -Doptimize=ReleaseFast \
+    -Dtarget=native-native-gnu -Dcpu=native 2>&1)
   status=$?
   set -e
   printf '%s\n' "$output"
