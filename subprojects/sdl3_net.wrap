@@ -1,6 +1,6 @@
 [wrap-git]
 url = https://github.com/libsdl-org/SDL_net.git
-revision = 8fd5743ad60fa7552a929ed4121eab039e2453dd
+revision = 1a84a2a6b9663572f77e2eb5348d42845bac0053
 depth = 1
 patch_directory = sdl3_net
 

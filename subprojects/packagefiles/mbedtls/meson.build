@@ -1,7 +1,7 @@
 project(
   'mbedtls',
   'c',
-  version: '4.1.0',
+  version: '4.3.0',
   default_options: ['c_std=c99', 'warning_level=1'],
   meson_version: '>=0.56.0'
 )
@@ -11,7 +11,8 @@ cc = meson.get_compiler('c')
 public_inc = include_directories(
   'include',
   'tf-psa-crypto/include',
-  'tf-psa-crypto/drivers/builtin/include'
+  'tf-psa-crypto/drivers/builtin/include',
+  'tf-psa-crypto/drivers/pqcp/include'
 )
 
 private_inc = include_directories(
@@ -19,6 +20,7 @@ private_inc = include_directories(
   'tf-psa-crypto/core',
   'tf-psa-crypto/dispatch',
   'tf-psa-crypto/drivers/builtin/src',
+  'tf-psa-crypto/drivers/pqcp/src',
   'tf-psa-crypto/extras',
   'tf-psa-crypto/platform',
   'tf-psa-crypto/utilities'
@@ -74,7 +76,6 @@ tfpsacrypto_sources = files(
   'tf-psa-crypto/drivers/builtin/src/ecjpake.c',
   'tf-psa-crypto/drivers/builtin/src/ecp.c',
   'tf-psa-crypto/drivers/builtin/src/ecp_curves.c',
-  'tf-psa-crypto/drivers/builtin/src/ecp_curves_new.c',
   'tf-psa-crypto/drivers/builtin/src/entropy.c',
   'tf-psa-crypto/drivers/builtin/src/entropy_poll.c',
   'tf-psa-crypto/drivers/builtin/src/gcm.c',

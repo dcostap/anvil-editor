@@ -1,6 +1,6 @@
 [wrap-git]
 url = https://github.com/tree-sitter-grammars/tree-sitter-markdown.git
-revision = c3570720f7f7bbad22fe96603f106276618e0cf5
+revision = 41ff24a6c775492c543b09228aeb98d1cd2b3a0f
 depth = 1
 patch_directory = tree-sitter-markdown
 diff_files = tree-sitter-markdown-scanner-state-bounds.patch, tree-sitter-markdown-code-spans.patch

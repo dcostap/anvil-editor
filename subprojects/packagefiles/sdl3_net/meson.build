@@ -1,4 +1,4 @@
-project('sdl3_net', 'c', version: '3.1.0')
+project('sdl3_net', 'c', version: '3.2.0')
 
 cc = meson.get_compiler('c')
 
@@ -15,6 +15,9 @@ if host == 'windows'
   net_dependencies += cc.find_library('ws2_32')
 elif host == 'haiku'
   net_dependencies += cc.find_library('network')
+elif cc.has_function('getifaddrs', prefix: '#include <ifaddrs.h>')
+  # SDL_net 3.2.0 no longer detects getifaddrs in its source.
+  net_args += '-DHAVE_GETIFADDRS'
 endif
 
 net_src = files(

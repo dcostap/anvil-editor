@@ -233,7 +233,7 @@ Run `anvil:keymap-layout` after SDL3 updates. Keep this patch unless upstream cl
 
 Current Anvil Ghostty patch:
 
-`subprojects/ghostty.wrap` pins libghostty-vt 1.0.1 (`vt-1.0.1`), which uses Zig 0.17.0. Library releases use `vt-*` tags, separate from Ghostty app releases.
+`subprojects/ghostty.wrap` pins libghostty-vt 1.0.2 (`vt-1.0.2`), which needs Zig 0.17.0 or later. `scripts/ensure-zig.sh` pins Zig 0.17.1. Library releases use `vt-*` tags, separate from Ghostty app releases.
 
 - `subprojects/packagefiles/ghostty-semantic-prompt-fresh-line-option.patch`
 - listed by `diff_files` in `subprojects/ghostty.wrap`
@@ -257,16 +257,14 @@ A width change keeps the top of the live screen on the same text. Saved history 
 
 Current Anvil Tree-sitter Markdown patches:
 
-- `tree-sitter-markdown-scanner-state-bounds.patch` prevents an empty block stack pop and bounds serialized scanner state.
+- `tree-sitter-markdown-scanner-state-bounds.patch` prevents an empty block stack pop and rejects serialized scanner state with a bad length. Upstream bounds the serialized state itself.
 - `tree-sitter-markdown-code-spans.patch` keeps code literal until a backtick run matches the opening width.
 
 Both patches live in `subprojects/packagefiles`. When updating the wrap, verify both changes or check for equivalent upstream fixes.
 
-The LuaJIT wrap pins a commit, not the `v2.1` branch. A branch refresh can pull an untested compiler change. Upstream commit `b310887` miscompiles some table stores on x64.
+The LuaJIT wrap pins a tested commit, not the `v2.1` branch. A branch refresh can pull an untested compiler change. Upstream commit `b310887` miscompiled some table stores on x64, and the editor crashed with status 139 under load. The current pin includes `3a658ca`, which fixes `asm_ahustore` in `src/lj_asm_x86.h`.
 
-The JIT then writes through a tagged value, and the editor crashes. The crash showed as status 139 in `runtime/treesitter_rust.lua` and `runtime/treesitter_parse_followup.lua` under load. Move the pin past `b310887` only after upstream fixes `asm_ahustore` in `src/lj_asm_x86.h`.
-
-Then run those two files in parallel many times. Use the pinned Zig from `scripts/ensure-zig.sh` when a wrap change reconfigures the build. Another Zig on `PATH` fails the Ghostty build.
+After a pin change, run `runtime/treesitter_rust.lua` and `runtime/treesitter_parse_followup.lua` in parallel many times. Use the pinned Zig from `scripts/ensure-zig.sh` when a wrap change reconfigures the build. Another Zig on `PATH` fails the Ghostty build.
 
 ## Optional reference source caches
 

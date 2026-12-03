@@ -6,7 +6,7 @@ The Windows standalone executable embeds this document and the license texts. It
 
 ## FreeType
 
-Anvil uses FreeType 2.14.3 under the FreeType License, not its alternative GPL license.
+Anvil uses FreeType 2.15.0 under the FreeType License, not its alternative GPL license.
 
 This software is based in part on the work of the FreeType Team.
 
@@ -18,17 +18,17 @@ See [FreeType licenses](third-party/freetype-licenses.txt), [FreeType License](t
 
 Anvil uses LuaJIT, including code from Lua and dlmalloc. See [copyright notices and license terms](third-party/luajit.txt).
 
-The pinned source revision is `a4c064539ea931274d407e1249b4bb575424a0f4` in [LuaJIT](https://github.com/LuaJIT/LuaJIT).
+The pinned source revision is `b82d612fe6d4d9901e63cb9fb9d7ddd201b03180` in [LuaJIT](https://github.com/LuaJIT/LuaJIT).
 
 ## PCRE2
 
-Anvil links PCRE2 10.47. The bundled ripgrep helper includes PCRE2 10.45.
+Anvil links PCRE2 10.49. The bundled ripgrep helper includes PCRE2 10.45.
 
-See [PCRE2 10.47](third-party/pcre2.txt), [PCRE2 10.45](third-party/ripgrep-pcre2.txt), and [SLJIT](third-party/sljit.txt) for copyright notices and license terms.
+See [PCRE2 10.49](third-party/pcre2.txt), [PCRE2 10.45](third-party/ripgrep-pcre2.txt), and [SLJIT](third-party/sljit.txt) for copyright notices and license terms.
 
 ## Mbed TLS and TF-PSA-Crypto
 
-Anvil uses Mbed TLS 4.1.0 and its TF-PSA-Crypto library under Apache License 2.0, not their alternative GPL license.
+Anvil uses Mbed TLS 4.3.0 and its TF-PSA-Crypto 1.3.0 library under Apache License 2.0, not their alternative GPL license.
 
 Copyright The Mbed TLS Contributors.
 
@@ -36,7 +36,7 @@ See [Mbed TLS license terms](third-party/mbedtls.txt) and [TF-PSA-Crypto license
 
 ## libpng and zlib
 
-Anvil uses libpng 1.6.58 and zlib 1.3.2. See [libpng notices](third-party/libpng.txt) and [zlib notices](third-party/zlib.txt).
+Anvil uses libpng 1.6.59 and zlib 1.4. See [libpng notices](third-party/libpng.txt) and [zlib notices](third-party/zlib.txt).
 
 ## libwebp
 
@@ -44,7 +44,7 @@ Windows builds include libwebp from MSYS2. See [libwebp notices](third-party/lib
 
 ## libjpeg-turbo
 
-Anvil uses the libjpeg API from libjpeg-turbo 3.2.0.
+Anvil uses the libjpeg API from libjpeg-turbo 3.2.1.
 
 This software is based in part on the work of the Independent JPEG Group.
 
@@ -52,11 +52,11 @@ See [libjpeg-turbo licenses](third-party/libjpeg-turbo.txt) and the [Independent
 
 ## HarfBuzz
 
-Anvil uses HarfBuzz 13.0.1 under the Old MIT license. See [HarfBuzz notices](third-party/harfbuzz.txt).
+Anvil uses HarfBuzz 15.2.0 under the Old MIT license. See [HarfBuzz notices](third-party/harfbuzz.txt).
 
 ## SDL
 
-Anvil uses SDL3 3.4.18, SDL3_image 3.4.4, and SDL_net.
+Anvil uses SDL3 3.4.22, SDL3_image 3.4.10, and SDL_net 3.2.0.
 
 See [SDL3 notices](third-party/sdl3.txt), [SDL3_image notices](third-party/sdl3-image.txt), and [SDL_net notices](third-party/sdl3-net.txt).
 
@@ -76,6 +76,6 @@ See [uchardet license terms](third-party/uchardet.txt). The file retains all ups
 
 ## ripgrep
 
-Anvil bundles ripgrep 15.1.0 as `plugins/fuzzy_searcher/rg.exe`. It runs as a separate program; Anvil does not link it.
+Anvil bundles ripgrep 16.0.0 as `plugins/fuzzy_searcher/rg.exe`. It runs as a separate program; Anvil does not link it.
 
-Anvil distributes ripgrep under the MIT license. See [ripgrep notices](third-party/ripgrep.txt) and the PCRE2 notices above. Source: [ripgrep 15.1.0](https://github.com/BurntSushi/ripgrep/tree/15.1.0).
+Anvil distributes ripgrep under the MIT license. See [ripgrep notices](third-party/ripgrep.txt) and the PCRE2 notices above. Source: [ripgrep 16.0.0](https://github.com/BurntSushi/ripgrep/tree/16.0.0).

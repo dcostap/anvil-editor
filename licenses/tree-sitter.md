@@ -2,15 +2,15 @@
 
 ## Pinned revisions
 
-- Tree-sitter runtime: `tree-sitter/tree-sitter` commit `519d511488497f6af43698d4c856f4b3f1f0b80c`, version `0.27.0`.
+- Tree-sitter runtime: `tree-sitter/tree-sitter` commit `3fb7be49145acfb07e33b61ed5689e2b6771b2e9`, version `0.27.2`.
 - Tree-sitter C grammar: `tree-sitter/tree-sitter-c` commit `b780e47fc780ddc8da13afa35a3f4ed5c157823d`, version `0.24.2`.
-- Tree-sitter C++ grammar: `tree-sitter/tree-sitter-cpp` commit `f41e1a044c8a84ea9fa8577fdd2eab92ec96de02`, version `0.23.4`.
+- Tree-sitter C++ grammar: `tree-sitter/tree-sitter-cpp` commit `c009222808634c1014f82438d4883753516a2c24`, version `0.23.4`.
 - Tree-sitter Odin grammar: `tree-sitter-grammars/tree-sitter-odin` commit `d2ca8efb4487e156a60d5bd6db2598b872629403`, version `1.3.0`.
-- Tree-sitter Kotlin grammar: `fwcd/tree-sitter-kotlin` commit `c8ac3d2627240160b999a2c100de3babbdb8f419`, version `0.4.0`.
+- Tree-sitter Kotlin grammar: `fwcd/tree-sitter-kotlin` commit `d6af96d2e23ef0a8ff5ab512864378cf08fba311`, version `0.4.0`.
 - Tree-sitter Rust grammar: `tree-sitter/tree-sitter-rust` commit `77a3747266f4d621d0757825e6b11edcbf991ca5`, version `0.24.2`.
-- Tree-sitter JavaScript grammar: `tree-sitter/tree-sitter-javascript` commit `44c892e0be055ac465d5eeddae6d3e194424e7de`, version `0.25.0`.
-- Tree-sitter TypeScript and TSX grammars: `tree-sitter/tree-sitter-typescript` commit `f975a621f4e7f532fe322e13c4f79495e0a7b2e7`, version `0.23.2`.
-- Tree-sitter Markdown block and inline grammars: `tree-sitter-grammars/tree-sitter-markdown` commit `c3570720f7f7bbad22fe96603f106276618e0cf5`, version `0.5.3`.
+- Tree-sitter JavaScript grammar: `tree-sitter/tree-sitter-javascript` commit `58404d8cf191d69f2674a8fd507bd5776f46cb11`, version `0.25.0`.
+- Tree-sitter TypeScript and TSX grammars: `tree-sitter/tree-sitter-typescript` commit `75b3874edb2dc714fb1fd77a32013d0f8699989f`, version `0.23.2`.
+- Tree-sitter Markdown block and inline grammars: `tree-sitter-grammars/tree-sitter-markdown` commit `41ff24a6c775492c543b09228aeb98d1cd2b3a0f`, version `0.5.4`.
 
 The build uses tracked Meson wraps plus tracked packagefile Meson build definitions:
 
@@ -35,7 +35,7 @@ The build uses tracked Meson wraps plus tracked packagefile Meson build definiti
 
 ## API notes
 
-Runtime `0.27.0` provides the APIs assumed by the Tree-sitter integration:
+Runtime `0.27.2` provides the APIs assumed by the Tree-sitter integration:
 
 - `ts_parser_parse_with_options` and `TSParseOptions.progress_callback` for parse cancellation.
 - `ts_query_cursor_exec_with_options` and `TSQueryCursorOptions.progress_callback` for query progress/cancellation.
@@ -44,7 +44,7 @@ Runtime `0.27.0` provides the APIs assumed by the Tree-sitter integration:
 Runtime ABI version: `15`.
 Minimum compatible grammar ABI version: `13`.
 Tree-sitter C grammar ABI version: `15`.
-Tree-sitter C++ grammar ABI version: `14`.
+Tree-sitter C++ grammar ABI version: `15`.
 Tree-sitter Odin grammar ABI version: `14`.
 Tree-sitter Kotlin grammar ABI version: `14`.
 Tree-sitter Rust grammar ABI version: `15`.

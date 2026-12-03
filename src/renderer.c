@@ -1070,6 +1070,8 @@ static SDL_Surface *font_load_colr_bitmap(RenFont *font, unsigned int glyph_id, 
 static GlyphMetric *font_load_glyph_metric(RenFont *font, unsigned int glyph_id, unsigned int bitmap_idx) {
   FT_Int32 load_option = font->raster_policy.layout_load_flags;
   int row = glyph_id / GLYPHMAP_COL, col = glyph_id - (row * GLYPHMAP_COL);
+  // FreeType and HarfBuzz can return glyph IDs above 65535; the cache does not hold them
+  if (row >= GLYPHMAP_ROW) return NULL;
   int bitmaps = FONT_BITMAP_COUNT(font);
 
   // we set all 3 subpixel bitmaps at once, so if either of them are missing we should load it with freetype

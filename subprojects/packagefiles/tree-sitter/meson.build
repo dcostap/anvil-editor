@@ -1,4 +1,4 @@
-project('tree-sitter', 'c', version: '0.27.0', license: 'MIT', default_options: ['c_std=c11'])
+project('tree-sitter', 'c', version: '0.27.2', license: 'MIT', default_options: ['c_std=c11'])
 
 cc = meson.get_compiler('c')
 

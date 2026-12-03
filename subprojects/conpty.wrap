@@ -1,7 +1,7 @@
 [wrap-file]
-directory = conpty-1.25.260930003
-source_url = https://api.nuget.org/v3-flatcontainer/microsoft.windows.console.conpty/1.25.260930003/microsoft.windows.console.conpty.1.25.260930003.nupkg
-source_filename = conpty-1.25.260930003.zip
-source_hash = 02b07b349af66d801159bdf9e440d4a1ce78bb951f37fc8609731665afdae7ee
+directory = conpty-1.25.261109001
+source_url = https://api.nuget.org/v3-flatcontainer/microsoft.windows.console.conpty/1.25.261109001/microsoft.windows.console.conpty.1.25.261109001.nupkg
+source_filename = conpty-1.25.261109001.zip
+source_hash = 3d77f535df848e44225c2a8912ac844fecb23f3057732b639f3034b587496f09
 lead_directory_missing = true
 patch_directory = conpty

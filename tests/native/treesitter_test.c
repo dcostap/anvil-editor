@@ -155,7 +155,7 @@ static int test_grammar_load(void) {
   CHECK(ts_language != NULL);
   CHECK(ts_language_abi_version(ts_language) >= TREE_SITTER_MIN_COMPATIBLE_LANGUAGE_VERSION);
   CHECK(ts_language_abi_version(ts_language) <= TREE_SITTER_LANGUAGE_VERSION);
-  CHECK(ts_language_abi_version(ts_language) == 14);
+  CHECK(ts_language_abi_version(ts_language) == 15);
   CHECK_STREQ(language->semantic_version, "0.23.4");
   parser = ts_parser_new();
   CHECK(parser != NULL);

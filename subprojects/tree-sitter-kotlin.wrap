@@ -1,6 +1,6 @@
 [wrap-git]
 url = https://github.com/fwcd/tree-sitter-kotlin.git
-revision = c8ac3d2627240160b999a2c100de3babbdb8f419
+revision = d6af96d2e23ef0a8ff5ab512864378cf08fba311
 patch_directory = tree-sitter-kotlin
 
 [provide]

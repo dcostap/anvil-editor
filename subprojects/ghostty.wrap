@@ -1,6 +1,6 @@
 [wrap-git]
 url = https://github.com/ghostty-org/ghostty.git
-revision = 108cacb17ed8990840cd14abfce43d8ed8503ca1
+revision = 573c4a21e02311ae87844af26b6a7a179f82858e
 depth = 1
 clone-recursive = false
 patch_directory = ghostty
