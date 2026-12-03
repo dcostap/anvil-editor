@@ -3,6 +3,7 @@ rem Prepare MSYS2 for the Anvil build. Callers use "call" so that these variable
 rem   REPO   the repository root
 rem   BASH   the MSYS2 bash executable
 rem A missing MSYS2 is installed with winget. Missing build packages are installed with pacman.
+rem The install upgrades all packages because MSYS2 does not support partial upgrades.
 
 for %%I in ("%~dp0..") do set "REPO=%%~fI"
 if not defined MSYS2_ROOT set "MSYS2_ROOT=C:\msys64"
@@ -22,7 +23,7 @@ if not exist "%BASH%" (
 
 set "ANVIL_PACKAGES=git curl unzip patch mingw-w64-x86_64-gcc mingw-w64-x86_64-ninja mingw-w64-x86_64-cmake mingw-w64-x86_64-pkgconf mingw-w64-x86_64-python mingw-w64-x86_64-meson mingw-w64-x86_64-nasm"
 set "ANVIL_PACKAGES=%ANVIL_PACKAGES% mingw-w64-x86_64-libwebp"
-"%BASH%" -lc "missing=; for p in $ANVIL_PACKAGES; do pacman -Q $p >/dev/null 2>&1 || missing=\"$missing $p\"; done; command -v meson >/dev/null && missing=${missing/ mingw-w64-x86_64-meson/}; [ -z \"$missing\" ] && exit 0; echo \"Installing MSYS2 packages:$missing\"; pacman -Sy --needed --noconfirm $missing"
+"%BASH%" -lc "missing=; for p in $ANVIL_PACKAGES; do pacman -Q $p >/dev/null 2>&1 || missing=\"$missing $p\"; done; command -v meson >/dev/null && missing=${missing/ mingw-w64-x86_64-meson/}; [ -z \"$missing\" ] && exit 0; echo \"Installing MSYS2 packages:$missing\"; pacman -Syu --needed --noconfirm $missing"
 if errorlevel 1 (
   echo Could not install the MSYS2 build packages.
   exit /b 1
