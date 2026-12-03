@@ -83,8 +83,8 @@ static int test_registry(void) {
   const AnvilTSLanguage *inlines = anvil_ts_language_by_id("markdown_inline");
   CHECK(block != NULL);
   CHECK(inlines != NULL);
-  CHECK_STREQ(block->semantic_version, "0.5.3");
-  CHECK_STREQ(inlines->semantic_version, "0.5.3");
+  CHECK_STREQ(block->semantic_version, "0.5.4");
+  CHECK_STREQ(inlines->semantic_version, "0.5.4");
   CHECK(anvil_ts_language_is_compatible(block));
   CHECK(anvil_ts_language_is_compatible(inlines));
   return 0;

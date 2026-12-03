@@ -22,8 +22,8 @@ static const AnvilTSLanguage anvil_ts_languages[] = {
   { "javascript", "0.25.0", tree_sitter_javascript },
   { "typescript", "0.23.2", tree_sitter_typescript },
   { "tsx", "0.23.2", tree_sitter_tsx },
-  { "markdown", "0.5.3", tree_sitter_markdown },
-  { "markdown_inline", "0.5.3", tree_sitter_markdown_inline },
+  { "markdown", "0.5.4", tree_sitter_markdown },
+  { "markdown_inline", "0.5.4", tree_sitter_markdown_inline },
 };
 
 size_t anvil_ts_language_count(void) {
