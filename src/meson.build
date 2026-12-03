@@ -198,7 +198,6 @@ if host_machine.system() == 'windows'
         'd3d11_backend.c',
         d3d11_quad_shader,
         shell_compose_shader,
-        'zig_abi_compat.c',
         'api/terminal_native.c',
         'api/terminal_link.c',
         'ipc_pipe.c',
@@ -213,7 +212,7 @@ if host_machine.system() == 'windows'
         'terminal_contrast.c',
     ]
     terminal_replay_test = executable('terminal_replay_test',
-        '../tests/native/terminal_replay_test.c', 'terminal_model.c', 'terminal_snapshot.c', 'zig_abi_compat.c', 'memory_stats.c',
+        '../tests/native/terminal_replay_test.c', 'terminal_model.c', 'terminal_snapshot.c', 'memory_stats.c',
         dependencies: [ghostty_vt_dep, sdl_dep, sdl_image],
     )
     if embedded_runtime
@@ -530,7 +529,7 @@ test('markdown-vault-index', markdown_vault_index_test, env: anvil_test_env)
 worker_pool_terminal_sources = []
 worker_pool_terminal_deps = []
 if host_machine.system() == 'windows'
-    worker_pool_terminal_sources = ['terminal_model.c', 'terminal_snapshot.c', 'zig_abi_compat.c']
+    worker_pool_terminal_sources = ['terminal_model.c', 'terminal_snapshot.c']
     worker_pool_terminal_deps = [ghostty_vt_dep, sdl_image]
 endif
 worker_pool_test = executable('worker_pool_test',
