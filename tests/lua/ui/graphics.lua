@@ -303,6 +303,14 @@ test.describe("graphics apis", function()
   end)
 
   test.test("saves and loads raster and SVG images", function(context)
+    if PLATFORM == "Windows" then
+      local webp_path = context.temp_root .. PATHSEP .. "sample.webp"
+      -- A black 2-by-1 lossless WebP image.
+      write_file(webp_path, "RIFF\26\0\0\0WEBPVP8L\14\0\0\0/\1\0\0\0\7\16\17\253\15DD\255\3")
+      local webp, err = canvas.load_image(webp_path)
+      test.not_nil(webp, err)
+      test.same({ webp:get_size() }, { 2, 1 })
+    end
     local c = canvas.new(2, 2, {0, 0, 0, 255}, true)
     local png_path = context.temp_root .. PATHSEP .. "sample.png"
     local saved, save_err = c:save_image(png_path)

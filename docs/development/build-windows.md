@@ -29,6 +29,8 @@ The release exe contains a compressed copy of the runtime data. On first run, it
 
 Users only distribute `anvil.exe`. The standalone build runs `tests\gui\smoke\standalone-runtime-test.ps1`.
 
+Windows builds link the MSYS2 WebP libraries into Anvil. No WebP DLL is needed. If a checkout already contains SDL3_image from before this change, run `meson subprojects packagefiles --apply sdl3_image` before rebuilding.
+
 Keep the dev build external-data workflow. Do not embed source data in the dev portable app's executable. The standalone build uses its own `build-windows-x86_64-standalone` directory.
 
 The standalone build needs MSYS2, MinGW64 GCC, Ninja, CMake, Python, Meson, and Zig. `scripts\ensure-zig.sh` downloads the pinned Zig release into `%LOCALAPPDATA%\anvil-build-tools` when it is missing. The build needs network access for this download and for Meson subprojects on a clean machine.

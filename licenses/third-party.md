@@ -38,6 +38,10 @@ See [Mbed TLS license terms](third-party/mbedtls.txt) and [TF-PSA-Crypto license
 
 Anvil uses libpng 1.6.58 and zlib 1.3.2. See [libpng notices](third-party/libpng.txt) and [zlib notices](third-party/zlib.txt).
 
+## libwebp
+
+Windows builds include libwebp from MSYS2. See [libwebp notices](third-party/libwebp.txt).
+
 ## libjpeg-turbo
 
 Anvil uses the libjpeg API from libjpeg-turbo 3.2.0.

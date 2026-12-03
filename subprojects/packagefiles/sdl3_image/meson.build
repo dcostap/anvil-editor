@@ -75,15 +75,20 @@ if host_machine.system() != 'darwin'
   endif
 endif
 
-# WEBP - seems to require more effort since it is not working :-(
-webp_dep = dependency('libwebp', required: false, method: 'pkg-config')
-webpmux_dep = dependency('libwebpmux', required: false, method: 'pkg-config')
-webpdemux_dep = dependency('libwebpdemux', required: false, method: 'pkg-config')
+# The Windows executable includes WebP. It must not depend on codec DLLs.
+bundle_webp = host_machine.system() == 'windows'
+webp_dep = dependency('libwebp', required: bundle_webp, static: bundle_webp, method: 'pkg-config')
+webpmux_dep = dependency('libwebpmux', required: bundle_webp, static: bundle_webp, method: 'pkg-config')
+webpdemux_dep = dependency('libwebpdemux', required: bundle_webp, static: bundle_webp, method: 'pkg-config')
 if webp_dep.found() and webpdemux_dep.found() and webpmux_dep.found()
   img_args += '-DLOAD_WEBP'
-  img_args += '-DLOAD_WEBP_DYNAMIC="@0@webp@1@"'.format(libprefix, libext)
-  img_args += '-DLOAD_WEBPMUX_DYNAMIC="@0@webpmux@1@"'.format(libprefix, libext)
-  img_args += '-DLOAD_WEBPDEMUX_DYNAMIC="@0@webpdemux@1@"'.format(libprefix, libext)
+  if bundle_webp
+    img_dependencies += [webpmux_dep, webpdemux_dep, webp_dep]
+  else
+    img_args += '-DLOAD_WEBP_DYNAMIC="@0@webp@1@"'.format(libprefix, libext)
+    img_args += '-DLOAD_WEBPMUX_DYNAMIC="@0@webpmux@1@"'.format(libprefix, libext)
+    img_args += '-DLOAD_WEBPDEMUX_DYNAMIC="@0@webpdemux@1@"'.format(libprefix, libext)
+  endif
 endif
 
 # XCF
