@@ -348,6 +348,7 @@ if not get_option('source-only')
     tree_sitter_dep = subproject('tree-sitter',
         default_options: default_fallback_options + ['default_library=static']
     ).get_variable('tree_sitter_dep')
+    anvil_cargs += '-DANVIL_TREE_SITTER_RUNTIME_VERSION="@0@"'.format(tree_sitter_dep.version())
     tree_sitter_c_dep = subproject('tree-sitter-c',
         default_options: default_fallback_options + ['default_library=static']
     ).get_variable('tree_sitter_c_dep')

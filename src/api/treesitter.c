@@ -15,10 +15,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#ifndef ANVIL_TREE_SITTER_RUNTIME_VERSION
-#define ANVIL_TREE_SITTER_RUNTIME_VERSION "0.27.0"
-#endif
-
 #define API_TYPE_TREESITTER_QUERY "TreeSitterQuery"
 #define API_TYPE_TREESITTER_STATE "TreeSitterBufferState"
 #define API_TYPE_MARKDOWN_TREE "MarkdownTree"
