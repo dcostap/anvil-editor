@@ -2495,6 +2495,12 @@ command.add(function(view, point)
   return view and point and point.path and not fs.machine
 end, {
   ["terminal:open_link_in_anvil"] = function(view, point) open_location(view, point) end,
+  ["terminal:open_folder_in_explorer"] = function(_, point)
+    local info = text_poi_locations.file_info(point.path)
+    if not info or info.type ~= "dir" or not common.open_in_system(point.path) then
+      core.warn("Could not open folder %s", point.path)
+    end
+  end,
   ["terminal:open_link_in_default_app"] = function(_, point, choose_app)
     if not system_link.can_run_program(point.path) and not system_link.open(point.path, choose_app) then
       core.warn("Could not open %s with the default app", point.path)
@@ -2509,21 +2515,27 @@ end, {
 local function file_link_items(view, point, right_click)
   if fs.machine or not point or not point.path then return end
   local path = point.path
-  local image = image_formats.is_supported(path)
-  if image and not right_click then return end
   local info = text_poi_locations.file_info(path)
-  if not info or info.type ~= "file" then return end
+  if not info or (info.type ~= "file" and info.type ~= "dir") then return end
+  local folder = info.type == "dir"
+  local image = not folder and image_formats.is_supported(path)
+  if image and not right_click then return end
+  local items = { { heading = path:match("([^/\\]+)[/\\]*$") or path, icon = folder and link_menu.icons.folder or link_menu.icons.file }, "-" }
+  local args = { view, point }
+  local function add(label, icon, name, arguments)
+    items[#items + 1] = { label = label, icon = link_menu.icons[icon], command = "terminal:" .. name, args = arguments or args }
+  end
+  if folder then
+    add("Open in Anvil File Tree", "file_tree", "open_link_in_anvil")
+    add("Open in OS File Explorer", "folder", "open_folder_in_explorer")
+    return items
+  end
   local ext = (path:match("%.([^./\\]+)$") or ""):lower()
   local text = point.heading or point.target_line or require("core.syntax").find(path)
   for _, kind in ipairs(config.plugins.file_types.types) do
     for _, extension in ipairs(kind.extensions) do
       if extension:lower() == ext then text = true end
     end
-  end
-  local items = { { heading = path:match("[^/\\]+$") or path, icon = link_menu.icons.file }, "-" }
-  local args = { view, point }
-  local function add(label, icon, name, arguments)
-    items[#items + 1] = { label = label, icon = link_menu.icons[icon], command = "terminal:" .. name, args = arguments or args }
   end
   local function default_app()
     local name = system.default_app_name and system.default_app_name("." .. ext)
@@ -2540,7 +2552,7 @@ local function file_link_items(view, point, right_click)
       "open_file", "open_link_in_anvil")
   end
   if external and not external_first then default_app() end
-  add("Show in File Explorer", "reveal", "show_link_in_folder")
+  add("Show in OS File Explorer", "reveal", "show_link_in_folder")
   return items
 end
 

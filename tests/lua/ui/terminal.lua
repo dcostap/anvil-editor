@@ -1993,7 +1993,7 @@ test.describe("Terminal View", function()
     end
     app = "CAD Viewer"
     click()
-    test.same(menu.labels(), { "drawing.dwg", "-", "Open with CAD Viewer", "Show in File Explorer" })
+    test.same(menu.labels(), { "drawing.dwg", "-", "Open with CAD Viewer", "Show in OS File Explorer" })
     test.equal(menu.selected_label(), "Open with CAD Viewer")
     test.is_nil(opened)
     test.ok(menu.choose("Open with CAD Viewer"))
@@ -2003,18 +2003,18 @@ test.describe("Terminal View", function()
     test.ok(menu.choose("Choose an app…"))
     test.ok(chooser)
     click()
-    test.ok(menu.choose("Show in File Explorer"))
+    test.ok(menu.choose("Show in OS File Explorer"))
     test.ok(common.path_equals(revealed, path))
     assert(io.open(context.link_folder .. PATHSEP .. "notes.txt", "wb")):close()
     view.session.hyperlink_uri = "notes.txt"
     system.default_app_name = function() return "anvil.exe" end
     click()
-    test.same(menu.labels(), { "notes.txt", "-", "Open in Anvil", "Show in File Explorer" })
+    test.same(menu.labels(), { "notes.txt", "-", "Open in Anvil", "Show in OS File Explorer" })
     menu.close()
     assert(io.open(context.link_folder .. PATHSEP .. "task.exe", "wb")):close()
     view.session.hyperlink_uri = "task.exe"
     click()
-    test.same(menu.labels(), { "task.exe", "-", "Show in File Explorer" })
+    test.same(menu.labels(), { "task.exe", "-", "Show in OS File Explorer" })
   end)
 
   test.it("opens a Markdown heading from a Terminal link and its Text Capture", function(context)
@@ -2099,7 +2099,7 @@ test.describe("Terminal View", function()
     test.ok(view:get_activity() > 1)
   end)
 
-  test.it("opens a folder hyperlink in a File Tree with a normal click", function(context)
+  test.it("offers Anvil File Tree and OS File Explorer for folder links", function(context)
     context.link_cwd = system.getcwd()
     context.link_folder = USERDIR .. PATHSEP .. "terminal-folder-link"
     local path = context.link_folder .. PATHSEP .. "linked folder"
@@ -2119,6 +2119,18 @@ test.describe("Terminal View", function()
       test.ok(view.link_tooltip and common.path_equals(view.link_tooltip.text, path))
       view:on_mouse_pressed("left", 7, 7)
       view:on_mouse_released("left", 7, 7)
+      local menu = require "core.context_menu"
+      test.equal(core.active_view, view)
+      test.same(menu.labels(), { "linked folder", "-", "Open in Anvil File Tree", "Open in OS File Explorer" })
+      context.shell_actions = { system.default_app_name, system.open_in_system, system.show_in_folder }
+      local opened
+      system.open_in_system = function(target) opened = target; return true end
+      test.ok(menu.choose("Open in OS File Explorer"))
+      system.open_in_system = context.shell_actions[2]
+      test.ok(common.path_equals(opened, path))
+      view:on_mouse_pressed("left", 7, 7)
+      view:on_mouse_released("left", 7, 7)
+      test.ok(menu.choose("Open in Anvil File Tree"))
       local tree = core.active_view
       test.ok(tree ~= view and tree.root_dir, "a folder link must open a File Tree")
       test.ok(common.path_equals(tree.root_dir, path))
