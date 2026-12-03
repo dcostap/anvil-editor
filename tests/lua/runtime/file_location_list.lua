@@ -55,6 +55,13 @@ test.describe("File location lists", function()
     test.equal(status, "empty")
   end)
 
+  test.it("distinguishes a plain file link from a link to line one", function(context)
+    local candidates = locations.extract_candidates("a.lua\na.lua:1", nil, { plain_paths = true })
+    local data = list.decode(list.encode(list.new(candidates, context.root, "terminal-location")))
+    test.is_nil(list.point(data, 1).target_line)
+    test.equal(list.point(data, 2).target_line, 1)
+  end)
+
   test.it("orders equal positions by range and keeps each label", function(context)
     local data = list.new({ candidate("long", 20), candidate("short", 10) }, context.root, "test-location")
     test.equal(list.point(data, 1).label, "short")

@@ -1251,9 +1251,10 @@ end
 ---Open the given resource using the system launcher.
 ---The resource can be an url, file or directory in most cases...
 ---@param resource string
+---@param choose_app? boolean Show the Windows app chooser instead of using the default app.
 ---@return boolean success
-function common.open_in_system(resource)
-  if system.open_in_system then return system.open_in_system(resource) end
+function common.open_in_system(resource, choose_app)
+  if system.open_in_system then return system.open_in_system(resource, choose_app) end
   -- Detect platforms
   local function detect_platform()
     if PLATFORM:lower():find("unknown", 1, true) then

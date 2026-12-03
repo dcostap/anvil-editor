@@ -233,6 +233,7 @@ if host_machine.system() == 'windows'
     anvil_deps += cc.find_library('dxgi', required: true)
     anvil_deps += cc.find_library('dxguid', required: true)
     anvil_deps += cc.find_library('shell32', required: true)
+    anvil_deps += cc.find_library('shlwapi', required: true)
     anvil_deps += cc.find_library('ole32', required: true)
     anvil_deps += cc.find_library('uuid', required: true)
     anvil_deps += cc.find_library('crypt32', required: true)

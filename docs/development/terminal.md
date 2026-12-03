@@ -32,7 +32,11 @@ Run `ui/terminal.lua` after changes.
 
 A Terminal Text Capture keeps the Terminal's OSC 8 links (`links` in `session:text_capture()`, one list for each line). Its links are these OSC 8 links, plain URLs, and the file locations that the worker finds when the capture opens. They do not overlap, in that order of priority.
 
-A link shows the hand cursor, the hover background and its target, as in the Terminal View. A click opens it; a drag from it selects text. Point of Interest Activation opens the link at the caret, and Point of Interest navigation moves through all links.
+A link shows the hand cursor, the hover background and its target, as in the Terminal View. A drag from a link selects text. Point of Interest Activation opens the link at the caret, and Point of Interest navigation moves through all links.
+
+In both Views, clicking a local file link shows its actions. Text files with a recognized type or target line offer **Open in Anvil**. For HTML, the default app comes first unless the link specifies a line. Windows supplies the app name for the file extension. **Choose an app…** opens the Windows app chooser if no name is available. Known executable and script types have no external open action. **Show in File Explorer** selects the file in its folder.
+
+A supported local image still opens directly in the Image Overlay. Right-click its file link for the other actions. In a live Terminal, right-click still copies an existing selection first. Web links, folders, Machine files, and keyboard navigation retain their direct actions.
 
 Remote POI Navigation uses only the file locations. Run `ui/terminal.lua` and `runtime/terminal_native.lua` after changes.
 

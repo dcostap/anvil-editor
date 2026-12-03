@@ -28,7 +28,7 @@ Image loads accept files up to 256 MiB and decoded images up to 64 Mi pixels. PN
 
 Markdown and Terminal links share the URI scheme rule in `core.system_link`: only `http`, `https`, `mailto` and `file` are allowed. Markdown attachments and absolute file links use the same system-opening check, inside or outside the vault. File URIs are decoded before the check.
 
-System opening asks before known program, script, installer and shortcut file types. Cancel is the default, and approval applies only to that activation. This check is not a sandbox for external apps or custom file associations. Terminal file links still open through the editor, including its binary-file dialog.
+System opening asks before known program, script, installer and shortcut file types. Cancel is the default, and approval applies only to that activation. This check is not a sandbox for external apps or custom file associations. [Terminal file links](terminal.md) offer file actions on click instead.
 
 Live Preview resolves the destination file again on activation. Heading and block positions come from the loaded Buffer, not the disk index. Activation waits for loading to finish and retains the Buffer during resolution. It reuses complete current Buffer facts or parses that note on a native worker. Vault indexing size limits do not limit explicit navigation.
 

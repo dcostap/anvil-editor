@@ -211,6 +211,10 @@ test.describe("Terminal View", function()
   end)
 
   test.after_each(function(context)
+    require("core.context_menu").close()
+    if context.shell_actions then
+      system.default_app_name, system.open_in_system, system.show_in_folder = table.unpack(context.shell_actions)
+    end
     if context.get_file_info then system.get_file_info = context.get_file_info end
     require("core.image_overlay").close()
     if context.previous_time then system.get_time = context.previous_time end
@@ -1958,6 +1962,7 @@ test.describe("Terminal View", function()
       test.same({ point.col, point.end_col, point.row }, { 9, 16, 0 })
       view:on_mouse_pressed("left", x, y)
       view:on_mouse_released("left", x, y)
+      test.ok(require("core.context_menu").choose("Open in Anvil"))
       context.link_buffer = core.active_view.buffer
       test.ok(core.active_view.buffer)
       test.ok(common.path_equals(core.active_view.buffer.abs_filename, path))
@@ -1966,6 +1971,43 @@ test.describe("Terminal View", function()
     for _, event in ipairs(session.mouse_events) do test.equal(event[1], "motion") end
     session.hyperlink = function() return path .. "%00" end
     test.equal(view:point_of_interest_at(10, 0, true), nil, "decoded controls are not file paths")
+  end)
+
+  test.it("offers the associated app or app chooser for a local drawing without launching on click", function(context)
+    context.link_cwd = system.getcwd()
+    context.link_folder = USERDIR .. PATHSEP .. "terminal-drawing-link"
+    test.ok(common.mkdirp(context.link_folder))
+    local path = context.link_folder .. PATHSEP .. "drawing.dwg"
+    assert(io.open(path, "wb")):close()
+    local view = terminal.open { cwd = context.link_folder, focus = true }
+    local menu = require "core.context_menu"
+    context.shell_actions = { system.default_app_name, system.open_in_system, system.show_in_folder }
+    local opened, chooser, revealed, app
+    system.default_app_name = function(ext) if ext == ".dwg" then return app end end
+    system.open_in_system = function(file, choose) opened, chooser = file, choose; return true end
+    system.show_in_folder = function(file) revealed = file; return true end
+    view.session.hyperlink_uri = "drawing.dwg"
+    local function click()
+      view:on_mouse_pressed("left", 7, 7)
+      view:on_mouse_released("left", 7, 7)
+    end
+    app = "CAD Viewer"
+    click()
+    test.same(menu.labels(), { "Open with CAD Viewer", "Show in File Explorer" })
+    test.is_nil(opened)
+    test.ok(menu.choose("Open with CAD Viewer"))
+    test.ok(common.path_equals(opened, path) and not chooser)
+    app = nil
+    click()
+    test.ok(menu.choose("Choose an app…"))
+    test.ok(chooser)
+    click()
+    test.ok(menu.choose("Show in File Explorer"))
+    test.ok(common.path_equals(revealed, path))
+    assert(io.open(context.link_folder .. PATHSEP .. "task.exe", "wb")):close()
+    view.session.hyperlink_uri = "task.exe"
+    click()
+    test.same(menu.labels(), { "Show in File Explorer" })
   end)
 
   test.it("opens a Markdown heading from a Terminal link and its Text Capture", function(context)
@@ -1981,6 +2023,8 @@ test.describe("Terminal View", function()
     local uri = "README.md#known-failures"
     view.session.hyperlink = function(_, col, row) if row == 0 and col < 5 then return uri end end
     local function check_destination(line)
+      local menu = require "core.context_menu"
+      if menu.is_open() then test.ok(menu.choose("Open in Anvil")) end
       local deadline = system.get_time() + 5
       repeat
         local editor = pane.current_view
@@ -2146,6 +2190,12 @@ test.describe("Terminal View", function()
       test.same({ overlay.get_view().image:get_size() }, { 80, 40 })
       test.equal(core.active_view, view)
       test.equal(pane.current_view, view)
+      overlay.close()
+      view:on_mouse_pressed("right", 7, 7)
+      local menu = require "core.context_menu"
+      test.ok(menu.is_open())
+      test.ok(menu.choose("Open in Anvil"))
+      test.ok(overlay.is_open())
       overlay.close()
     end
   end)
@@ -2510,9 +2560,12 @@ test.describe("Terminal View", function()
     view:on_mouse_released("left", x, y)
     keymap.modkeys.ctrl = false
 
+    local chose_line = require("core.context_menu").choose("Open at line 12 in Anvil")
+
     core.open_file = previous_open
     system.get_file_info = previous_info
     test.equal(opened_without_ctrl, nil)
+    test.ok(chose_line)
     test.ok(opened)
     test.ok(common.path_equals(opened.path, target))
     test.equal(opened.options.line, 12)

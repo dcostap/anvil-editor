@@ -15,8 +15,13 @@ end
 local executable_extensions = {}
 for extension in ("exe com bat cmd scr pif msi msp mst cpl msc hta js jse vbs vbe vb wsf wsh wsc sct "
   .. "ps1 ps1xml ps2 ps2xml psc1 psc2 reg inf ins isp lnk url application appref-ms gadget chm jar "
-  .. "sh bash desktop command workflow run py pyw pl rb lua"):gmatch("%S+") do
+  .. "sh bash desktop command workflow run py pyw pl rb lua psm1 mjs cjs"):gmatch("%S+") do
   executable_extensions[extension] = true
+end
+
+function system_link.can_run_program(path)
+  local extension = path:gsub("[ .]+$", ""):match("%.([^./\\]+)$")
+  return extension and executable_extensions[extension:lower()] == true
 end
 
 local function file_path(uri)
@@ -32,7 +37,7 @@ local function file_path(uri)
 end
 
 -- Return true when opened or when confirmation is pending. Never remember approval for later links.
-function system_link.open(target)
+function system_link.open(target, choose_app)
   if type(target) ~= "string" or target == "" or #target > 32768 or target:find("[%z%c]") then return false end
   local scheme = system_link.scheme(target)
   -- In a Project on a Machine, a localhost link names the Machine. It opens through a port forward.
@@ -57,8 +62,7 @@ function system_link.open(target)
   end
   local info = system.get_file_info(path)
   if not info or (info.type ~= "file" and info.type ~= "dir") then return false end
-  local extension = (path:match("%.([^./\\]+)$") or ""):lower()
-  if info.type == "file" and executable_extensions[extension] then
+  if info.type == "file" and system_link.can_run_program(path) then
     local core = require "core"
     core.nag_view:show("Open Executable File", string.format("This link can run a program:\n%s\n\nOpen it?", path), {
       { text = "Cancel", action = "cancel", default_yes = true, default_no = true },
@@ -70,7 +74,7 @@ function system_link.open(target)
     end)
     return true
   end
-  return common.open_in_system(path)
+  return common.open_in_system(path, choose_app)
 end
 
 return system_link

@@ -96,11 +96,11 @@ local function add_candidate(
   if #list >= limit then return end
   path = clean_path(path)
   if path == "" or (is_uri_like_path(path) and not uri.is_file_uri(path)) then return end
-  target_line = math.max(1, math.floor(tonumber(target_line) or 1))
-  target_col = math.max(1, math.floor(tonumber(target_col) or 1))
+  target_line = target_line and math.max(1, math.floor(tonumber(target_line) or 1))
+  target_col = target_col and math.max(1, math.floor(tonumber(target_col) or 1))
   -- Columns come directly from string matching and are already valid offsets.
   local key = line_no .. "\0" .. col1 .. "\0" .. col2 .. "\0"
-    .. path .. "\0" .. target_line .. "\0" .. target_col
+    .. path .. "\0" .. (target_line or "") .. "\0" .. (target_col or "")
   if seen[key] then return end
   seen[key] = true
   list[#list + 1] = {
@@ -327,7 +327,7 @@ local function add_plain_paths(list, seen, limit, line, line_no, first_candidate
   for first, quote, path, last in line:gmatch("()([\"'`])(.-)%2()") do
     ranges[#ranges + 1] = { col = first, col2 = last }
     if not may_have_location(path) then
-      add_candidate(list, seen, limit, line_no, first + 1, last - 1, path, 1, 1)
+      add_candidate(list, seen, limit, line_no, first + 1, last - 1, path)
     end
     if #list >= limit then return end
   end
@@ -338,7 +338,7 @@ local function add_plain_paths(list, seen, limit, line, line_no, first_candidate
     local range = ranges[index]
     if not range or range.col >= last then
       path = path:gsub("^[%(%[]+", ""):gsub("[%]%),;]+$", "")
-      add_candidate(list, seen, limit, line_no, first, last, path, 1, 1)
+      add_candidate(list, seen, limit, line_no, first, last, path)
     end
     if #list >= limit then return end
   end

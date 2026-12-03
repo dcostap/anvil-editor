@@ -2489,6 +2489,65 @@ function TerminalView:activate_point_of_interest(point, opts)
   return open_location(self, point, opts)
 end
 
+local link_menu = require "core.context_menu"
+
+command.add(function(view, point)
+  return view and point and point.path and not fs.machine
+end, {
+  ["terminal:open_link_in_anvil"] = function(view, point) open_location(view, point) end,
+  ["terminal:open_link_in_default_app"] = function(_, point, choose_app)
+    if not system_link.can_run_program(point.path) and not system_link.open(point.path, choose_app) then
+      core.warn("Could not open %s with the default app", point.path)
+    end
+  end,
+  ["terminal:show_link_in_folder"] = function(_, point)
+    if not common.show_in_folder(point.path) then core.warn("Could not show %s in its folder", point.path) end
+  end,
+})
+
+-- Build actions from the resolved target, not the label printed by the program.
+local function file_link_items(view, point, right_click)
+  if fs.machine or not point or not point.path then return end
+  local path = point.path
+  local image = image_formats.is_supported(path)
+  if image and not right_click then return end
+  local info = text_poi_locations.file_info(path)
+  if not info or info.type ~= "file" then return end
+  local ext = (path:match("%.([^./\\]+)$") or ""):lower()
+  local text = point.heading or point.target_line or require("core.syntax").find(path)
+  for _, kind in ipairs(config.plugins.file_types.types) do
+    for _, extension in ipairs(kind.extensions) do
+      if extension:lower() == ext then text = true end
+    end
+  end
+  local items, args = {}, { view, point }
+  local function add(label, icon, name, arguments)
+    items[#items + 1] = { label = label, icon = link_menu.icons[icon], command = "terminal:" .. name, args = arguments or args }
+  end
+  local function default_app()
+    local name = system.default_app_name and system.default_app_name("." .. ext)
+    local choose = system.default_app_name and not name
+    local label = name and ("Open with " .. name) or (choose and "Choose an app…" or "Open with default app")
+    add(label, "open", "open_link_in_default_app", { view, point, choose })
+  end
+  local external = not system_link.can_run_program(path)
+  local external_first = not point.target_line and (ext == "html" or ext == "htm")
+  if external and external_first then default_app() end
+  if text or image then
+    add(point.target_line and ("Open at line %d in Anvil"):format(point.target_line) or "Open in Anvil",
+      "open_file", "open_link_in_anvil")
+  end
+  if external and not external_first then default_app() end
+  add("Show in File Explorer", "reveal", "show_link_in_folder")
+  return items
+end
+
+local function click_link(view, point, x, y)
+  local items = file_link_items(view, point, false)
+  if items then return link_menu.open(x, y, items) end
+  return view:activate_point_of_interest(point)
+end
+
 require("core.poi").add_activation_provider("terminal-cursor", {
   point_at_caret = function(_, view)
     if not view:is(TerminalView) or not view.session then return nil end
@@ -2599,7 +2658,7 @@ function TerminalTextCaptureView:get_point_of_interest_at(line, col)
   return trailing, true
 end
 
-function TerminalTextCaptureView:activate_point_of_interest(point, opts)
+function TerminalTextCaptureView:activate_point_of_interest(point, opts, x, y)
   if point.uri then
     local target = hyperlink_point(self, point.uri, capture_root)
     if not target then
@@ -2609,12 +2668,23 @@ function TerminalTextCaptureView:activate_point_of_interest(point, opts)
     if target.uri then return system_link.open(target.uri) end
     point = target
   end
+  if x then
+    local items = file_link_items(self, point, false)
+    if items then return link_menu.open(x, y, items) end
+  end
   return open_location(self, point, opts)
 end
 
 function TerminalTextCaptureView:link_at_position(x, y)
   local hit = self:get_render_fragment_at_position(x, y)
   return hit and hit.fragment.capture_link
+end
+
+function TerminalTextCaptureView:context_menu(x, y)
+  local link = x and self:link_at_position(x, y)
+  if link and link.uri then link = hyperlink_point(self, link.uri, capture_root) end
+  return file_link_items(self, link, true)
+    or TerminalTextCaptureView.super.context_menu(self, x, y)
 end
 
 function TerminalTextCaptureView:on_mouse_moved(x, y, ...)
@@ -2644,7 +2714,7 @@ function TerminalTextCaptureView:on_mouse_released(button, x, y, ...)
   local handled = TerminalTextCaptureView.super.on_mouse_released(self, button, x, y, ...)
   if link and button == "left" and not self.buffer:has_selection()
       and self:link_at_position(x, y) == link then
-    local opened = self:activate_point_of_interest(link)
+    local opened = self:activate_point_of_interest(link, nil, x, y)
     core.log_quiet("Terminal Text Capture link %s: %s", opened and "opened" or "failed",
       link_target_text(link))
   end
@@ -2693,6 +2763,8 @@ function TerminalView:on_mouse_pressed(button, x, y, clicks)
       self:refresh_snapshot()
       return true
     end
+    local items = file_link_items(self, self:mouse_point_at(x, y), true)
+    if items then return link_menu.open(x, y, items, { button = "right" }) end
     if not (self.snapshot and self.snapshot.mouse_tracking) or keymap.modkeys.shift then
       local pasted = self:paste(system.get_clipboard())
       self.right_click_handled = true
@@ -2819,7 +2891,7 @@ function TerminalView:on_mouse_released(button, x, y)
     local target = gesture.point
     if inside and not gesture.cancelled and col == gesture.col and row == gesture.row
         and same_point(point, target) then
-      local opened = self:activate_point_of_interest(target)
+      local opened = click_link(self, target, x, y)
       core.log_quiet("Terminal target %s: %s", opened and "opened" or "failed",
         target.image and "image" or target.uri or target.path)
     end

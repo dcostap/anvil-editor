@@ -39,6 +39,7 @@
   #include <windows.h>
   #include <shellapi.h>
   #include <shlobj.h>
+  #include <shlwapi.h>
   #include <fileapi.h>
   #include <psapi.h>
   #include "../utfconv.h"
@@ -2128,6 +2129,23 @@ static int f_exec(lua_State *L) {
 }
 
 #ifdef _WIN32
+// Ask about an extension, not a file. This does not open the target.
+static int f_default_app_name(lua_State *L) {
+  LPWSTR extension = utfconv_utf8towc(luaL_checkstring(L, 1));
+  WCHAR name[512];
+  DWORD length = sizeof(name) / sizeof(*name);
+  HRESULT hr = extension && extension[0] == L'.' ? AssocQueryStringW(ASSOCF_INIT_IGNOREUNKNOWN,
+    ASSOCSTR_FRIENDLYAPPNAME, extension, L"open", name, &length) : E_FAIL;
+  SDL_free(extension);
+  if (hr == S_OK && length > 1) {
+    char *text = utfconv_wctoutf8(name);
+    lua_pushstring(L, text);
+    SDL_free(text);
+    return 1;
+  }
+  return 0;
+}
+
 static int f_open_in_system(lua_State *L) {
   const char *resource = luaL_checkstring(L, 1);
   LPWSTR wide = utfconv_utf8towc(resource);
@@ -2135,9 +2153,18 @@ static int f_open_in_system(lua_State *L) {
     lua_pushboolean(L, false);
     return 1;
   }
-  HINSTANCE result = ShellExecuteW(NULL, L"open", wide, NULL, NULL, SW_SHOWNORMAL);
+  BOOL opened;
+  if (lua_toboolean(L, 2)) {
+    HRESULT com = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    OPENASINFO info = { wide, NULL, OAIF_EXEC | OAIF_ALLOW_REGISTRATION };
+    HRESULT hr = SHOpenWithDialog(NULL, &info);
+    if (SUCCEEDED(com)) CoUninitialize();
+    opened = SUCCEEDED(hr) || hr == HRESULT_FROM_WIN32(ERROR_CANCELLED);
+  } else {
+    opened = (INT_PTR)ShellExecuteW(NULL, L"open", wide, NULL, NULL, SW_SHOWNORMAL) > 32;
+  }
   SDL_free(wide);
-  lua_pushboolean(L, (INT_PTR)result > 32);
+  lua_pushboolean(L, opened);
   return 1;
 }
 
@@ -3413,6 +3440,7 @@ static const luaL_Reg lib[] = {
   { "exec",                  f_exec                  },
 #ifdef _WIN32
   { "open_in_system",        f_open_in_system        },
+  { "default_app_name",      f_default_app_name      },
   { "show_in_folder",        f_show_in_folder        },
   { "get_registry_values",   f_get_registry_values   },
   { "set_registry_value",    f_set_registry_value    },
