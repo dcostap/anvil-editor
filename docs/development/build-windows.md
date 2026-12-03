@@ -235,7 +235,7 @@ Current Anvil Ghostty patch:
 
 `subprojects/ghostty.wrap` pins libghostty-vt 1.0.2 (`vt-1.0.2`), which needs Zig 0.17.0 or later. `scripts/ensure-zig.sh` pins Zig 0.17.1. Library releases use `vt-*` tags, separate from Ghostty app releases.
 
-`packagefiles/ghostty/build-vt.sh` builds Ghostty for the GNU ABI. Ghostty defaults to the MSVC ABI on Windows, where `long double` is 64-bit. Its bundled compiler-rt then defines `log2l`, `exp2l`, and `fmodl` with that ABI. MinGW's linker uses them in place of MinGW's 80-bit functions, and `pow` returns NaN for exponents that are not integers. `ui/imageview.lua` fails when this happens.
+`packagefiles/ghostty/build-vt.sh` builds Ghostty for the GNU ABI. Ghostty defaults to the MSVC ABI on Windows, where `long double` is 64-bit. Its bundled compiler-rt then defines `log2l`, `exp2l`, and `fmodl` with that ABI. MinGW's linker uses them in place of MinGW's 80-bit functions, and `pow` returns NaN for exponents that are not integers. `ui/imageview.lua` fails when this happens. The script also selects the baseline CPU, so the standalone release does not need the build machine's AVX support.
 
 - `subprojects/packagefiles/ghostty-semantic-prompt-fresh-line-option.patch`
 - listed by `diff_files` in `subprojects/ghostty.wrap`
