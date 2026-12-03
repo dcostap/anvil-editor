@@ -2527,6 +2527,7 @@ local function file_link_items(view, point, right_click)
   end
   local function default_app()
     local name = system.default_app_name and system.default_app_name("." .. ext)
+    if (text or image) and name and name:lower():gsub("%.exe$", "") == "anvil" then return end
     local choose = system.default_app_name and not name
     local label = name and ("Open with " .. name) or (choose and "Choose an app…" or "Open with default app")
     add(label, "open", "open_link_in_default_app", { view, point, choose })

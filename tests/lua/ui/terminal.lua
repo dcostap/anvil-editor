@@ -2005,6 +2005,12 @@ test.describe("Terminal View", function()
     click()
     test.ok(menu.choose("Show in File Explorer"))
     test.ok(common.path_equals(revealed, path))
+    assert(io.open(context.link_folder .. PATHSEP .. "notes.txt", "wb")):close()
+    view.session.hyperlink_uri = "notes.txt"
+    system.default_app_name = function() return "anvil.exe" end
+    click()
+    test.same(menu.labels(), { "notes.txt", "-", "Open in Anvil", "Show in File Explorer" })
+    menu.close()
     assert(io.open(context.link_folder .. PATHSEP .. "task.exe", "wb")):close()
     view.session.hyperlink_uri = "task.exe"
     click()
