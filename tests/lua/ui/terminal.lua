@@ -1993,7 +1993,8 @@ test.describe("Terminal View", function()
     end
     app = "CAD Viewer"
     click()
-    test.same(menu.labels(), { "Open with CAD Viewer", "Show in File Explorer" })
+    test.same(menu.labels(), { "drawing.dwg", "-", "Open with CAD Viewer", "Show in File Explorer" })
+    test.equal(menu.selected_label(), "Open with CAD Viewer")
     test.is_nil(opened)
     test.ok(menu.choose("Open with CAD Viewer"))
     test.ok(common.path_equals(opened, path) and not chooser)
@@ -2007,7 +2008,7 @@ test.describe("Terminal View", function()
     assert(io.open(context.link_folder .. PATHSEP .. "task.exe", "wb")):close()
     view.session.hyperlink_uri = "task.exe"
     click()
-    test.same(menu.labels(), { "Show in File Explorer" })
+    test.same(menu.labels(), { "task.exe", "-", "Show in File Explorer" })
   end)
 
   test.it("opens a Markdown heading from a Terminal link and its Text Capture", function(context)

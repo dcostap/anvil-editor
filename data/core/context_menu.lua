@@ -19,6 +19,7 @@ local LineInput = require "core.line_input"
 ---  `command` a command name, or a list of names; the first valid one runs
 ---  `args`    arguments for the command and its predicate
 ---  `items`   a submenu instead of a command
+---  `heading` text that identifies the target; the user cannot select it
 ---  `show_disabled` shows the item dim when no command can run, instead of leaving it out
 ---
 ---Typed text filters the menu with a fuzzy query, also the items of submenus.
@@ -118,6 +119,8 @@ local function resolve(items)
   for _, item in ipairs(items or {}) do
     if item == "-" then
       if #rows > 0 and not rows[#rows].separator then rows[#rows + 1] = { separator = true } end
+    elseif item.heading then
+      rows[#rows + 1] = { label = item.heading, icon = item.icon, disabled = true }
     elseif item.items then
       local children = resolve(item.items)
       if #children > 0 then rows[#rows + 1] = { label = item.label, icon = item.icon, items = children } end
@@ -330,7 +333,7 @@ function context_menu.choose(label)
   if not state then return false end
   local depth = #state.levels
   for index, row in ipairs(state.levels[depth].rows) do
-    if row.label == label then
+    if row.label == label and selectable(row) then
       activate(depth, index)
       return true
     end

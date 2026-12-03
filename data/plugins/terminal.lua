@@ -2520,7 +2520,8 @@ local function file_link_items(view, point, right_click)
       if extension:lower() == ext then text = true end
     end
   end
-  local items, args = {}, { view, point }
+  local items = { { heading = path:match("[^/\\]+$") or path, icon = link_menu.icons.file }, "-" }
+  local args = { view, point }
   local function add(label, icon, name, arguments)
     items[#items + 1] = { label = label, icon = link_menu.icons[icon], command = "terminal:" .. name, args = arguments or args }
   end
