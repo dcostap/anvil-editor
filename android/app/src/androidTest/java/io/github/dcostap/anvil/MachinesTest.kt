@@ -6,8 +6,11 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -35,22 +38,52 @@ class MachinesTest {
     private val port = arguments.getString("port")
 
     // The Machine that the app pairs with is this test's socket. The test reads each request and writes each reply.
-    private inner class FakeMachine(private val socket: java.net.Socket) {
-        private val input = DataInputStream(socket.getInputStream())
+    private class Request(val id: Int, val method: String, val params: JSONObject)
 
-        fun request(method: String): Int {
-            rule.waitUntil(30_000) { input.available() >= 13 }
-            assertEquals(MachineFrames.REQUEST, input.readUnsignedByte())
-            val id = input.readInt()
-            val json = ByteArray(input.readInt())
-            assertEquals(0, input.readInt()); input.readFully(json)
-            assertEquals(method, JSONObject(String(json)).getString("method"))
-            return id
+    private inner class FakeMachine(private val socket: java.net.Socket) {
+        // Replies to methods that the app repeats, such as the session list. The reader answers them at once.
+        val repeated = java.util.concurrent.ConcurrentHashMap<String, String>()
+        private val queue = java.util.concurrent.LinkedBlockingQueue<Request>()
+        var params = JSONObject()
+
+        init {
+            Thread {
+                val input = DataInputStream(socket.getInputStream())
+                try {
+                    while (true) {
+                        assertEquals(MachineFrames.REQUEST, input.readUnsignedByte())
+                        val id = input.readInt()
+                        val json = ByteArray(input.readInt())
+                        val bytes = input.readInt()
+                        input.readFully(json); input.skipBytes(bytes)
+                        val body = JSONObject(String(json))
+                        val method = body.getString("method")
+                        val answer = repeated[method]
+                        if (answer != null && queue.none { it.method == method }) reply(id, answer)
+                        else queue.put(Request(id, method, body.optJSONObject("params") ?: JSONObject()))
+                    }
+                } catch (_: java.io.IOException) {}
+            }.apply { isDaemon = true }.start()
         }
 
-        fun reply(id: Int, result: String) {
+        // Waits for the next request that is not a repeated one, and checks its method.
+        fun request(method: String): Int {
+            while (true) {
+                // Wait through the rule: it lets the app's clock run, and the app's next request can depend on it.
+                try { rule.waitUntil(30_000) { queue.isNotEmpty() } } catch (e: Exception) { throw AssertionError("No $method request") }
+                val next = queue.take()
+                if (next.method != method && repeated.containsKey(next.method)) { reply(next.id, repeated.getValue(next.method)); continue }
+                assertEquals(method, next.method)
+                params = next.params
+                return next.id
+            }
+        }
+
+        @Synchronized
+        fun reply(id: Int, result: String, bytes: String = "") {
             val body = "{\"result\":$result}".toByteArray()
-            socket.getOutputStream().apply { write(MachineFrames.header(MachineFrames.REPLY, id, body.size, 0)); write(body) }
+            val extra = bytes.toByteArray()
+            socket.getOutputStream().apply { write(MachineFrames.header(MachineFrames.REPLY, id, body.size, extra.size)); write(body); write(extra) }
         }
     }
 
@@ -109,6 +142,72 @@ class MachinesTest {
         } finally { store.save(original) }
     }
 
+    // A long press opens the menu of a session. Stop interrupts the conversation that Pi runs now.
+    @Test
+    fun stopsAWorkingPiFromItsMenu() = fakeMachine {
+        val sessions = "{\"sessions\":[{\"id\":\"t1\",\"title\":\"π - Plant roses\",\"agent_app\":\"pi\"," +
+            "\"agent_state\":\"working\",\"agent_name\":\"brave-otter\"}]}"
+        repeated["projects.list"] = "{\"projects\":[{\"path\":\"Garden\"}]}"
+        repeated["terminal.list"] = sessions
+        reply(request("hello"), "{\"level\":\"full\",\"features\":[\"terminal.list\"]}")
+        rule.waitUntil(20_000) { rule.onAllNodes(hasText("π - Plant roses")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("π - Plant roses").performTouchInput { longClick() }
+        rule.onNodeWithText("Copy Agent Address").assertExists()
+        rule.onNodeWithText("Stop").performClick()
+        reply(request("agent_read"), "{}", "{\"instance\":\"i1\"}")
+        val interrupt = request("agent_interrupt")
+        assertEquals("t1", params.getString("terminal"))
+        assertEquals("i1", params.getString("instance"))
+        reply(interrupt, "{}", "{\"status\":\"delivered\"}")
+        rule.waitUntil(10_000) { rule.onAllNodes(hasText("Stopped", substring = true)).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    // Snooze and Close act on the desktop's Pane. A busy session keeps the desktop's confirmation.
+    @Test
+    fun snoozesAndClosesASessionFromItsMenu() = fakeMachine {
+        repeated["projects.list"] = "{\"projects\":[{\"path\":\"Garden\"}]}"
+        repeated["terminal.list"] = "{\"sessions\":[{\"id\":\"t1\",\"title\":\"π - Plant roses\",\"agent_app\":\"pi\"}]}"
+        reply(request("hello"), "{\"level\":\"full\",\"features\":[\"terminal.list\",\"terminal.snooze\",\"terminal.close\"]}")
+        rule.waitUntil(20_000) { rule.onAllNodes(hasText("π - Plant roses")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("π - Plant roses").performTouchInput { longClick() }
+        rule.onNodeWithText("Snooze").performClick()
+        rule.onNodeWithText("2 Hours").performClick()
+        reply(request("terminal.snooze"), "{}")
+        assertEquals(7200, params.getInt("seconds"))
+        rule.onNodeWithText("π - Plant roses").performTouchInput { longClick() }
+        rule.onNodeWithText("Close").performClick()
+        reply(request("terminal.close"), "{\"status\":\"confirmation_required\"}")
+        assertEquals("t1", params.getString("terminal"))
+        rule.waitUntil(10_000) { rule.onAllNodes(hasText("Confirm the Close", substring = true)).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    // New Pi asks the Machine to open Pi on the desktop, then opens the new conversation while Pi connects.
+    @Test
+    fun startsPiFromAProjectMenu() = fakeMachine {
+        repeated["projects.list"] = "{\"projects\":[{\"path\":\"Garden\"}]}"
+        repeated["terminal.list"] = "{\"sessions\":[{\"id\":\"t1\",\"title\":\"π - Plant roses\",\"agent_app\":\"pi\"}]}"
+        reply(request("hello"), "{\"level\":\"full\",\"features\":[\"terminal.list\",\"pi.new\"]}")
+        rule.waitUntil(20_000) { rule.onAllNodes(hasText("Garden")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("Garden").performTouchInput { longClick() }
+        rule.onNodeWithText("New Pi").performClick()
+        val start = request("pi.new")
+        assertEquals("Garden", params.getString("project"))
+        reply(start, "{\"terminal\":\"t9\"}")
+        rule.waitUntil(10_000) { rule.onAllNodes(hasText("Connecting to Pi")).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    @Test
+    fun copiesAProjectPathFromItsMenu() = fakeMachine {
+        repeated["projects.list"] = "{\"projects\":[{\"path\":\"C:\\\\Garden\"}]}"
+        repeated["terminal.list"] = "{\"sessions\":[{\"id\":\"t1\",\"title\":\"π - Plant roses\",\"agent_app\":\"pi\"}]}"
+        reply(request("hello"), "{\"level\":\"full\",\"features\":[\"terminal.list\"]}")
+        rule.waitUntil(20_000) { rule.onAllNodes(hasText("Garden")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("Garden").performTouchInput { longClick() }
+        rule.onNodeWithText("Files").assertExists()
+        rule.onNodeWithText("Copy Path").performClick()
+        rule.waitUntil(10_000) { rule.onAllNodes(hasText("Copied the path")).fetchSemanticsNodes().isNotEmpty() }
+    }
+
     @After
     fun forgetMachine() {
         if (host == null) return
@@ -142,6 +241,8 @@ class MachinesTest {
         rule.onNode(hasSetTextAction()).performTextReplacement("Continue")
         rule.onNodeWithContentDescription("Send").performClick()
         rule.waitUntil(20_000) { rule.onAllNodes(hasText("Received: Continue")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onAllNodesWithContentDescription("Copy")[0].performClick()
+        rule.waitUntil(5_000) { rule.onAllNodesWithContentDescription("Copied").fetchSemanticsNodes().isNotEmpty() }
     }
 
     private fun pair() {

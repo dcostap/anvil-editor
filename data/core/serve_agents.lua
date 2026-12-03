@@ -187,6 +187,68 @@ function M.new(server, live_record)
   end
   local methods = {}
   for method in pairs(agents.methods) do methods[method] = function(...) return call(method, ...) end end
+  -- `pi.new {project}` opens a Terminal in a new Pane of the loaded Project and types `pi`, as the Sidebar's New Pi
+  -- does. The desktop keeps its focus. The reply gives the Terminal Session's ID; Pi connects a few seconds later.
+  methods["pi.new"] = function(client, id, params)
+    local root = server.project_root(params.project)
+    if not root then return server.fail(client, id, "outside_project", "This Machine has no such Project") end
+    if not hub then return server.fail(client, id, "disabled", "Agent control is disabled") end
+    core.add_thread(function()
+      local function editor(name, args)
+        local done, ok, value
+        hub:editor_call(root, name, args, function(a, b) done, ok, value = true, a, b end, function() return client.dead end)
+        while not done do coroutine.yield(.05) end
+        return ok, value
+      end
+      local ok, result = editor("terminal_start", {cwd = root, request_id = net.random_token()})
+      if not ok then return server.fail(client, id, "not_loaded", "Open this Project on the desktop first") end
+      local deadline = system.get_time() + 30
+      while ok and result.status == "starting" and system.get_time() < deadline and not client.dead do
+        coroutine.yield(.2)
+        ok, result = editor("operation_read", {operation = result.operation})
+      end
+      if client.dead then return end
+      if not ok or result.status ~= "ready" then
+        return server.fail(client, id, "failed", ok and result.error or result or "The Terminal did not start")
+      end
+      local typed, err = editor("terminal", {action = "input", terminal = result.terminal, text = "pi\r",
+        request_id = net.random_token()})
+      if not typed then return server.fail(client, id, "failed", err) end
+      server.log("Machine server started Pi in Terminal %s for %s", result.terminal, client.device or "owner")
+      server.reply(client, id, {result = {terminal = result.terminal}})
+    end)
+  end
+  -- `terminal.snooze {project, terminal, seconds}` snoozes the Terminal's Pane in the loaded Project, as the Sidebar
+  -- does. Without `seconds`, it removes the Snooze.
+  methods["terminal.snooze"] = function(client, id, params)
+    local root = server.project_root(params.project)
+    if not root then return server.fail(client, id, "outside_project", "This Machine has no such Project") end
+    if not hub then return server.fail(client, id, "disabled", "Agent control is disabled") end
+    local seconds = params.seconds
+    if type(params.terminal) ~= "string" or seconds ~= nil and (type(seconds) ~= "number" or seconds < 1 or seconds % 1 ~= 0) then
+      return server.fail(client, id, "invalid_request", "Name a Terminal, and a whole number of seconds or none")
+    end
+    hub:editor_call(root, "snooze", {action = params.seconds and "set" or "remove", terminal = params.terminal,
+      seconds = params.seconds, request_id = net.random_token()}, function(ok, value)
+      if client.dead then return end
+      if not ok then return server.fail(client, id, "failed", value) end
+      server.reply(client, id, {result = {until_time = value.until_time}})
+    end, function() return client.dead end)
+  end
+  -- `terminal.close {project, terminal}` closes the Terminal's View in the loaded Project, as the Sidebar's Close
+  -- does. A busy session keeps the desktop's normal confirmation, and the reply says so.
+  methods["terminal.close"] = function(client, id, params)
+    local root = server.project_root(params.project)
+    if not root then return server.fail(client, id, "outside_project", "This Machine has no such Project") end
+    if not hub then return server.fail(client, id, "disabled", "Agent control is disabled") end
+    if type(params.terminal) ~= "string" then return server.fail(client, id, "invalid_request", "Name a Terminal") end
+    hub:editor_call(root, "terminal", {action = "close", terminal = params.terminal, request_id = net.random_token()},
+      function(ok, value)
+        if client.dead then return end
+        if not ok then return server.fail(client, id, "failed", value) end
+        server.reply(client, id, {result = {status = value.status}})
+      end, function() return client.dead end)
+  end
   return methods, observe
 end
 return M

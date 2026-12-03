@@ -10,7 +10,9 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.lazy.LazyItemScope
@@ -40,13 +42,16 @@ import androidx.compose.ui.unit.IntOffset
 
 val Emphasized = CubicBezierEasing(0.2f, 0f, 0f, 1f)
 
-// A row that dips a little under the finger and shows a ripple inside its shape.
+// A row that dips a little under the finger and shows a ripple inside its shape. A long press gives a light tick.
 @Composable
-fun Modifier.press(shape: Shape = RectangleShape, onClick: () -> Unit): Modifier {
+fun Modifier.press(shape: Shape = RectangleShape, onLongClick: (() -> Unit)? = null, onClick: () -> Unit): Modifier {
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
+    val haptics = LocalHapticFeedback.current
     val scale by animateFloatAsState(if (pressed) 0.985f else 1f, spring(stiffness = Spring.StiffnessMedium), label = "press")
-    return graphicsLayer { scaleX = scale; scaleY = scale }.clip(shape).clickable(source, ripple(), onClick = onClick)
+    return graphicsLayer { scaleX = scale; scaleY = scale }.clip(shape).combinedClickable(source, ripple(),
+        onLongClick = onLongClick?.let { long -> { haptics.performHapticFeedback(HapticFeedbackType.LongPress); long() } },
+        onClick = onClick)
 }
 
 // Rows fade in and out, and the rows below slide, when a fold opens or closes.

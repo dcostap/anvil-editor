@@ -86,11 +86,41 @@ test.describe("Remote Terminal Session", function()
     if context.project then test.ok(test.remove_tree(context.project)) end
   end)
 
+  -- New Pi opens a Pane on the desktop, so the Project must be open there.
+  test.it("asks for an open Project before it starts Pi", function(context)
+    local err = call(context.owner, "pi.new", {project = context.project})
+    test.equal(err and err.code, "not_loaded")
+    test.contains(err.message, "Open this Project")
+    err = call(context.owner, "pi.new", {project = USERDIR .. PATHSEP .. "elsewhere"})
+    test.equal(err and err.code, "outside_project")
+    err = call(context.owner, "terminal.snooze", {project = context.project, terminal = context.id, seconds = 60})
+    test.equal(err and err.code, "failed")
+    test.contains(err.message, "not loaded")
+    err = call(context.owner, "terminal.close", {project = context.project, terminal = context.id})
+    test.equal(err and err.code, "failed")
+  end)
+
+  -- The list carries the Sidebar's Snooze time while it is in the future.
+  test.it("lists the Snooze time of a session", function(context)
+    local storage = require "core.storage"
+    local saved = storage.load("sidebar", "snoozes")
+    context.restore = function() storage.save("sidebar", "snoozes", saved or {}) end
+    local time = os.time() + 3600
+    storage.save("sidebar", "snoozes", {[context.id] = time})
+    local err, result = call(context.owner, "terminal.list", {project = context.project})
+    test.is_nil(err)
+    test.equal(result.sessions[1].snoozed_until, time)
+    storage.save("sidebar", "snoozes", {[context.id] = os.time() - 60})
+    err, result = call(context.owner, "terminal.list", {project = context.project})
+    test.is_nil(result.sessions[1].snoozed_until)
+  end)
+
   test.it("shows the Machine's screen, and typing takes control", function(context)
     local err, result = call(context.owner, "terminal.list", {project = context.project})
     test.is_nil(err)
     test.equal(#result.sessions, 1)
     test.equal(result.sessions[1].id, context.id)
+    test.equal(result.sessions[1].agent_name, require("core.agent_name").for_terminal(context.id))
 
     context.remote = remote_session()
     machine_terminal.connect(context.owner, context.remote, context.id)

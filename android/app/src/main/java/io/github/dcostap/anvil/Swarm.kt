@@ -37,7 +37,9 @@ class MachineLink(
 ) {
     var state by mutableStateOf<LinkState>(LinkState.Connecting)
         private set
-    private var features: Set<String> = emptySet()
+    // The methods that the Machine named in its last `hello`.
+    var features: Set<String> = emptySet()
+        private set
     private val drafts = mutableStateMapOf<Pair<String, String>, PiDraft>()
 
     fun draft(key: Pair<String, String>) = drafts[key] ?: PiDraft()
@@ -153,8 +155,12 @@ data class Terminal(
     val id: String, val title: String, val busy: Boolean?, val agentState: String, val agentMessage: String,
     val agentStep: String, val agentModel: String, val agentSince: Long, val isPi: Boolean,
     val activity: Long, val commandStarted: Long, val commandFinished: Long, val commandExit: Int,
+    val agentName: String = "", val snoozedUntil: Long = 0,
 ) {
     companion object {
+        // A session that this phone just started. Its record arrives with the next list.
+        fun started(id: String) = Terminal(id, "π - Pi", null, "", "", "", "", 0, true, 0, 0, 0, 0)
+
         fun from(item: JSONObject) = Terminal(
             id = item.optString("id"), title = item.optString("title"),
             // The record keeps `busy` as 1 or 0. It has no value while the host has not reported yet.
@@ -165,6 +171,7 @@ data class Terminal(
             isPi = item.optString("agent_app") == "pi",
             activity = item.optLong("activity"), commandStarted = item.optLong("command_started"),
             commandFinished = item.optLong("command_finished"), commandExit = item.optInt("command_exit"),
+            agentName = item.optString("agent_name"), snoozedUntil = item.optLong("snoozed_until"),
         )
     }
 }

@@ -1,7 +1,10 @@
 package io.github.dcostap.anvil
 
 import android.content.ClipData
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
@@ -64,6 +67,10 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
     val draft = link.draft(conversation)
     var revision by remember { mutableIntStateOf(0) }
     val list = rememberLazyListState()
+    // A Pi that just started needs a few seconds to connect. Until then, a failed read is no error yet.
+    var patient by remember { mutableStateOf(true) }
+    LaunchedEffect(Unit) { delay(45_000); patient = false }
+    val connecting = instance.isEmpty() && patient
     fun target() = JSONObject().put("terminal", terminal.id).also { if (instance.isNotEmpty()) it.put("instance", instance) }
     suspend fun page(cursor: String? = null, value: String = ""): JSONObject {
         val args = target().put("project", project.path).put("format", "json").put("include_tools", true)
@@ -147,6 +154,9 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
                 LazyColumn(Modifier.fillMaxSize().fadeTop(), list, reverseLayout = true,
                     verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.Bottom),
                     contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 20.dp, bottom = 12.dp)) {
+                    if (connecting && messages.isEmpty()) item(key = "connecting") {
+                        Text("Connecting to Pi", listMotion(), style = LocalTextStyle.current.copy(brush = shimmer(colors.onSurfaceVariant)), fontSize = 14.sp)
+                    }
                     if (working && partial.isBlank()) item(key = "working") {
                         Text("Working", listMotion(), style = LocalTextStyle.current.copy(brush = shimmer(colors.onSurfaceVariant)), fontSize = 14.sp)
                     }
@@ -181,7 +191,7 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
                     }
                 }
             }
-            (draft.error ?: actionError ?: readError)?.let { error ->
+            (draft.error ?: actionError ?: readError?.takeUnless { connecting })?.let { error ->
                 Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(error, Modifier.weight(1f), color = colors.error, fontSize = 13.sp, lineHeight = 17.sp)
                     if (readError != null && !loading && link.state == LinkState.Online) TextButton(onClick = {
@@ -248,21 +258,32 @@ private fun entryTime(message: JSONObject): String? {
 // Time and copy under the user's messages and under the text that ends each reply.
 @Composable
 private fun Footer(block: Prose) {
-    val clipboard = LocalClipboard.current
-    val scope = rememberCoroutineScope()
     val user = block.role == "user"
     Row(Modifier.fillMaxWidth().padding(top = 2.dp), horizontalArrangement = if (user) Arrangement.End else Arrangement.Start,
         verticalAlignment = Alignment.CenterVertically) {
         val time = entryTime(block.message)
-        val copy = @Composable {
-            IconButton(onClick = { scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Pi", block.text))) } },
-                Modifier.size(32.dp)) {
-                Icon(painterResource(R.drawable.ic_copy), "Copy", Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-        if (!user) copy()
+        if (!user) CopyButton(block.text)
         time?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp) }
-        if (user) copy()
+        if (user) CopyButton(block.text)
+    }
+}
+
+// Shows a check mark for a moment after a copy. A second tap copies again and restarts the moment.
+@Composable
+private fun CopyButton(text: String) {
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
+    var copies by remember { mutableIntStateOf(0) }
+    var copied by remember { mutableStateOf(false) }
+    LaunchedEffect(copies) { if (copies > 0) { copied = true; delay(1500); copied = false } }
+    IconButton(onClick = { scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Pi", text))); copies++ } },
+        Modifier.size(32.dp)) {
+        AnimatedContent(copied, transitionSpec = {
+            (fadeIn(tween(150)) + scaleIn(tween(150), initialScale = 0.6f)) togetherWith fadeOut(tween(100))
+        }, label = "copy") { done ->
+            if (done) Icon(painterResource(R.drawable.ic_check), "Copied", Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+            else Icon(painterResource(R.drawable.ic_copy), "Copy", Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }
 

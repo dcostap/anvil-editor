@@ -5,6 +5,8 @@ local core = require "core"
 local common = require "core.common"
 local terminal_native = require "terminal_native"
 local terminal_link = require "terminal_link"
+local agent_name = require "core.agent_name"
+local storage = require "core.storage"
 
 local terminal = {}
 
@@ -123,6 +125,9 @@ function terminal.new(server)
   -- The running Terminal Sessions of a Project, newest first, with the record fields that the Project Sidebar shows.
   local function sessions_of(root)
     local sessions = {}
+    -- The Project Sidebar saves each Snooze time by Terminal Session. A past time is no Snooze.
+    local ok, snoozes = pcall(storage.load, "sidebar", "snoozes")
+    snoozes = ok and type(snoozes) == "table" and snoozes or {}
     for _, name in ipairs(system.list_dir(USERDIR .. PATHSEP .. "terminal-sessions") or {}) do
       local record = read_record(name:match("^(%x+)%.lua$"))
       if record and record.status == "running" and common.path_equals(record.project_path, root)
@@ -130,6 +135,10 @@ function terminal.new(server)
           and not system.get_file_info(closed_marker(record.session_id)) then
         local session = {id = record.session_id}
         for _, field in ipairs(LISTED) do session[field] = record[field] end
+        -- A Client copies the Agent Address with this name, as the Sidebar does.
+        session.agent_name = agent_name.for_terminal(record.session_id)
+        local snoozed = tonumber(snoozes[record.session_id])
+        if snoozed and snoozed > os.time() then session.snoozed_until = snoozed end
         sessions[#sessions + 1] = session
       end
     end
@@ -163,9 +172,13 @@ function terminal.new(server)
     if watching then return end
     watching = true
     local directory = USERDIR .. PATHSEP .. "terminal-sessions"
+    local snoozes = USERDIR .. PATHSEP .. "storage" .. PATHSEP .. "sidebar"
     common.mkdirp(directory)
+    common.mkdirp(snoozes)
     local dirwatch = require("core.dirwatch")()
     dirwatch:watch(directory)
+    -- A Snooze from the Sidebar changes the list too.
+    dirwatch:watch(snoozes)
     core.add_thread(function()
       -- The first pass also finds a change from before the watch started.
       local first = true
@@ -185,6 +198,7 @@ function terminal.new(server)
         coroutine.yield(0.25)
       end
       dirwatch:unwatch(directory)
+      dirwatch:unwatch(snoozes)
       watching = false
     end)
   end

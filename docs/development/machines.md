@@ -258,9 +258,9 @@ A rename moves the record to the new name.
 
 ### Remote Terminals
 
-On Windows, the server has a Terminal service (`core.serve_terminal`). `terminal.list {project, known, wait}` gives the running Terminal Sessions of a Project, newest first, with the record fields that the Sidebar shows, and the list's `revision`. A session with a `.closed` marker is not listed.
+On Windows, the server has a Terminal service (`core.serve_terminal`). `terminal.list {project, known, wait}` gives the running Terminal Sessions of a Project, newest first, with the record fields that the Sidebar shows, and the list's `revision`. A session with a `.closed` marker is not listed. Each session also has its `agent_name`, and `snoozed_until` while the Sidebar's saved Snooze time is in the future.
 
-With `wait` and the current revision as `known`, the reply waits until the Project's list changes. A directory watch on `terminal-sessions` wakes the waits, so a waiting Client costs no traffic. A host that ends without a record write shows only at the next change in that folder, as in the shell's scan. The `terminal.list.wait` feature tells the Client that the server waits.
+With `wait` and the current revision as `known`, the reply waits until the Project's list changes. A directory watch on `terminal-sessions` and `storage/sidebar` wakes the waits, so a waiting Client costs no traffic. A host that ends without a record write shows only at the next change in that folder, as in the shell's scan. The `terminal.list.wait` feature tells the Client that the server waits.
 
 `terminal.attach {id, cols, rows, cell_width, cell_height}` connects the server to the session's host as one more Client (`terminal_link.connect`). The reply gives the `link`, the `session_id`, the `shell_pid` and the host's size. `terminal.start {project, cwd, shell, scrollback_lines, cols, rows, cell_width, cell_height}` starts a new host in a Project folder and attaches the device as its Controller (`terminal_link.launch`).
 
@@ -304,6 +304,12 @@ A remote reopen reuses the matching Snoozed Pane. If the Sidebar still has a fut
 
 An unfocused window runs only background threads, starting 5 seconds after its last redraw. A remote Terminal on another monitor must still show its output. So `core.machine_terminal` and the Machine Client run their loops in background threads. Output then wakes the window, as local Terminal output does. The `launch-machine-unfocused` shell probe checks this on a private desktop, where the window has no focus.
 
+Three methods act on the desktop's Panes. They need Full control and a Project that is open on the desktop. The server sends each one to that Project's editor tools through the control hub (`hub:editor_call`). Another Project gets `not_loaded` or `failed`.
+
+- `pi.new {project}` starts a Terminal in the Project folder with `terminal_start`, waits for it with `operation_read`, and types `pi`. The reply gives the new `terminal`.
+- `terminal.snooze {project, terminal, seconds}` snoozes the Terminal's Pane with the `snooze` tool, as the Sidebar does. Without `seconds`, it removes the Snooze.
+- `terminal.close {project, terminal}` closes the Terminal's View with the `terminal` tool. A busy session keeps the desktop's confirmation, and the reply's `status` is `confirmation_required`.
+
 Run `runtime/machine_terminal.lua`, `ui/machine_terminal.lua` and `ui/project_sidebar.lua` after changes. The runtime test uses a real host and a real server that shares the test's user folder. The UI test gives the server its own user folder.
 
 Run `runtime/machine_serve.lua`, `runtime/machine_client.lua`, `runtime/machine_buffer.lua`, `anvil:machine-frame` and `anvil:launch-mode` after changes. Tests that need a fixed port must try ports until one opens: Windows reserves whole port ranges, and `get_port()` returns the requested port. Pass one file to each `--test-args`: the runner reads only the first path.
@@ -334,7 +340,9 @@ Run `tests/pi-control.test.cjs`, `runtime/machine_terminal.lua`, `runtime/machin
 
 `android/` is the Companion's Gradle project (`io.github.dcostap.anvil`). It is a Client of the Machine server. See [Machines](../machines.md).
 
-Home lists the Projects of each Machine, with Scratch first. Tap a Project to fold its Terminal Sessions. An empty Project opens its folder. Pi rows show the model provider's mark, the Terminal title, its current step or status, and a time. Older sessions fold beneath their Project after a week or a month. The folder button opens the Project file picker. When a Machine with no loaded Projects cannot connect, home shows "Can’t reach" with the Machine's short name, and the link tries again by itself. A Machine that refuses this phone shows its reason. The Machine protocol does not report desktop Window ownership, Pane numbers, Snoozes, unread marks, or Dormant Project activity.
+Home lists the Projects of each Machine, with Scratch first. Tap a Project to fold its Terminal Sessions. An empty Project opens its folder. Pi rows show the model provider's mark, the Terminal title, its current step or status, and a time. Older sessions fold beneath their Project after a week or a month. The folder button opens the Project file picker. When a Machine with no loaded Projects cannot connect, home shows "Can’t reach" with the Machine's short name, and the link tries again by itself. A Machine that refuses this phone shows its reason. Snoozed sessions fold at the end of their Project. The Machine protocol does not report desktop Window ownership, Pane numbers, unread marks, or Dormant Project activity.
+
+A long press opens a menu, as a right click does in the desktop Sidebar. A Project's menu has New Pi, Files and Copy Path. A session's menu has Open, Stop, Snooze or Remove Snooze, Close and Copy Agent Address. Stop interrupts Pi with `agent_interrupt`. New Pi, Snooze and Close need Full control and the matching `hello` feature. New Pi opens the new conversation, which shows "Connecting to Pi" for up to 45 seconds. Actions for desktop Windows and Panes, such as Move to Window, do not show.
 
 "Pair a Machine" takes the host, the port (default 7690) and a code from `anvil machine code`. It sends `hello` with the code and `Build.MODEL` as the device name. `machines.json` in the app's private storage keeps each Machine's ID, host, port and device ID.
 
@@ -368,7 +376,7 @@ Build with `./gradlew assembleDebug` in `android/`. Test on the emulator, not on
 
 Install the app and its test APK with `./gradlew installDebug installDebugAndroidTest`. Then run `tests/lua/companion/machines.lua` through `anvil:lua-runtime --test-args`. It starts a real server and a Terminal with a waiting agent, and runs `MachinesTest` and `NotesTest` on the emulator through `adb`.
 
-Run `MarkdownStylesTest`, `TranscriptTest`, `MachinesTest#showsLoadingUntilTheFirstProjectListArrives` and `MachinesTest#showsAnUnreachableMachineCalmly` with `am instrument` on the emulator. None needs a desktop server. The loading test holds the first Project list reply and checks the placeholders on home and in the Project picker. The default suites do not run these checks.
+Run `MarkdownStylesTest`, `TranscriptTest` and the `MachinesTest` methods that use `fakeMachine` or no Machine with `am instrument` on the emulator. These include the loading test, `showsAnUnreachableMachineCalmly` and the menu tests. None needs a desktop server. The loading test holds the first Project list reply and checks the placeholders on home and in the Project picker. The default suites do not run these checks.
 
 It skips when no emulator has both APKs. Run it after changes to the app or to `hello`, `projects.list`, `terminal.list` or the `files` methods. The connection logs with the tag `AnvilMachine`.
 

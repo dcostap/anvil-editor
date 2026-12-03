@@ -344,6 +344,22 @@ test.describe("Anvil Project routing", function()
       result = call(own, "workspace_state", {project = other})
       test.ok(result.isError)
       test.contains(result.content[1].text, "MCP server")
+
+      -- The Machine server calls an editor tool of a loaded Project for a paired device.
+      local function editor(project)
+        local done, success, value
+        hub:editor_call(project, "workspace_state", {}, function(a, b) done, success, value = true, a, b end)
+        local deadline = system.get_time() + 20
+        repeat hub:poll(); remote:poll(); own:poll(); coroutine.yield() until done or system.get_time() > deadline
+        test.ok(done, "The editor call did not finish")
+        return success, value
+      end
+      local success, value = editor(other)
+      test.ok(success, value)
+      test.equal(value.project, other)
+      success, value = editor(USERDIR .. "/not-loaded")
+      test.not_ok(success)
+      test.contains(value, "not loaded")
     end)
     hub:close(); remote:close(); own:close()
     for _, name in ipairs {path, ended, reused, stale_terminal, live_terminal} do os.remove(name) end

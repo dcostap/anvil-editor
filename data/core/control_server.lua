@@ -443,15 +443,8 @@ function M:hub_tool(client, request, args, name, tool_result, control, external_
     return self:run(client, target, name, args, client.caller, sender, tool_result)
   end
   -- The Project process owns its Panes, so it answers editor operations.
-  return self:discover(client, function(endpoints)
-    local found
-    for _, endpoint in ipairs(endpoints) do
-      if common.path_equals(endpoint.project, project) then
-        if found then return tool_result(false, "Project has more than one control endpoint") end
-        found = endpoint
-      end
-    end
-    if not found then return tool_result(false, "Project is not loaded or has no control endpoint") end
+  return self:endpoint(client, project, function(found, err)
+    if not found then return tool_result(false, err) end
     args.project = nil -- The destination already identifies the Project. Never forward twice.
     request.params._meta = {anvil_caller = client.caller ~= "local" and client.caller or nil}
     project_request(found, request, function(body)
@@ -459,6 +452,40 @@ function M:hub_tool(client, request, args, name, tool_result, control, external_
       client.reply_wait = nil
       reply(client, "200 OK", body)
     end, function() return client.dead end)
+  end)
+end
+
+-- The control endpoint of the loaded Project `project`, or nil and the reason.
+function M:endpoint(client, project, callback)
+  self:discover(client, function(endpoints)
+    local found
+    for _, endpoint in ipairs(endpoints) do
+      if common.path_equals(endpoint.project, project) then
+        if found then return callback(nil, "Project has more than one control endpoint") end
+        found = endpoint
+      end
+    end
+    if not found then return callback(nil, "Project is not loaded or has no control endpoint") end
+    callback(found)
+  end)
+end
+
+-- Calls the editor tool `name` in the Project process of the loaded Project `project`. `done(ok, value)` gets the
+-- tool's result or its error. The Machine server uses it for the few editor actions that a paired device may ask for.
+function M:editor_call(project, name, args, done, cancelled)
+  local client = {}
+  self:endpoint(client, project, function(found, err)
+    if not found then return done(false, err) end
+    project_request(found, {jsonrpc = "2.0", id = 1, method = "tools/call", params = {name = name, arguments = args}},
+      function(body)
+        local result = body and body.result
+        if type(result) ~= "table" then return done(false, body and body.error and body.error.message or "Project control is unavailable") end
+        if result.isError then
+          local text = type(result.content) == "table" and result.content[1] and result.content[1].text
+          return done(false, text or "The Project refused the request")
+        end
+        done(true, result.structuredContent or {})
+      end, cancelled or function() return false end)
   end)
 end
 

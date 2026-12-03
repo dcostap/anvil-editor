@@ -27,6 +27,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
@@ -80,6 +81,12 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
+import android.content.ClipData
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
+import org.json.JSONObject
+import java.util.UUID
 
 class MainActivity : ComponentActivity() {
     private lateinit var swarm: Swarm
@@ -180,9 +187,56 @@ private fun MachinesScreen(swarm: Swarm, folds: List<String>, toggle: (String) -
     val sections = swarm.links.map { link -> link to key(link) { overview(link) } }
     val colors = MaterialTheme.colorScheme
     var projectsOpen by remember { mutableStateOf(false) }
+    var menu by remember { mutableStateOf<Menu?>(null) }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboard.current
     fun tell(text: String) { scope.launch { snackbar.currentSnackbarData?.dismiss(); snackbar.showSnackbar(text) } }
+    fun copy(text: String, done: String) {
+        scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Anvil", text))); tell(done) }
+    }
+    fun open(link: MachineLink, project: Project, terminal: Terminal) = when {
+        !terminal.isPi -> tell("The Companion opens Pi sessions only.")
+        link.level != "full" -> tell("This phone has View access. To open Pi, pair again with a Full control code.")
+        else -> chat(link, project, terminal)
+    }
+    // Opens a Pane with Pi in the Project on the desktop, then its conversation here.
+    fun newPi(link: MachineLink, project: Project) = scope.launch {
+        tell("Starting Pi in ${project.name}")
+        try {
+            val terminal = link.request("pi.new", JSONObject().put("project", project.path)).getString("terminal")
+            chat(link, project, Terminal.started(terminal))
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { tell(e.message ?: "Pi did not start") }
+    }
+    // Snoozes the session's Pane on the desktop for `seconds`, or wakes it without.
+    fun snooze(link: MachineLink, project: Project, terminal: Terminal, seconds: Long?) = scope.launch {
+        try {
+            val args = JSONObject().put("project", project.path).put("terminal", terminal.id)
+            if (seconds != null) args.put("seconds", seconds)
+            link.request("terminal.snooze", args)
+            tell(if (seconds == null) "Woke ${terminal.displayTitle}" else "Snoozed ${terminal.displayTitle}")
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { tell(e.message ?: "The Snooze did not change") }
+    }
+    // Closes the session's View on the desktop. A busy session waits for the desktop's confirmation.
+    fun close(link: MachineLink, project: Project, terminal: Terminal) = scope.launch {
+        try {
+            val status = link.request("terminal.close", JSONObject().put("project", project.path).put("terminal", terminal.id)).optString("status")
+            tell(if (status == "closed") "Closed ${terminal.displayTitle}" else "${terminal.displayTitle} is busy. Confirm the Close on the desktop")
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { tell(e.message ?: "The session did not close") }
+    }
+    // Interrupts the Terminal's current Pi conversation. Pi keeps its Terminal Session.
+    fun stop(link: MachineLink, project: Project, terminal: Terminal) = scope.launch {
+        try {
+            val target = JSONObject().put("project", project.path).put("terminal", terminal.id)
+            val read = JSONObject(link.call("agent_read", JSONObject(target.toString()).put("include_activity", false)).bytes.toString(Charsets.UTF_8))
+            link.call("agent_interrupt", target.put("instance", read.getString("instance")).put("request_id", UUID.randomUUID().toString()))
+            tell("Stopped ${terminal.displayTitle}")
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { tell(e.message ?: "Pi did not stop") }
+    }
     var now by remember { mutableStateOf(System.currentTimeMillis() / 1000) }
     LaunchedEffect(Unit) { while (true) { delay(1000); now = System.currentTimeMillis() / 1000 } }
     Scaffold(
@@ -210,12 +264,13 @@ private fun MachinesScreen(swarm: Swarm, folds: List<String>, toggle: (String) -
                 for (project in section.projects.sortedByDescending { it.scratch }) {
                     val id = "${link.record.machine}/${project.path}"
                     val collapsed = id in folds
-                    item(key = "project:$id") { ProjectHeader(project, collapsed, listMotion()) {
+                    item(key = "project:$id") { ProjectHeader(project, collapsed, listMotion(), { menu = Menu(link, project) }) {
                         if (project.terminals.isEmpty()) files(link, project) else toggle(id)
                     } }
                     if (collapsed) continue
-                    val groups = project.terminals.groupBy { it.ageGroup(now) }
-                    for (group in listOf("", "Older than a week", "Older than a month")) {
+                    // Snoozed sessions fold at the end of the Project, as on the desktop.
+                    val groups = project.terminals.groupBy { if (it.snoozedUntil > now) "Snoozed" else it.ageGroup(now) }
+                    for (group in listOf("", "Older than a week", "Older than a month", "Snoozed")) {
                         val terminals = groups[group] ?: continue
                         if (group.isNotEmpty()) {
                             val groupId = "age:$group:$id"
@@ -223,18 +278,47 @@ private fun MachinesScreen(swarm: Swarm, folds: List<String>, toggle: (String) -
                             if (groupId !in folds) continue
                         }
                         items(terminals, key = { "terminal:${link.record.machine}/${it.id}" }) { terminal ->
-                            TerminalRow(terminal, now, selected == (link to terminal.id), listMotion()) {
-                                when {
-                                    !terminal.isPi -> tell("The Companion opens Pi sessions only.")
-                                    link.level != "full" -> tell("This phone has View access. To open Pi, pair again with a Full control code.")
-                                    else -> chat(link, project, terminal)
-                                }
-                            }
+                            TerminalRow(terminal, now, selected == (link to terminal.id), listMotion(),
+                                { menu = Menu(link, project, terminal) }) { open(link, project, terminal) }
                         }
                     }
                 }
             }
         }
+    }
+    menu?.let { shown ->
+        val (link, project, terminal) = shown
+        val full = link.level == "full"
+        if (terminal != null && shown.snoozing) MenuSheet("Snooze ${terminal.displayTitle}", { menu = null },
+            SNOOZE_HOURS.map { hours ->
+                val label = when {
+                    hours < 1 -> "${(hours * 60).toInt()} Minutes"
+                    hours == 1.0 -> "1 Hour"
+                    hours == 24.0 -> "1 Day"
+                    hours >= 48 -> "${(hours / 24).toInt()} Days"
+                    else -> "${hours.toInt()} Hours"
+                }
+                MenuItem(label, R.drawable.ic_snooze) { snooze(link, project, terminal, (hours * 3600).toLong()) }
+            })
+        else MenuSheet(terminal?.displayTitle ?: project.name, { menu = null }, buildList {
+            if (terminal == null) {
+                if (full && "pi.new" in link.features) add(MenuItem("New Pi", R.drawable.agent_pi) { newPi(link, project) })
+                add(MenuItem("Files", R.drawable.ic_folder) { files(link, project) })
+                add(MenuItem("Copy Path", R.drawable.ic_copy) { copy(project.path, "Copied the path") })
+            } else {
+                if (terminal.isPi) add(MenuItem("Open", R.drawable.ic_chat) { open(link, project, terminal) })
+                if (terminal.isPi && full && terminal.working) add(MenuItem("Stop", R.drawable.ic_stop) { stop(link, project, terminal) })
+                if (full && "terminal.snooze" in link.features) {
+                    add(MenuItem("Snooze", R.drawable.ic_snooze, keep = true) { menu = shown.copy(snoozing = true) })
+                    if (terminal.snoozedUntil > now) add(MenuItem("Remove Snooze", R.drawable.ic_snooze) { snooze(link, project, terminal, null) })
+                }
+                if (full && "terminal.close" in link.features) add(MenuItem("Close", R.drawable.ic_close) { close(link, project, terminal) })
+                if (terminal.isPi && terminal.agentName.isNotEmpty()) add(MenuItem("Copy Agent Address", R.drawable.ic_copy) {
+                    copy(JSONObject().put("type", "anvil-agent-address").put("project", "anvil-machine://${link.record.machine}/${project.path}")
+                        .put("terminal", terminal.id).put("name", terminal.agentName).toString(), "Copied the Agent Address")
+                })
+            }
+        })
     }
     if (projectsOpen) ModalBottomSheet(onDismissRequest = { projectsOpen = false }, containerColor = colors.surface) {
         LazyColumn(contentPadding = PaddingValues(bottom = 16.dp)) {
@@ -388,9 +472,10 @@ private fun overview(link: MachineLink): Overview {
 }
 
 @Composable
-private fun FoldLine(label: String, collapsed: Boolean, count: Int?, modifier: Modifier = Modifier, click: () -> Unit) {
+private fun FoldLine(label: String, collapsed: Boolean, count: Int?, modifier: Modifier = Modifier,
+    longClick: (() -> Unit)? = null, click: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    Row(modifier.fillMaxWidth().press(onClick = click).padding(horizontal = 14.dp, vertical = 13.dp),
+    Row(modifier.fillMaxWidth().press(onLongClick = longClick, onClick = click).padding(horizontal = 14.dp, vertical = 13.dp),
         horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
         Chevron(collapsed, Modifier.size(15.dp))
         Text(label.uppercase(), fontSize = 12.sp, letterSpacing = 0.6.sp, color = colors.onSurfaceVariant)
@@ -402,13 +487,13 @@ private fun FoldLine(label: String, collapsed: Boolean, count: Int?, modifier: M
 private val badgeColors = listOf(Color(0xffaf4f52), Color(0xff40865c), Color(0xffa56b20), Color(0xff526bc4), Color(0xff8c5cb7), Color(0xff237e85))
 
 @Composable
-private fun ProjectHeader(project: Project, collapsed: Boolean, modifier: Modifier, click: () -> Unit) {
-    if (project.scratch) { FoldLine("Scratch", collapsed, null, modifier, click = click); return }
+private fun ProjectHeader(project: Project, collapsed: Boolean, modifier: Modifier, longClick: () -> Unit, click: () -> Unit) {
+    if (project.scratch) { FoldLine("Scratch", collapsed, null, modifier, longClick, click); return }
     val color = remember(project.name) {
         val hash = project.name.toByteArray().fold(0) { n, b -> (n * 31 + (b.toInt() and 255)) % 65521 }
         badgeColors[hash % badgeColors.size]
     }
-    Row(modifier.fillMaxWidth().press(onClick = click).padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 8.dp),
+    Row(modifier.fillMaxWidth().press(onLongClick = longClick, onClick = click).padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(23.dp).background(color.copy(alpha = 0.18f), RoundedCornerShape(6.dp)), contentAlignment = Alignment.Center) {
             Text(project.name.take(1).uppercase(), color = if (isSystemInDarkTheme()) Color.White else color,
@@ -425,7 +510,7 @@ private fun ProjectHeader(project: Project, collapsed: Boolean, modifier: Modifi
 }
 
 @Composable
-private fun TerminalRow(terminal: Terminal, now: Long, selected: Boolean, modifier: Modifier, open: () -> Unit) {
+private fun TerminalRow(terminal: Terminal, now: Long, selected: Boolean, modifier: Modifier, longClick: () -> Unit, open: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val mark = when {
         !terminal.isPi -> null
@@ -436,7 +521,7 @@ private fun TerminalRow(terminal: Terminal, now: Long, selected: Boolean, modifi
     }
     val fill by animateColorAsState(if (selected) colors.primary.copy(alpha = 0.1f) else colors.primary.copy(alpha = 0f),
         tween(200), label = "selected")
-    Row(modifier.padding(start = 24.dp, end = 8.dp).fillMaxWidth().press(RoundedCornerShape(10.dp), open).background(fill)
+    Row(modifier.padding(start = 24.dp, end = 8.dp).fillMaxWidth().press(RoundedCornerShape(10.dp), longClick, open).background(fill)
         .padding(horizontal = 8.dp, vertical = 7.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
         if (mark == null) Text("›_", Modifier.size(18.dp), fontSize = 12.sp, color = colors.onSurfaceVariant)
         else Icon(painterResource(mark), terminal.agentModel.ifBlank { "Pi" }, Modifier.padding(top = 2.dp).size(18.dp),
@@ -447,7 +532,7 @@ private fun TerminalRow(terminal: Terminal, now: Long, selected: Boolean, modifi
             val status = terminal.status()
             val timestamp = terminal.timeNote(now)
             if (status != null || timestamp != null) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                val working = terminal.agentState == "working" || (terminal.agentState.isEmpty() && terminal.agentStep.isNotEmpty())
+                val working = terminal.working
                 Crossfade(status, Modifier.weight(1f), tween(180), label = "status") { shownStatus ->
                     val color = toneColor(shownStatus?.second ?: Tone.Normal)
                     val base = LocalTextStyle.current
@@ -457,6 +542,33 @@ private fun TerminalRow(terminal: Terminal, now: Long, selected: Boolean, modifi
                 timestamp?.let { Text(it, fontSize = 13.sp, lineHeight = 18.sp, color = colors.onSurfaceVariant) }
             }
         }
+    }
+}
+
+internal val Terminal.working: Boolean get() = agentState == "working" || (agentState.isEmpty() && agentStep.isNotEmpty())
+
+// The long-press menu of a Project, or of one of its Terminal Sessions.
+private data class Menu(val link: MachineLink, val project: Project, val terminal: Terminal? = null, val snoozing: Boolean = false)
+
+// The Sidebar's Snooze times.
+private val SNOOZE_HOURS = listOf(0.5, 1.0, 2.0, 3.0, 4.0, 12.0, 24.0, 48.0, 72.0, 120.0, 240.0)
+
+// `keep` leaves the sheet open, for an item that opens another sheet.
+private class MenuItem(val label: String, val icon: Int, val keep: Boolean = false, val action: () -> Unit)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MenuSheet(title: String, dismiss: () -> Unit, items: List<MenuItem>) {
+    val colors = MaterialTheme.colorScheme
+    ModalBottomSheet(onDismissRequest = dismiss, containerColor = colors.surface) {
+        Text(title, Modifier.padding(horizontal = 24.dp).padding(bottom = 8.dp), fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+            color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        for (item in items) Row(Modifier.fillMaxWidth().press { if (!item.keep) dismiss(); item.action() }.padding(horizontal = 24.dp, vertical = 15.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(painterResource(item.icon), null, Modifier.size(20.dp), tint = colors.onSurfaceVariant)
+            Text(item.label, fontSize = 16.sp)
+        }
+        Spacer(Modifier.height(16.dp))
     }
 }
 
