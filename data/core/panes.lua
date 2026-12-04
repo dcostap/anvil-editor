@@ -1571,26 +1571,27 @@ local function navigable_index(pane)
   return index
 end
 
--- Automatic focus replacement uses the most recent eligible Pane in this Project. It skips Snoozed Panes and
--- attention marks outside the old Pane Group. Without focus history, it uses the nearest Pane, same group first.
--- `skip` is a Pane of that group that must not take focus. Explicit navigation and View moves use their target.
+-- Automatic focus replacement uses the nearest remaining Pane of the old Pane Group. Without one, it uses the most
+-- recent eligible Pane in this Project, then the nearest one. It skips Snoozed Panes and attention marks outside
+-- the old Pane Group. `skip` is a Pane of that group that must not take focus. Explicit navigation and View moves
+-- use their target.
 local function focus_after_removal(group, member_index, old_index, previous_view, attention, skip)
   attention = attention or require("core.pending_panes").local_attention()
   local survivors = group and group.root and not group.snoozed and layout.leaves(group.root) or {}
   local navigable = M.navigable()
-  local recent = require "core.recent_panes"
-  local next_pane, latest
-  for _, pane in ipairs(navigable) do
-    if pane ~= skip and (pane.group == group or not attention[pane.id]) then
-      local focused = recent.focused_at(pane)
-      if focused and (not latest or focused > latest) then
-        next_pane, latest = pane, focused
+  local next_pane = nearest_after_removal(survivors, member_index, skip and { [skip.id] = true } or {})
+  if not next_pane then
+    local recent, latest = require "core.recent_panes", nil
+    for _, pane in ipairs(navigable) do
+      if pane ~= skip and not attention[pane.id] then
+        local focused = recent.focused_at(pane)
+        if focused and (not latest or focused > latest) then
+          next_pane, latest = pane, focused
+        end
       end
     end
   end
-  next_pane = next_pane
-    or nearest_after_removal(survivors, member_index, skip and { [skip.id] = true } or {})
-    or nearest_after_removal(navigable, old_index, attention)
+  next_pane = next_pane or nearest_after_removal(navigable, old_index, attention)
   M.active_pane, M.visible_group_value = next_pane, next_pane and next_pane.group
   if next_pane then
     focus_view(next_pane)

@@ -18,9 +18,9 @@ Each entry has the Pane ID and the time in milliseconds. A move entry also names
 
 Moves skip closed, Snoozed and Dormant Panes. Visits are not saved across restarts. Run `ui/global_pane_history.lua`, `ui/recent_panes.lua` and `ui/pane_requests.lua` after changes.
 
-Automatic Pane focus replacement returns to the most recently focused eligible Pane in the same Project. It skips Snoozed Panes and attention marks outside the old Pane Group. A marked Pane in that group remains eligible because it already showed beside the removed Pane.
+Automatic Pane focus replacement stays in the old Pane Group: the nearest remaining Pane there takes focus. A marked Pane in that group is eligible because it already showed beside the removed Pane.
 
-Without recorded focus, it prefers the nearest eligible Pane in the same Pane Group, then another group. It does not switch Projects. Closing a background Pane keeps the current focus.
+If the group has no other Pane, focus goes to the most recently focused eligible Pane in the same Project, then to the nearest one. These skip Snoozed Panes and attention marks. It does not switch Projects. Closing a background Pane keeps the current focus.
 
 It checks all marks, not only numbered Panes. When the Current View closes and its history reveals a marked Terminal, that Pane does not take focus. With none, the Project shows its Project Launcher.
 
