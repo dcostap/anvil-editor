@@ -31,6 +31,7 @@ test.describe("Binary file open", function()
       root_panel = core.root_panel, nag_view = core.nag_view,
       set_active_view = core.set_active_view, active_view = core.active_view,
       open_in_system = common.open_in_system,
+      show_in_folder = system.show_in_folder,
     }
     core.set_active_view = function(view) core.active_view = view end
     core.root_panel = RootPanel()
@@ -48,6 +49,7 @@ test.describe("Binary file open", function()
     core.root_panel, core.nag_view = saved.root_panel, saved.nag_view
     core.set_active_view, core.active_view = saved.set_active_view, saved.active_view
     common.open_in_system = saved.open_in_system
+    system.show_in_folder = saved.show_in_folder
     test.ok(test.remove_tree(dir))
   end)
 
@@ -77,6 +79,19 @@ test.describe("Binary file open", function()
     choose(core.nag_view, "text")
     test.equal(panes.count(), 1)
     test.equal(panes.active().current_view.buffer.abs_filename, system.absolute_path(path))
+  end)
+
+  test.it("shows a binary file in File Explorer without opening it", function()
+    local path = dir .. PATHSEP .. "test tool.exe"
+    write_file(path, "MZ\0payload")
+    local shown, opened
+    system.show_in_folder = function(file) shown = file; return true end
+    common.open_in_system = function(file) opened = file; return true end
+    test.equal(core.open_file(path), false)
+    choose(core.nag_view, "show_in_folder")
+    test.equal(shown, system.absolute_path(path))
+    test.equal(opened, nil)
+    test.equal(panes.count(), 0)
   end)
 
   test.it("does not open a missing image as a new text file", function()
