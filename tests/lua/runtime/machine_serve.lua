@@ -743,6 +743,25 @@ test.describe("Machine server", function()
     test.equal(bytes, "- [ ] Todo\n")
   end)
 
+  -- The phone lists the Projects that desktop Windows show first, and folds the others by their last activity.
+  test.it("marks the Projects that desktop Windows show, with each Project's last activity", function(context)
+    stop_server(context)
+    local other = context.root .. PATHSEP .. "other"
+    test.ok(common.mkdirp(other))
+    test.ok(common.mkdirp(context.user .. PATHSEP .. "scratch"))
+    write_sidebar(context, context.project, other)
+    local function line(kind, fields, path) return string.format("%s %s %d %s\n", kind, fields, #path, path) end
+    write_file(context.user .. PATHSEP .. "shell-windows.state", "anvil-shell-windows 9\nsequence 3\n"
+      .. line("window", "2 0 0 800 600 0 0", context.project)
+      .. line("closed", "3 0 0 800 600 0 0", other) .. line("loaded", "3", other)
+      .. line("project", "1700000000", other) .. line("project", "0", context.project))
+    context.server, context.discovery = machine_server.start(context.user, {})
+    local projects = call(owner(context), "projects.list", {}).result.projects
+    test.same(projects[2], {path = context.project, loaded = true})
+    test.same(projects[3], {path = other, activity = 1700000000})
+    test.equal(call(owner(context), "ping", {}).error, nil)
+  end)
+
   test.it("runs one server for each user folder, and an Anvil's server ends with its Anvil", function(context)
     local second = machine_server.spawn(context.user, {})
     test.equal(second:wait(10000, 0.01), 1)
