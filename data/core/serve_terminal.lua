@@ -59,9 +59,10 @@ end
 -- `server` gives: reply, fail, project_root, check_path, disk_path, log and on_close.
 function terminal.new(server)
   local links, sequence = {}, 0
+  -- Local MCP credentials follow live Terminal Sessions, not the saved list of shared Projects.
   local function live_record(id)
     local record = read_record(id)
-    if record and record.status == "running" and server.project_root(record.project_path)
+    if record and record.status == "running"
         and terminal_link.host_alive(record.host_pid, record.host_creation_time)
         and not system.get_file_info(closed_marker(id)) then return record end
   end
@@ -103,7 +104,10 @@ function terminal.new(server)
         end
         info.link = state.id
         local record = live_record(info.session_id)
-        if record then info.pane_identity = record.pane_identity; observe(record) end
+        if record and server.project_root(record.project_path) then
+          info.pane_identity = record.pane_identity
+          observe(record)
+        end
         server.reply(state.client, waiter, {result = info})
       end
       if state.waiter then

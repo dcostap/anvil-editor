@@ -214,6 +214,8 @@ The server supports initialization, tool discovery, tool calls, and ping. It ret
 
 Each Pi gets a Terminal credential in `USERDIR/machine/agents/<session-id>.json`. With it, Pi registers Anvil's MCP server, and its calls use its Terminal's Project by default. Credentials follow Terminal ownership and are revoked on detach or close. They are not printed in model instructions or logs.
 
+A move to another Project replaces the local MCP credential even if the new Project is not in the saved Sidebar list. This does not add the Project to the list served to paired devices.
+
 Each Project process also has a private endpoint, with discovery in `USERDIR/control/<pid>.json` and `USERDIR/control/terminals/<session-id>.json`. Anvil's MCP server sends editor operations to it, and Pi reports its state to it for the Project's Panes and for `pi_start`. It answers only the editor operations of its own Project. It refuses agent operations and other Projects, and names Anvil's MCP server instead.
 
 ## External Agents

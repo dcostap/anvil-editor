@@ -170,6 +170,52 @@ test.describe("Remote Terminal Session", function()
     test.equal(err.code, "not_found")
   end)
 
+  test.it("restores local MCP access after a move to a Project the Machine does not serve", function(context)
+    local json = require "core.lsp.json"
+    local destination = context.project .. PATHSEP .. "destination"
+    test.ok(common.mkdirp(destination))
+    local path = USERDIR .. "/machine/agents/" .. context.id .. ".json"
+    local function endpoint(previous)
+      local result
+      wait_until(function()
+        local file = io.open(path, "rb")
+        if not file then return false end
+        result = json.decode(file:read("*a"))
+        file:close()
+        return result.token ~= previous
+      end, "The Machine did not publish the Terminal's MCP credential")
+      return result
+    end
+    local function post(ep, route, message)
+      local done, status, result
+      require("core.http").post(ep.url .. route, "application/json", nil, {
+        body = json.encode(message), decode_json = false,
+        headers = {Authorization = "Bearer " .. ep.token, ["Content-Type"] = "application/json"},
+        on_done = function(ok, _, body, response)
+          done, status = true, response and response.status
+          if ok and status == 200 then result = json.decode(body) end
+        end,
+      })
+      wait_until(function() return done end, "No reply to " .. route)
+      return status, result
+    end
+    local report = {instance = "moved-conversation", receipts = json.array(), tasks = json.array()}
+    local source = endpoint()
+    test.equal(post(source, "/agent", report), 200)
+    test.ok(context.local_session:set_project(destination))
+    local target = endpoint(source.token)
+    test.equal(post(source, "/agent", report), 401)
+    test.equal(post(target, "/agent", report), 200)
+    local status, reply = post(target, "/mcp", {jsonrpc = "2.0", id = 1, method = "tools/call",
+      params = {name = "agent_read", arguments = {terminal = context.id}}})
+    test.equal(status, 200)
+    test.not_ok(reply.result.isError, reply.result.content[1].text)
+    test.equal(reply.result.structuredContent.instance, report.instance)
+
+    local err = call(context.owner, "agent_read", {project = destination, terminal = context.id})
+    test.equal(err and err.code, "not_found")
+  end)
+
   test.it("sends to a host Pi without a Pane and reads the task reply through its Machine address", function(context)
     local json = require "core.lsp.json"
     local ep

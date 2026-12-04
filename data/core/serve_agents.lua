@@ -135,8 +135,9 @@ function M.new(server, live_record)
     end
   end)
   local function call(method, client, id, args)
+    -- Machine clients can access only served Projects, even when local MCP knows more Projects.
     local record = live_record(args.terminal)
-    if not record or type(args.project) ~= "string" or not common.path_equals(record.project_path, args.project) then
+    if not record or not server.project_root(args.project) or not common.path_equals(record.project_path, args.project) then
       return server.fail(client, id, "not_found", "This Project has no such running Terminal Session")
     end
     if os.getenv("ANVIL_CONTROL") == "0" then return server.fail(client, id, "disabled", "Agent control is disabled") end
