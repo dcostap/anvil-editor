@@ -28,7 +28,7 @@ end
 if PLATFORM == "Windows" then
   SERVICES[#SERVICES + 1] = "core.serve_terminal"
   for _, name in ipairs({"terminal.list", "terminal.attach", "terminal.read", "terminal.write", "terminal.detach",
-      "terminal.start", "pi.new", "terminal.snooze", "terminal.close"}) do
+      "terminal.start", "pi.new", "terminal.snooze", "terminal.close", "pi.models", "pi.configure", "pi.image"}) do
     FEATURES[#FEATURES + 1] = name
   end
   -- `terminal.list` accepts `known` and `wait`. Older servers list at once, so their Clients list on a timer.
@@ -39,7 +39,8 @@ local MAX_SAVES, PAIRING_TIME, PAIRING_ATTEMPTS, MAX_NAME = 1024, 300, 5, 100
 -- A View device only reads. These methods need Full control.
 local FULL_CONTROL = {["layout.set"] = true, ["files.write"] = true, ["files.put_temp"] = true, ["clipboard.set"] = true, ["files.mkdir"] = true, ["files.move"] = true,
   ["files.copy"] = true, ["files.delete"] = true, ["pairing.start"] = true, ["devices.list"] = true, ["devices.revoke"] = true,
-  ["terminal.start"] = true, ["pi.new"] = true, ["terminal.snooze"] = true, ["terminal.close"] = true, ["sharing.set"] = true, ["external.register"] = true, ["external.post"] = true, ["chat.read"] = true,
+  ["terminal.start"] = true, ["pi.new"] = true, ["terminal.snooze"] = true, ["terminal.close"] = true, ["pi.models"] = true, ["pi.configure"] = true,
+  ["pi.image"] = true, ["sharing.set"] = true, ["external.register"] = true, ["external.post"] = true, ["chat.read"] = true,
   ["chat.recipients"] = true, ["chat.send"] = true, ["chat.reply"] = true, ["ports.open"] = true, ["ports.read"] = true,
   ["ports.write"] = true, ["ports.close"] = true}
 -- Tailscale Serve and other forwarders need a port that stays the same across restarts.

@@ -158,7 +158,8 @@ function files.new(server)
         entries[#entries + 1] = info
       end
     end
-    server.reply(client, id, {result = {count = #entries}}, json.encode(entries))
+    -- An empty Lua table encodes as an object. An empty folder is an empty list.
+    server.reply(client, id, {result = {count = #entries}}, #entries == 0 and "[]" or json.encode(entries))
   end
 
   -- Returns the disk path of a path that a change can name, or nothing after it sends the error.

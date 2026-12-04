@@ -537,6 +537,12 @@ test.describe("Machine server", function()
     local kinds = {}
     for _, entry in ipairs(entries) do kinds[entry.name] = entry.type end
     test.same(kinds, {["notes.md"] = "file", sub = "dir"})
+    -- An empty folder is an empty list, not an empty object.
+    local empty = context.project .. PATHSEP .. "empty"
+    test.ok(system.mkdir(empty))
+    reply, bytes = call(client, "files.list_dir", {path = empty})
+    test.equal(bytes, "[]")
+    test.ok(system.rmdir(empty))
     test.equal(call(client, "files.list_dir", {path = context.root}).error.code, "outside_project")
   end)
 

@@ -113,7 +113,7 @@ function M.new(server, live_record)
           if not peer or peer.instance ~= delivery.instance or system.get_time() >= delivery.deadline then
             if peer then peer.commands[id] = nil end
             pending[id] = nil
-            delivery.finish(false, "Pi did not confirm this reply. Check the original conversation before retrying.")
+            delivery.finish(false, delivery.late or "Pi did not confirm this reply. Check the original conversation before retrying.")
           end
         end
         -- A locally opened Terminal need not attach through the Machine service.
@@ -165,9 +165,13 @@ function M.new(server, live_record)
           info.other_project = info.machine ~= nil or info.project ~= control.project_key
         end
         args.sender, args.sender_info = nil, nil
+        -- A device asks for image names. Agents do not, so the MCP tool does not offer it.
+        local images = method == "agent_transcript" and args.images == true
+        args.images = nil
         local value = control:call(method, args, sender, info)
         if method == "agent_transcript" then
           local query = value
+          query.options.images = images or nil
           repeat
             value = control:transcript_read(query)
             if not value then coroutine.yield(.05) end
@@ -248,6 +252,71 @@ function M.new(server, live_record)
         if not ok then return server.fail(client, id, "failed", value) end
         server.reply(client, id, {result = {status = value.status}})
       end, function() return client.dead end)
+  end
+  -- The conversation of a running Terminal of the Project, or nil, an error code and a message.
+  local function conversation(params)
+    local record = type(params.terminal) == "string" and live_record(params.terminal)
+    if not record or type(params.project) ~= "string" or not common.path_equals(record.project_path, params.project) then
+      return nil, "not_found", "This Project has no such running Terminal Session"
+    end
+    local item = observe(record)
+    local peer = item and item.control.peers[params.terminal]
+    if not peer or system.get_time() - peer.seen >= 10 or params.instance ~= nil and params.instance ~= peer.instance then
+      return nil, "not_connected", "The original Pi conversation is not connected"
+    end
+    return peer, item.control
+  end
+  -- `pi.models {project, terminal}` gives Pi's conversation, model and thinking level, and the models of its /model.
+  methods["pi.models"] = function(client, id, params)
+    local peer, code, message = conversation(params)
+    if not peer then return server.fail(client, id, code, message) end
+    if not peer.models then return server.fail(client, id, "not_supported", "Reload Pi to choose its model here") end
+    server.reply(client, id, {result = {instance = peer.instance, model = peer.model, thinking = peer.thinking,
+      models = json.array(peer.models)}})
+  end
+  -- `pi.configure {project, terminal, instance, provider, model, thinking}` switches the model, the thinking level, or
+  -- both. The reply comes when Pi accepts the change.
+  local levels = {off = true, minimal = true, low = true, medium = true, high = true, xhigh = true, max = true}
+  methods["pi.configure"] = function(client, id, params)
+    if type(params.instance) ~= "string" or params.thinking ~= nil and not levels[params.thinking]
+        or params.model ~= nil and (type(params.model) ~= "string" or type(params.provider) ~= "string")
+        or params.model == nil and params.thinking == nil then
+      return server.fail(client, id, "invalid_request", "Name the conversation, and a model, a thinking level or both")
+    end
+    local peer, control, message = conversation(params)
+    if not peer then return server.fail(client, id, control, message) end
+    local request = net.random_token()
+    local ok, err = pcall(control.queue_agent_command, control, params, {action = "configure", id = request,
+      instance = params.instance, provider = params.provider, model = params.model, thinking = params.thinking})
+    if not ok then return server.fail(client, id, "failed", tostring(err)) end
+    pending[request] = {terminal = params.terminal, instance = params.instance, control = control,
+      deadline = system.get_time() + 10, late = "Pi did not confirm the change", finish = function(accepted, why)
+        if client.dead then return end
+        if accepted then server.reply(client, id, {result = {}}) else server.fail(client, id, "failed", why) end
+      end}
+  end
+  -- Pi saves the images of a conversation that a device reads (`agent_transcript` with `images`), and names them.
+  -- `pi.image {project, terminal, name}` sends one. Images from more than a week ago go when the server starts.
+  local images = USERDIR .. "/machine/images"
+  for _, name in ipairs(system.list_dir(images) or {}) do
+    local info = system.get_file_info(images .. "/" .. name)
+    if info and info.modified and os.time() - info.modified > 7 * 24 * 3600 then os.remove(images .. "/" .. name) end
+  end
+  methods["pi.image"] = function(client, id, params)
+    local record = type(params.terminal) == "string" and live_record(params.terminal)
+    if not record or type(params.project) ~= "string" or not common.path_equals(record.project_path, params.project) then
+      return server.fail(client, id, "not_found", "This Project has no such running Terminal Session")
+    end
+    local name = params.name
+    local extension = type(name) == "string" and #name <= 200 and name:match("^[%w_%-]+%.(%a+)$")
+    if extension ~= "png" and extension ~= "jpg" and extension ~= "gif" and extension ~= "webp" then
+      return server.fail(client, id, "invalid_request", "Invalid image name")
+    end
+    local file = io.open(images .. "/" .. name, "rb")
+    if not file then return server.fail(client, id, "not_found", "Pi has no such image") end
+    local bytes = file:read("*a")
+    file:close()
+    server.reply(client, id, {result = {size = #bytes}}, bytes)
   end
   return methods, observe
 end

@@ -475,6 +475,105 @@ test("Pi exposes paged conversation text and live parallel tools without startin
   }
 });
 
+// Seam: the Machine's exchange with a live Pi, for the phone. No model call is made.
+test("Pi lists its models, switches model and thinking for Anvil, and shares images with the phone", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "anvil-pi-phone-"));
+  const old = process.env.ANVIL_TERMINAL_AGENT_REPORT;
+  process.env.ANVIL_TERMINAL_AGENT_REPORT = path.join(dir, "terminal-sessions", "phone.agent");
+  const handlers = new Map(), bodies = [], delivered = [], switched = [];
+  let commands = [], requests = [], latest;
+  const replies = new Map();
+  const fast = {provider: "local", id: "fast", name: "Fast", reasoning: false, input: ["text"]};
+  const deep = {provider: "local", id: "deep", name: "Deep", reasoning: true, input: ["text", "image"],
+    thinkingLevelMap: {minimal: null, xhigh: "x"}};
+  const png = Buffer.from("89504e470d0a1a0a", "hex");
+  const entries = [
+    {id: "shot", type: "message", timestamp: "2026-01-01T00:00:00.000Z", message: {role: "toolResult", toolName: "read",
+      toolCallId: "call-a", content: [{type: "text", text: "Read image file"}, {type: "image", data: png.toString("base64"), mimeType: "image/png"}]}},
+    {id: "quiet", type: "message", timestamp: "2026-01-01T00:00:01.000Z", message: {role: "toolResult", toolName: "bash",
+      toolCallId: "call-b", content: [{type: "text", text: ""}]}},
+  ];
+  const ctx = {mode: "tui", isIdle: () => true, abort() {}, model: deep, scopedModels: [],
+    modelRegistry: {getAvailable: () => [fast, deep]},
+    sessionManager: {getSessionId: () => "session-1", getSessionFile: () => "phone.jsonl", getBranch: () => entries}};
+  const pi = {on(name, fn) {
+      const previous = handlers.get(name);
+      handlers.set(name, async (...args) => { await previous?.(...args); return fn(...args); });
+    }, registerTool() {}, registerMcpServer() {}, unregisterMcpServer() {}, events: {emit() {}},
+    getThinkingLevel: () => "high", appendEntry() {}, sendMessage() {},
+    sendUserMessage(content) { delivered.push(content); },
+    async setModel(model) { switched.push(model.id); ctx.model = model; return true; },
+    setThinkingLevel(level) { switched.push(level); }};
+  const server = http.createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    latest = JSON.parse(body);
+    bodies.push(latest);
+    for (const reply of latest.transcripts || []) {
+      replies.set(reply.id, reply);
+      requests = requests.filter(request => request.id !== reply.id);
+    }
+    res.writeHead(200, {"content-type": "application/json"});
+    res.end(JSON.stringify({commands, transcript_requests: requests,
+      transcript_acks: (latest.transcripts || []).map(reply => reply.id)}));
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  // The phone uploads a photo to the Machine's paste folder and names it on its own line.
+  const pastes = path.join(process.env.TEMP || process.env.TMP || process.env.TMPDIR || "/tmp", "anvil-pastes", "pi-control-test");
+  const photo = path.join(pastes, "photo.png"), elsewhere = path.join(dir, "other.png");
+  try {
+    await fs.mkdir(pastes, {recursive: true});
+    await fs.writeFile(photo, png);
+    await fs.writeFile(elsewhere, png);
+    await fs.mkdir(path.join(dir, "machine", "agents"), {recursive: true});
+    await fs.writeFile(path.join(dir, "machine", "agents", "phone.json"), JSON.stringify({
+      version: 1, url: `http://127.0.0.1:${server.address().port}`, token: "test-secret"}));
+    require("../data/tools/agent-sessions/pi-control.cjs")(pi);
+    await handlers.get("session_start")({reason: "startup"}, ctx);
+    await until(() => bodies.length >= 3);
+    // The model list goes once. A model without reasoning only thinks "off"; a map can add or remove levels.
+    assert.deepEqual(bodies[0].models, [{provider: "local", id: "fast", name: "Fast", levels: ["off"]},
+      {provider: "local", id: "deep", name: "Deep", levels: ["off", "low", "medium", "high", "xhigh"]}]);
+    assert.equal(bodies[2].models, undefined, "An unchanged model list is not sent again");
+
+    commands = [{id: "set-a", action: "configure", instance: latest.instance, provider: "local", model: "fast", thinking: "off"},
+      {id: "set-b", action: "configure", instance: latest.instance, provider: "other", model: "secret"}];
+    await until(() => latest.receipts?.some(r => r.id === "set-b"));
+    await until(() => switched.length === 2);
+    assert.deepEqual(switched, ["fast", "off"], "The thinking level follows the new model");
+    assert.equal(latest.receipts.find(r => r.id === "set-a").status, "accepted");
+    assert.match(latest.receipts.find(r => r.id === "set-b").error, /not available/);
+
+    // A model without image input gets the paths as text.
+    commands = [{id: "human-a", action: "human", instance: latest.instance, text: `Look\n\n${photo}`}];
+    await until(() => delivered.length === 1);
+    assert.equal(delivered[0], `Look\n\n${photo}`);
+    ctx.model = deep;
+    commands = [{id: "human-b", action: "human", instance: latest.instance, text: `What is this?\n\n${photo}\n\n${elsewhere}`}];
+    await until(() => delivered.length === 2);
+    assert.deepEqual(delivered[1], [{type: "text", text: `What is this?\n\n${elsewhere}`},
+      {type: "image", data: png.toString("base64"), mimeType: "image/png"}], "Only pasted images go inline");
+
+    // A transcript read for the phone names each image. The Machine serves it from a private folder.
+    requests = [{id: "read-a", options: {format: "json", include_tools: true, images: true}},
+      {id: "read-b", options: {format: "json", include_tools: true}}];
+    await until(() => replies.has("read-a") && replies.has("read-b"));
+    const [image] = replies.get("read-a").result.messages[0].images;
+    assert.match(image, /^[\w.-]+\.png$/);
+    assert.deepEqual(await fs.readFile(path.join(dir, "machine", "images", image)), png);
+    assert.equal(replies.get("read-b").result.messages[0].images, undefined, "Other readers get no image files");
+    assert.deepEqual(replies.get("read-b").result.messages.map(m => [m.id, m.tool_call_id, m.text]), [["shot", "call-a", "Read image file\n[image]"],
+      ["quiet", "call-b", ""]], "A result without text still ends its call");
+  } finally {
+    await handlers.get("session_shutdown")?.({reason: "quit"}, ctx);
+    await new Promise(resolve => server.close(resolve));
+    if (old === undefined) delete process.env.ANVIL_TERMINAL_AGENT_REPORT;
+    else process.env.ANVIL_TERMINAL_AGENT_REPORT = old;
+    await fs.rm(dir, {recursive: true, force: true});
+    await fs.rm(pastes, {recursive: true, force: true});
+  }
+});
+
 // Seam: Pi's tool renderer. Anvil's agent tools show names and summaries, not IDs and JSON.
 test("Pi draws Anvil agent tools for the user", () => {
   const old = process.env.ANVIL_TERMINAL_AGENT_REPORT;
