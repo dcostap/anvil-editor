@@ -4,6 +4,8 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
@@ -38,10 +40,13 @@ class NotesTest {
         rule.waitUntil(20_000) { rule.onAllNodes(hasText(text)).fetchSemanticsNodes().isNotEmpty() }
     }
 
+    // Through the Project picker, because home folds a Project that no desktop Window shows.
     private fun openProject() {
         val name = project.substringAfterLast('\\')
-        waitForText(name)
-        rule.onNodeWithText(name).performClick()
+        rule.waitUntil(20_000) { rule.onAllNodesWithContentDescription("Projects").fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithContentDescription("Projects").performClick()
+        rule.waitUntil(20_000) { rule.onAllNodesWithContentDescription("Open files in $name").fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithContentDescription("Open files in $name").performClick()
     }
 
     private fun keep(name: String, base: String, text: String) = RecoveryStore(context)

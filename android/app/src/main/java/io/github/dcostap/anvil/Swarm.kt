@@ -1,6 +1,7 @@
 package io.github.dcostap.anvil
 
 import android.content.Context
+import android.os.SystemClock
 import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -20,6 +21,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
+import java.util.UUID
+
+private const val QUIET = 4000L
 
 sealed interface LinkState {
     data object Connecting : LinkState
@@ -28,7 +32,25 @@ sealed interface LinkState {
     data class Offline(val reason: String?) : LinkState
 }
 
-data class PiDraft(val text: String = "", val sending: Boolean = false, val error: String? = null)
+/// A message that the user sent from this phone, until Pi's transcript shows it. `created` is in Unix seconds. `paths`
+// has the Machine's copy of each attachment that went out, by attachment ID, so a retry does not send it again.
+data class Outgoing(val id: String, val project: String, val text: String, val created: Long, val state: Delivery,
+    val error: String? = null, val attachments: List<Attachment> = emptyList(), val paths: Map<String, String> = emptyMap()) {
+    // The text that Pi gets: the message, then the path of each attachment on its own line.
+    val sent: String get() = (listOf(text) + attachments.mapNotNull { paths[it.id] }).filter { it.isNotBlank() }.joinToString("\n\n")
+}
+
+enum class Delivery {
+    // The Machine is not connected. The message goes out when it connects.
+    Waiting,
+    Sending,
+    // Pi accepted the message. Its transcript does not show it yet.
+    Sent,
+    // The Machine refused the message, with `error`.
+    Failed,
+    // The connection ended before the answer, so Pi can have the message.
+    Unconfirmed,
+}
 
 // The connection to one paired Machine. While started, it connects again after each disconnect, with a growing
 // delay up to 5 seconds, as the desktop Client does.
@@ -40,30 +62,110 @@ class MachineLink(
     // The methods that the Machine named in its last `hello`.
     var features: Set<String> = emptySet()
         private set
-    private val drafts = mutableStateMapOf<Pair<String, String>, PiDraft>()
+    // Drafts, their attachments and sent messages belong to one conversation: a Terminal Session ID and a Pi
+    // instance. They stay when the user leaves the conversation.
+    private val drafts = mutableStateMapOf<Pair<String, String>, String>()
+    private val staged = mutableStateMapOf<Pair<String, String>, List<Attachment>>()
+    private val outboxes = mutableStateMapOf<Pair<String, String>, List<Outgoing>>()
 
-    fun draft(key: Pair<String, String>) = drafts[key] ?: PiDraft()
+    fun draft(key: Pair<String, String>) = drafts[key].orEmpty()
 
     fun edit(key: Pair<String, String>, text: String) {
-        if (draft(key).sending || key.second.isEmpty()) return
-        if (text.isEmpty()) drafts.remove(key) else drafts[key] = PiDraft(text)
+        if (key.second.isEmpty()) return
+        if (text.isEmpty()) drafts.remove(key) else drafts[key] = text
     }
 
-    // Keep the receipt with the draft when the user leaves the conversation.
+    fun attachments(key: Pair<String, String>) = staged[key].orEmpty()
+
+    fun attach(key: Pair<String, String>, attachment: Attachment) {
+        if (key.second.isNotEmpty()) staged[key] = attachments(key) + attachment
+    }
+
+    // Puts `attachment` in place of the attachment with its ID, such as after an edit, or removes it without one.
+    fun replace(key: Pair<String, String>, id: String, attachment: Attachment?) {
+        val next = attachments(key).mapNotNull { if (it.id == id) attachment else it }
+        if (next.isEmpty()) staged.remove(key) else staged[key] = next
+    }
+
+    fun outbox(key: Pair<String, String>) = outboxes[key].orEmpty()
+
+    private fun update(key: Pair<String, String>, id: String, change: (Outgoing) -> Outgoing?) {
+        val list = outboxes[key] ?: return
+        val next = list.mapNotNull { if (it.id == id) change(it) else it }
+        if (next.isEmpty()) outboxes.remove(key) else outboxes[key] = next
+    }
+
+    // Sends the draft and its attachments. The message shows at once, and goes out when the Machine is connected.
     fun send(project: String, key: Pair<String, String>) {
-        val draft = drafts[key] ?: return
-        if (draft.sending || draft.text.isBlank() || state != LinkState.Online) return
-        drafts[key] = draft.copy(sending = true, error = null)
+        val text = draft(key).trim()
+        val files = attachments(key)
+        if (text.isEmpty() && files.isEmpty() || key.second.isEmpty()) return
+        drafts.remove(key)
+        staged.remove(key)
+        val message = Outgoing(UUID.randomUUID().toString(), project, text, System.currentTimeMillis() / 1000, Delivery.Waiting,
+            attachments = files)
+        outboxes[key] = outbox(key) + message
+        deliver(key, message.id)
+    }
+
+    fun retry(key: Pair<String, String>, id: String) {
+        update(key, id) { it.copy(state = Delivery.Waiting, error = null) }
+        deliver(key, id)
+    }
+
+    // Puts a message that did not go out back in the composer, with its attachments.
+    fun takeBack(key: Pair<String, String>, id: String) {
+        val message = outbox(key).firstOrNull { it.id == id } ?: return
+        update(key, id) { null }
+        edit(key, listOf(message.text, draft(key)).filter { it.isNotBlank() }.joinToString("\n\n"))
+        if (message.attachments.isNotEmpty()) staged[key] = message.attachments + attachments(key)
+    }
+
+    private fun deliver(key: Pair<String, String>, id: String) {
+        if (outbox(key).none { it.id == id && it.state == Delivery.Waiting } || state != LinkState.Online) return
+        update(key, id) { it.copy(state = Delivery.Sending) }
         scope.launch {
-            try {
+            val (next, error) = try {
+                // Each attachment goes to the Machine's temporary folder first, once.
+                for (file in outbox(key).firstOrNull { it.id == id }?.attachments.orEmpty()) {
+                    if (outbox(key).firstOrNull { it.id == id }?.paths?.containsKey(file.id) != false) continue
+                    val path = call("files.put_temp", JSONObject().put("name", file.name), file.bytes).result.getString("path")
+                    update(key, id) { it.copy(paths = it.paths + (file.id to path)) }
+                }
+                val message = outbox(key).firstOrNull { it.id == id } ?: return@launch
                 val recipient = JSONObject().put("terminal", key.first).put("instance", key.second)
-                request("chat.send", JSONObject().put("project", project).put("recipient", recipient).put("text", draft.text))
-                drafts.remove(key)
+                request("chat.send", JSONObject().put("project", message.project).put("recipient", recipient).put("text", message.sent))
+                Delivery.Sent to null
             } catch (e: MachineError) {
-                drafts[key] = draft.copy(error = if (e.code == "disconnected")
-                    "Delivery not confirmed. Check the conversation before sending again." else e.message)
+                when (e.code) {
+                    "offline" -> Delivery.Waiting to null
+                    "disconnected" -> Delivery.Unconfirmed to null
+                    "forbidden" -> Delivery.Failed to "This phone has View access"
+                    "unknown_method" -> Delivery.Failed to "Update Anvil on the Machine to send files"
+                    else -> Delivery.Failed to e.message
+                }
             }
+            update(key, id) { if (it.state == Delivery.Sending) it.copy(state = next, error = error) else it }
         }
+    }
+
+    // Pi's transcript shows these user messages, written at these Unix times. Each one ends one sent message with the
+    // same text. A message written long before the send is an older message with the same text.
+    fun seen(key: Pair<String, String>, messages: List<Pair<String, Long>>) {
+        for ((text, time) in messages) {
+            val shown = text.replace("\r\n", "\n").trim()
+            val match = outbox(key).firstOrNull { it.state != Delivery.Failed && time >= it.created - 120 &&
+                (it.sent == shown || shown.length > 1000 && it.sent.startsWith(shown.take(1000))) } ?: continue
+            update(key, match.id) { null }
+        }
+    }
+
+    // Interrupts the conversation that Pi runs now. Without `instance`, it reads the current one first.
+    suspend fun interrupt(project: String, terminal: String, instance: String? = null) {
+        val target = JSONObject().put("project", project).put("terminal", terminal)
+        val current = instance ?: JSONObject(call("agent_read", JSONObject(target.toString()).put("include_activity", false))
+            .bytes.toString(Charsets.UTF_8)).getString("instance")
+        call("agent_interrupt", target.put("instance", current).put("request_id", UUID.randomUUID().toString()))
     }
 
     // "full" when this phone can write files, from the last `hello`.
@@ -103,7 +205,10 @@ class MachineLink(
                 state = LinkState.Online
                 wait = 250L
                 scope.launch { online(this@MachineLink) }
+                for ((key, list) in outboxes.toMap()) for (message in list) deliver(key, message.id)
+                val watchdog = scope.launch { watch(opened) }
                 opened.closed.await()
+                watchdog.cancel()
                 state = LinkState.Connecting
             } catch (e: MachineError) {
                 state = LinkState.Offline(if (e.code == "offline") null else e.message ?: e.code)
@@ -112,6 +217,26 @@ class MachineLink(
             delay(wait)
             wait = minOf(wait * 2, 5000L)
         }
+    }
+
+    // The network can drop a connection without a close, for example while Android froze the app. Such a connection
+    // never answers. A ping on a quiet connection finds it, and the link connects again.
+    private suspend fun watch(opened: MachineConnection) {
+        while (true) {
+            delay(QUIET)
+            if (SystemClock.elapsedRealtime() - opened.heard >= QUIET && !alive(opened, QUIET)) { opened.close(); return }
+        }
+    }
+
+    // Any answer counts, so a Machine without `ping` answers too.
+    private suspend fun alive(opened: MachineConnection, timeout: Long) = withTimeoutOrNull(timeout) {
+        try { opened.request("ping"); true } catch (e: MachineError) { e.code != "offline" && e.code != "disconnected" }
+    } == true
+
+    // After the app was away, check the connection at once, not at the next ping.
+    fun check() {
+        val opened = connection ?: return
+        scope.launch { if (!alive(opened, 3000)) opened.close() }
     }
 
     suspend fun request(method: String, params: JSONObject = JSONObject()): JSONObject = call(method, params).result
@@ -129,7 +254,8 @@ class MachineLink(
             val item = list!!.getJSONObject(i)
             val path = item.getString("path")
             async {
-                Project(path, item.optBoolean("scratch"), if (listsTerminals) terminals(path) else emptyList())
+                Project(path, item.optBoolean("scratch"), if (listsTerminals) terminals(path) else emptyList(),
+                    item.optBoolean("loaded"), item.optLong("activity"))
             }
         }.awaitAll()
     }
@@ -146,8 +272,13 @@ class MachineLink(
     }
 }
 
-data class Project(val path: String, val scratch: Boolean, val terminals: List<Terminal>) {
+// `loaded` marks a Project that a desktop Window shows. `activity` is its last activity in Unix seconds, or 0.
+data class Project(val path: String, val scratch: Boolean, val terminals: List<Terminal>, val loaded: Boolean = false,
+    val activity: Long = 0) {
     val name: String get() = if (scratch) "Scratch" else path.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\')
+
+    // The latest activity of the Project or of one of its Terminal Sessions.
+    val lastActivity: Long get() = maxOf(activity, terminals.maxOfOrNull { it.activity } ?: 0)
 }
 
 // A running Terminal Session, from its record on the Machine. Times are Unix seconds, or 0.
@@ -176,6 +307,9 @@ data class Terminal(
     }
 }
 
+// Text and files that another app shared with Anvil, until the user picks a Pi session for them.
+class Shared(val text: String, val attachments: List<Attachment>)
+
 // All paired Machines and their open notes. The connections run between `start` and `stop`, while the app shows.
 class Swarm(context: Context) {
     private val store = MachineStore(context)
@@ -184,6 +318,7 @@ class Swarm(context: Context) {
     private var stopping: Job? = null
     val notes = Notes(RecoveryStore(context), scope)
     val links = mutableStateListOf<MachineLink>().apply { addAll(store.load().map { link(it) }) }
+    var shared by mutableStateOf<Shared?>(null)
 
     // A Machine that comes online gets the recovered text of its notes.
     private fun link(record: MachineRecord) = MachineLink(record, scope) { notes.resume(it) }
@@ -191,7 +326,7 @@ class Swarm(context: Context) {
     fun start() {
         started = true
         stopping?.cancel()
-        links.forEach { it.start() }
+        links.forEach { it.start(); it.check() }
     }
 
     // Unsaved notes get up to 5 seconds to save before the connections close.

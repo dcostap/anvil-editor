@@ -1,68 +1,159 @@
 package io.github.dcostap.anvil
 
+import android.content.ClipData
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 // Markdown from Pi, rendered for reading. Syntax markers do not show, list items get bullets and a hanging indent,
-// and fenced code shows in a box. Notes keep Live Preview instead, because there the text stays editable.
+// fenced code shows in a box with a copy button, and tables show as tables. Notes keep Live Preview instead, because
+// there the text stays editable.
 @Composable
 fun MessageText(text: String, modifier: Modifier = Modifier) {
     val colors = MaterialTheme.colorScheme
     val parts = remember(text) { messageParts(text) }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        for ((code, part) in parts) {
-            if (code) CodeBlock(part)
-            else Paragraph(remember(part, colors) { renderMarkdown(part, colors) })
+        for (part in parts) when (part) {
+            is Part.Text -> Paragraph(remember(part, colors) { renderMarkdown(part.text, colors) })
+            is Part.Code -> CodeBlock(part.code, language = part.language, wrap = false)
+            is Part.Table -> Table(part)
+            Part.Rule -> HorizontalDivider(Modifier.padding(vertical = 4.dp), color = colors.outlineVariant)
         }
     }
 }
 
-// Paragraphs and fenced code, in order. `true` marks code. An open fence runs to the end, as while Pi still writes.
-fun messageParts(text: String): List<Pair<Boolean, String>> {
-    val parts = mutableListOf<Pair<Boolean, String>>()
-    val lines = mutableListOf<String>()
-    var fence: String? = null
-    fun flush(code: Boolean) {
-        val part = lines.joinToString("\n")
-        if (code || part.isNotBlank()) parts += code to part.trim('\n')
-        lines.clear()
+sealed interface Part {
+    data class Text(val text: String) : Part
+    data class Code(val code: String, val language: String) : Part
+    // Each row has as many cells as the header. `alignments` has one of `start`, `center` or `end` for each column.
+    data class Table(val header: List<String>, val alignments: List<String>, val rows: List<List<String>>) : Part
+    data object Rule : Part
+}
+
+private val DELIMITER = Regex("""^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$""")
+private val RULE = Regex("""^\s*([-*_])(\s*\1){2,}\s*$""")
+
+// The cells of one table row. `\|` is a bar inside a cell.
+private fun cells(line: String): List<String> {
+    var row = line.trim()
+    if (row.startsWith("|")) row = row.drop(1)
+    if (row.endsWith("|") && !row.endsWith("\\|")) row = row.dropLast(1)
+    val cells = mutableListOf<String>()
+    val cell = StringBuilder()
+    var i = 0
+    while (i < row.length) {
+        if (row[i] == '\\' && i + 1 < row.length && row[i + 1] == '|') { cell.append('|'); i += 2; continue }
+        if (row[i] == '|') { cells += cell.toString().trim(); cell.clear() } else cell.append(row[i])
+        i++
     }
-    for (line in text.lines()) {
-        val marker = line.trimStart().takeIf { it.startsWith("```") || it.startsWith("~~~") }?.take(3)
+    cells += cell.toString().trim()
+    return cells
+}
+
+// Paragraphs, fenced code, tables and rules, in order. An open fence runs to the end, as while Pi still writes.
+fun messageParts(text: String): List<Part> {
+    val parts = mutableListOf<Part>()
+    val lines = text.lines()
+    val paragraph = mutableListOf<String>()
+    fun flush() {
+        val part = paragraph.joinToString("\n").trim('\n')
+        if (part.isNotBlank()) parts += Part.Text(part)
+        paragraph.clear()
+    }
+    var i = 0
+    while (i < lines.size) {
+        val line = lines[i]
+        val trimmed = line.trimStart()
+        val fence = trimmed.takeIf { it.startsWith("```") || it.startsWith("~~~") }?.take(3)
         when {
-            fence != null && marker == fence -> { flush(true); fence = null }
-            fence != null -> lines += line
-            marker != null -> { flush(false); fence = marker }
-            line.isBlank() -> flush(false)
-            else -> lines += line
+            fence != null -> {
+                flush()
+                val language = trimmed.trimStart(fence[0]).trim().substringBefore(' ')
+                val code = mutableListOf<String>()
+                i++
+                while (i < lines.size && !lines[i].trimStart().startsWith(fence)) code += lines[i++]
+                parts += Part.Code(code.joinToString("\n").trim('\n'), language)
+            }
+            '|' in line && i + 1 < lines.size && '|' in lines[i + 1] && DELIMITER.matches(lines[i + 1]) &&
+                cells(lines[i + 1]).size == cells(line).size -> {
+                flush()
+                val header = cells(line)
+                val alignments = cells(lines[i + 1]).map {
+                    when { it.startsWith(":") && it.endsWith(":") -> "center"; it.endsWith(":") -> "end"; else -> "start" }
+                }
+                val rows = mutableListOf<List<String>>()
+                i += 2
+                while (i < lines.size && '|' in lines[i] && lines[i].isNotBlank()) {
+                    val row = cells(lines[i++])
+                    rows += List(header.size) { row.getOrElse(it) { "" } }
+                }
+                parts += Part.Table(header, alignments, rows)
+                continue
+            }
+            RULE.matches(line) && paragraph.isEmpty() -> { flush(); parts += Part.Rule }
+            line.isBlank() -> flush()
+            else -> paragraph += line
         }
+        i++
     }
-    flush(fence != null)
+    flush()
     return parts
 }
 
@@ -102,7 +193,6 @@ fun renderMarkdown(text: String, colors: ColorScheme): AnnotatedString {
         MarkdownSpan.LIST_MARKER to SpanStyle(color = colors.onSurfaceVariant),
         MarkdownSpan.TASK_DONE to SpanStyle(color = colors.onSurfaceVariant),
         MarkdownSpan.SYNTAX to SpanStyle(color = colors.onSurfaceVariant),
-        MarkdownSpan.TABLE to SpanStyle(fontFamily = FontFamily.Monospace, fontSize = 0.86.em),
     )
     return buildAnnotatedString {
         append(shown)
@@ -153,9 +243,63 @@ private fun Paragraph(text: AnnotatedString) {
     }
 }
 
-// Text as written, in a monospace box. Diff lines show in colour.
+// A column is as wide as its widest cell, up to a limit; longer cells wrap. When the table is wider than the screen,
+// the columns with long text give up width first, down to their longest word. Only then does the table scroll
+// sideways.
 @Composable
-fun CodeBlock(text: String, modifier: Modifier = Modifier) {
+private fun Table(table: Part.Table) {
+    val colors = MaterialTheme.colorScheme
+    val rows = remember(table, colors) { (listOf(table.header) + table.rows).map { row -> row.map { renderMarkdown(it, colors) } } }
+    val line = colors.outlineVariant
+    val shape = RoundedCornerShape(10.dp)
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+    val fit = constraints.maxWidth - 2
+    Box(Modifier.horizontalScroll(rememberScrollState())) {
+        Layout({
+            rows.forEachIndexed { r, row ->
+                row.forEachIndexed { c, cell ->
+                    val align = when (table.alignments.getOrNull(c)) { "center" -> TextAlign.Center; "end" -> TextAlign.End; else -> TextAlign.Start }
+                    Text(cell, Modifier.background(if (r == 0) colors.surfaceContainer else Color.Transparent)
+                        .drawBehind { if (r < rows.lastIndex) drawLine(line, Offset(0f, size.height), Offset(size.width, size.height), 1.dp.toPx()) }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                        fontSize = 14.sp, lineHeight = 19.sp, textAlign = align, fontWeight = if (r == 0) FontWeight.SemiBold else null)
+                }
+            }
+        }, Modifier.clip(shape).border(1.dp, line, shape)) { measurables, _ ->
+            val columns = table.header.size
+            val cap = 260.dp.roundToPx()
+            val least = IntArray(columns)
+            val widths = IntArray(columns) { c ->
+                val column = measurables.filterIndexed { i, _ -> i % columns == c }
+                least[c] = column.maxOf { it.minIntrinsicWidth(Constraints.Infinity) }.coerceAtMost(cap)
+                maxOf(column.maxOf { it.maxIntrinsicWidth(Constraints.Infinity) }.coerceAtMost(cap), least[c])
+            }
+            val excess = widths.sum() - fit
+            val room = (0 until columns).sumOf { widths[it] - least[it] }
+            if (excess > 0 && room > 0) for (c in 0 until columns) {
+                widths[c] -= ((widths[c] - least[c]).toLong() * minOf(excess, room) / room).toInt()
+            }
+            val heights = IntArray(measurables.size / columns) { r ->
+                (0 until columns).maxOf { c -> measurables[r * columns + c].maxIntrinsicHeight(widths[c]) }
+            }
+            val placeables = measurables.mapIndexed { i, it -> it.measure(Constraints.fixed(widths[i % columns], heights[i / columns])) }
+            layout(widths.sum(), heights.sum()) {
+                var y = 0
+                for (r in heights.indices) {
+                    var x = 0
+                    for (c in 0 until columns) { placeables[r * columns + c].place(x, y); x += widths[c] }
+                    y += heights[r]
+                }
+            }
+        }
+    }
+    }
+}
+
+// Text as written, in a monospace box with a copy button. Diff lines show in colour. Without `wrap`, long lines
+// scroll sideways, as code does in an editor.
+@Composable
+fun CodeBlock(text: String, modifier: Modifier = Modifier, language: String = "", wrap: Boolean = true) {
     val colors = MaterialTheme.colorScheme
     val dark = isSystemInDarkTheme()
     val shown = text.trimEnd()
@@ -176,6 +320,33 @@ fun CodeBlock(text: String, modifier: Modifier = Modifier) {
             }
         }
     }
-    Text(styled, modifier.fillMaxWidth().background(colors.surfaceContainer, RoundedCornerShape(10.dp)).padding(10.dp),
-        fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 17.sp)
+    Box(modifier.fillMaxWidth().background(colors.surfaceContainer, RoundedCornerShape(10.dp))) {
+        val code = Modifier.padding(start = 12.dp, end = if (language.isEmpty()) 36.dp else 12.dp, top = if (language.isEmpty()) 10.dp else 32.dp, bottom = 10.dp)
+        if (wrap) Text(styled, code, fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 17.sp)
+        else Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+            Text(styled, code, fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 17.sp, softWrap = false)
+        }
+        if (language.isNotEmpty()) Text(language, Modifier.padding(start = 12.dp, top = 9.dp), color = colors.onSurfaceVariant,
+            fontSize = 11.5.sp, fontFamily = FontFamily.Monospace)
+        CopyButton(shown, Modifier.align(Alignment.TopEnd))
+    }
+}
+
+// Shows a check mark for a moment after a copy. A second tap copies again and restarts the moment.
+@Composable
+fun CopyButton(text: String, modifier: Modifier = Modifier) {
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
+    var copies by remember { mutableIntStateOf(0) }
+    var copied by remember { mutableStateOf(false) }
+    LaunchedEffect(copies) { if (copies > 0) { copied = true; delay(1500); copied = false } }
+    IconButton(onClick = { scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Pi", text))); copies++ } },
+        modifier.size(32.dp)) {
+        AnimatedContent(copied, transitionSpec = {
+            (fadeIn(tween(150)) + scaleIn(tween(150), initialScale = 0.6f)) togetherWith fadeOut(tween(100))
+        }, label = "copy") { done ->
+            if (done) Icon(painterResource(R.drawable.ic_check), "Copied", Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+            else Icon(painterResource(R.drawable.ic_copy), "Copy", Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
 }
