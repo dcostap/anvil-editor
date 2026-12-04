@@ -153,9 +153,12 @@ class MachineLink(
     // same text. A message written long before the send is an older message with the same text.
     fun seen(key: Pair<String, String>, messages: List<Pair<String, Long>>) {
         for ((text, time) in messages) {
-            val shown = text.replace("\r\n", "\n").trim()
-            val match = outbox(key).firstOrNull { it.state != Delivery.Failed && time >= it.created - 120 &&
-                (it.sent == shown || shown.length > 1000 && it.sent.startsWith(shown.take(1000))) } ?: continue
+            val shown = comparable(text)
+            val match = outbox(key).firstOrNull { message ->
+                val sent = comparable(message.sent)
+                message.state != Delivery.Failed && time >= message.created - 120 &&
+                    (sent == shown || shown.length > 1000 && sent.startsWith(shown.take(1000)))
+            } ?: continue
             update(key, match.id) { null }
         }
     }

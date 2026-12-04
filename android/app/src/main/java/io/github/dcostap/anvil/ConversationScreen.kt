@@ -5,7 +5,25 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.content.MediaType
+import androidx.compose.foundation.content.consume
+import androidx.compose.foundation.content.contentReceiver
+import androidx.compose.foundation.content.hasMediaType
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -63,6 +81,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -98,8 +118,11 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
     LaunchedEffect(Unit) { delay(45_000); patient = false }
     val connecting = instance.isEmpty() && patient
     fun target() = JSONObject().put("terminal", terminal.id).also { if (instance.isNotEmpty()) it.put("instance", instance) }
+    // A Machine with `pi.image` names the images of each entry. An older one refuses the option.
+    fun reading() = target().put("project", project.path).put("format", "json").put("include_tools", true)
+        .also { if ("pi.image" in link.features) it.put("images", true) }
     suspend fun page(cursor: String? = null, value: String = ""): JSONObject {
-        val args = target().put("project", project.path).put("format", "json").put("include_tools", true)
+        val args = reading()
             .put("limit", 24).put("include_partial", cursor != "before").put("max_chars", 32000).put("tool_chars", 4000)
         if (cursor != null) args.put(cursor, value)
         return JSONObject(link.call("agent_transcript", args).bytes.toString(Charsets.UTF_8))
@@ -115,8 +138,7 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
         try {
             val text = message.optString("text")
             val offset = message.optInt("next_offset", 0)
-            val args = target().put("project", project.path).put("format", "json").put("include_tools", true)
-                .put("entry_id", message.getString("id")).put("offset", offset).put("max_chars", 32000)
+            val args = reading().put("entry_id", message.getString("id")).put("offset", offset).put("max_chars", 32000)
             val part = entries(JSONObject(link.call("agent_transcript", args).bytes.toString(Charsets.UTF_8))).single()
             if (offset > 0) part.put("text", text + part.getString("text"))
             // A single entry has no call IDs. Keep the ones from its page.
@@ -226,6 +248,64 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
             link.replace(conversation, file.id, Attachment(java.util.UUID.randomUUID().toString(), file.name, file.mime, encode(edited, png)))
         }
     }
+    var viewing by remember { mutableStateOf<ImageBitmap?>(null) }
+    // Pi's model and thinking level. The newest change in the transcript, from here or the desktop, reads them again.
+    var setup by remember { mutableStateOf<PiSetup?>(null) }
+    var choosing by remember { mutableStateOf(false) }
+    val changed by remember { derivedStateOf { messages.lastOrNull { it.optString("role") == "model" || it.optString("role") == "thinking_level" }?.optString("id") } }
+    LaunchedEffect(instance, changed, online) {
+        if (instance.isEmpty() || !online || "pi.models" !in link.features) return@LaunchedEffect
+        try { setup = PiSetup.from(link.request("pi.models", target().put("project", project.path))) }
+        catch (e: CancellationException) { throw e }
+        catch (_: Exception) {}
+    }
+    fun configure(model: PiModel?, thinking: String?) {
+        val before = setup ?: return
+        val after = before.with(model, thinking)
+        setup = after
+        scope.launch {
+            try {
+                val args = target().put("project", project.path)
+                if (model != null) args.put("provider", model.provider).put("model", model.id)
+                // A new model keeps the level when it supports it. Otherwise Pi fits the level to the model.
+                if (thinking != null || after.thinking == before.thinking) args.put("thinking", after.thinking)
+                link.request("pi.configure", args)
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { setup = before; actionError = problem(e) ?: "Pi did not change its model" }
+        }
+    }
+    // The draft as a text field state, so the keyboard can paste images into it. The link keeps the draft.
+    val field = remember(conversation) { TextFieldState(link.draft(conversation)) }
+    LaunchedEffect(field) { snapshotFlow { field.text.toString() }.collect { if (it != link.draft(conversation)) link.edit(conversation, it) } }
+    val draft = link.draft(conversation)
+    LaunchedEffect(draft) { if (draft != field.text.toString()) field.setTextAndPlaceCursorAtEnd(draft) }
+    // The images of an entry, which Pi saved for this phone.
+    @Composable
+    fun EntryImages(message: JSONObject) {
+        val names = message.images
+        if (names.isEmpty()) return
+        Row(Modifier.padding(vertical = 4.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (name in names) key(name) {
+                RemoteImage("${link.record.machine}/pi/$name", "Image", { viewing = it }) {
+                    link.call("pi.image", JSONObject().put("project", project.path).put("terminal", terminal.id).put("name", name)).bytes
+                }
+            }
+        }
+    }
+    // Image files that Pi's text names, such as a chart that it made. A path without a drive is in the Project.
+    @Composable
+    fun FileImages(text: String) {
+        val paths = remember(text) { imagePaths(text) }
+        if (paths.isEmpty()) return
+        Row(Modifier.padding(top = 8.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (path in paths) key(path) {
+                val full = machinePath(project.path, link.separator, path)
+                RemoteImage("${link.record.machine}/file/$full", path, { viewing = it }, height = 200.dp) {
+                    link.call("files.read", JSONObject().put("path", full)).bytes
+                }
+            }
+        }
+    }
     Scaffold(containerColor = colors.background, topBar = { TopAppBar(title = { Column {
         Text(terminal.displayTitle, fontSize = 17.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.2).sp,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -240,23 +320,28 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
         Column(Modifier.padding(padding).consumeWindowInsets(padding).fillMaxSize().imePadding()
             .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)).background(colors.surface)) {
             Box(Modifier.fillMaxWidth().weight(1f)) {
+                // Each row keeps 14 dp above it. Tool rows in a run sit close together.
+                val gap = Modifier.padding(top = 14.dp)
+                val reversed = shown.asReversed()
+                CompositionLocalProvider(LocalConversationList provides list) {
                 LazyColumn(Modifier.fillMaxSize().fadeTop(), list, reverseLayout = true,
-                    verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.Bottom),
-                    contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 20.dp, bottom = 12.dp)) {
+                    verticalArrangement = Arrangement.Bottom,
+                    contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 12.dp)) {
                     items(outbox.asReversed(), key = { "out:" + it.id }) { message ->
-                        OutgoingRow(message, working, listMotion(), retry = { link.retry(conversation, message.id); toBottom() },
+                        OutgoingRow(message, working, listMotion().then(gap), retry = { link.retry(conversation, message.id); toBottom() },
                             takeBack = { link.takeBack(conversation, message.id) })
                     }
-                    if (connecting && messages.isEmpty()) item(key = "connecting") { Shimmering("Connecting to Pi", listMotion()) }
-                    else if (!loaded && readError == null) item(key = "loading") { ConversationSkeleton(listMotion()) }
+                    if (connecting && messages.isEmpty()) item(key = "connecting") { Shimmering("Connecting to Pi", listMotion().then(gap)) }
+                    else if (!loaded && readError == null) item(key = "loading") { ConversationSkeleton(listMotion().then(gap)) }
                     if (working && partial.isBlank()) item(key = "working") {
-                        Shimmering(if (stopping) "Stopping" else "Working", listMotion())
+                        Shimmering(if (stopping) "Stopping" else "Working", listMotion().then(gap))
                     }
-                    if (partial.isNotBlank()) item(key = "partial") { MessageText(partial, listMotion()) }
-                    itemsIndexed(shown.asReversed(), key = { _, block -> block.key }) { index, block ->
-                        Column(listMotion()) {
+                    if (partial.isNotBlank()) item(key = "partial") { MessageText(partial, listMotion().then(gap)) }
+                    itemsIndexed(reversed, key = { _, block -> block.key }) { index, block ->
+                        val inRun = block is Step && reversed.getOrNull(index + 1) is Step
+                        Column(listMotion().padding(top = if (inRun) 0.dp else if (block is Step) 8.dp else 14.dp)) {
                             when (block) {
-                                is Activity -> ActivityRow(block, live = index == 0 && working) { readMore(it) }
+                                is Step -> StepRow(block, live = index == 0 && working, images = { EntryImages(it) }) { readMore(it) }
                                 is Prose -> {
                                     val id = block.message.optString("id")
                                     // A cut tool call has its own "Read more".
@@ -264,17 +349,18 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
                                     val more: (suspend () -> Unit)? = if (cut && lastParts[id] == block.key) {
                                         { readMore(block.message) }
                                     } else null
-                                    ProseRow(block, more)
+                                    ProseRow(block, more, images = { EntryImages(it) }, files = { FileImages(it) })
                                     if (block.last && !(working && block.key == unfinished)) Footer(block)
                                 }
                             }
                         }
                     }
                     if (loading) item(key = "older") {
-                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        Box(gap.fillMaxWidth(), contentAlignment = Alignment.Center) {
                             CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                         }
                     }
+                }
                 }
                 androidx.compose.animation.AnimatedVisibility(!atBottom, Modifier.align(Alignment.BottomEnd).padding(12.dp),
                     enter = fadeIn() + scaleIn(initialScale = 0.8f), exit = fadeOut() + scaleOut(targetScale = 0.8f)) {
@@ -293,10 +379,10 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
                         messages.clear(); older = ""; partial = ""; loaded = false; readError = null; revision++
                     } else "Dismiss" to { actionError = null })
             }
-            Composer(link.draft(conversation), link.attachments(conversation), ready = instance.isNotEmpty(), connecting = connecting,
+            Composer(field, link.attachments(conversation), ready = instance.isNotEmpty(), connecting = connecting,
                 working = working, stopping = stopping, canStop = link.level == "full" && online,
-                canAttach = "files.put_temp" in link.features || link.features.isEmpty(), edit = { link.edit(conversation, it) },
-                attach = { attaching = true }, open = ::open, remove = { link.replace(conversation, it.id, null) },
+                canAttach = "files.put_temp" in link.features || link.features.isEmpty(), setup = setup, choose = { choosing = true },
+                paste = { add(it) }, attach = { attaching = true }, open = ::open, remove = { link.replace(conversation, it.id, null) },
                 send = { actionError = null; link.send(project.path, conversation); toBottom() },
                 stop = {
                     stopping = true
@@ -315,6 +401,15 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
         BackHandler { editing = null }
         ImageEditor(bitmap, done = { done(it); editing = null }, cancel = { editing = null })
     }
+    if (choosing) setup?.let { ModelSheet(it, dismiss = { choosing = false }, choose = ::configure) }
+    viewing?.let { ImageViewer(it) { viewing = null } }
+}
+
+// A path that Pi wrote, on the Machine. A relative path is in the Project.
+private fun machinePath(project: String, separator: String, path: String): String {
+    val absolute = Regex("""^[A-Za-z]:[\\/]""").containsMatchIn(path) || path.startsWith("/") || path.startsWith("\\")
+    val joined = if (absolute) path else project.trimEnd('\\', '/') + separator + path.removePrefix("./").removePrefix(".\\")
+    return if (separator == "\\") joined.replace('/', '\\') else joined
 }
 
 // The time of a transcript entry in Unix seconds, or 0.
@@ -417,14 +512,16 @@ private fun Modifier.fadeTop() = graphicsLayer { compositingStrategy = Compositi
     drawRect(Brush.verticalGradient(0f to Color.Transparent, 24.dp.toPx() / size.height to Color.Black), blendMode = BlendMode.DstIn)
 }
 
-/// The draft, its attachments and one round button. With text or files, the button sends; the message steers Pi when
-// Pi works. Without them, while Pi works, the button stops Pi. The plus button adds photos and files.
+// The draft and its attachments, then a row with the plus button, Pi's model and one round button. With text or files,
+// the button sends; the message steers Pi when Pi works. Without them, while Pi works, the button stops Pi. The plus
+// button adds photos and files, and the keyboard can paste images.
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun Composer(draft: String, attachments: List<Attachment>, ready: Boolean, connecting: Boolean, working: Boolean,
-    stopping: Boolean, canStop: Boolean, canAttach: Boolean, edit: (String) -> Unit, attach: () -> Unit, open: (Attachment) -> Unit,
-    remove: (Attachment) -> Unit, send: () -> Unit, stop: () -> Unit) {
+private fun Composer(field: TextFieldState, attachments: List<Attachment>, ready: Boolean, connecting: Boolean, working: Boolean,
+    stopping: Boolean, canStop: Boolean, canAttach: Boolean, setup: PiSetup?, choose: () -> Unit, paste: (List<Uri>) -> Unit,
+    attach: () -> Unit, open: (Attachment) -> Unit, remove: (Attachment) -> Unit, send: () -> Unit, stop: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val canSend = ready && (draft.isNotBlank() || attachments.isNotEmpty())
+    val canSend = ready && (field.text.isNotBlank() || attachments.isNotEmpty())
     val stops = working && !canSend && canStop
     Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 10.dp)
         .background(colors.surfaceContainer, RoundedCornerShape(26.dp)).animateContentSize(tween(180))) {
@@ -432,20 +529,25 @@ private fun Composer(draft: String, attachments: List<Attachment>, ready: Boolea
             .padding(start = 12.dp, end = 12.dp, top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for (file in attachments) key(file.id) { AttachmentTile(file, { open(file) }) { remove(file) } }
         }
-        Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 6.dp), verticalAlignment = Alignment.Bottom) {
-            if (canAttach) IconButton(onClick = attach, Modifier.padding(bottom = 8.dp).size(40.dp), enabled = ready) {
+        TextField(field, Modifier.fillMaxWidth().contentReceiver { content ->
+                if (!canAttach || !content.hasMediaType(MediaType.Image)) return@contentReceiver content
+                val uris = mutableListOf<Uri>()
+                content.consume { item -> item.uri?.let { uris += it } != null }.also { paste(uris) }
+            }, readOnly = !ready, lineLimits = TextFieldLineLimits.MultiLine(1, 6),
+            placeholder = { Text(if (connecting) "Pi is starting" else "Message Pi", color = colors.onSurfaceVariant) },
+            colors = TextFieldDefaults.colors(
+                focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
+                disabledContainerColor = Color.Transparent, focusedIndicatorColor = Color.Transparent,
+                unfocusedIndicatorColor = Color.Transparent, disabledIndicatorColor = Color.Transparent))
+        Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (canAttach) IconButton(onClick = attach, Modifier.size(40.dp), enabled = ready) {
                 Icon(painterResource(R.drawable.ic_plus), "Attach", Modifier.size(22.dp), tint = colors.onSurfaceVariant)
             }
-            TextField(draft, edit, Modifier.weight(1f), readOnly = !ready, maxLines = 6,
-                placeholder = { Text(if (connecting) "Pi is starting" else "Message Pi", color = colors.onSurfaceVariant) },
-                colors = TextFieldDefaults.colors(
-                    focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
-                    disabledContainerColor = Color.Transparent, focusedIndicatorColor = Color.Transparent,
-                    unfocusedIndicatorColor = Color.Transparent, disabledIndicatorColor = Color.Transparent))
+            Box(Modifier.weight(1f)) { setup?.let { ModelChip(it, open = choose) } }
             val active = canSend || stops
             val fill by animateColorAsState(if (active) colors.primary else colors.onSurface.copy(alpha = 0.08f), tween(160), label = "fill")
             val ink by animateColorAsState(if (active) colors.onPrimary else colors.onSurface.copy(alpha = 0.38f), tween(160), label = "ink")
-            Box(Modifier.padding(bottom = 8.dp).size(40.dp).clip(CircleShape).background(fill)
+            Box(Modifier.size(40.dp).clip(CircleShape).background(fill)
                 .then(if (active) Modifier.press(CircleShape) { if (stops) { if (!stopping) stop() } else send() } else Modifier)
                 .semantics { contentDescription = if (stops) "Stop" else "Send" }, contentAlignment = Alignment.Center) {
                 AnimatedContent(stops, transitionSpec = {
@@ -543,10 +645,8 @@ private fun Footer(block: Prose) {
     }
 }
 
-// A message from this phone, or a paste on the desktop, names each file by its path in the Machine's paste folder
-// (`files.put_temp`). Returns the text without those lines, and the file names.
-private val PASTE = Regex("""^"?(?:[A-Za-z]:)?[\\/].*[\\/]anvil-pastes[\\/][^\\/]+[\\/]([^\\/"]+)"?$""")
-
+// A message from this phone, or a paste on the desktop, names each file by its path in the Machine's paste folder.
+// Returns the text without those lines, and the file names.
 private fun splitAttachments(text: String): Pair<String, List<String>> {
     val names = mutableListOf<String>()
     val kept = text.lines().filter { line -> PASTE.find(line.trim())?.let { names += it.groupValues[1] } == null }
@@ -557,11 +657,13 @@ private fun splitAttachments(text: String): Pair<String, List<String>> {
 private fun label(type: String) = type.replace('-', ' ').replace('_', ' ').replaceFirstChar { it.uppercase() }
 
 @Composable
-private fun ProseRow(block: Prose, more: (suspend () -> Unit)?) {
+private fun ProseRow(block: Prose, more: (suspend () -> Unit)?, images: @Composable (JSONObject) -> Unit,
+    files: @Composable (String) -> Unit) {
     val colors = MaterialTheme.colorScheme
     when (block.role) {
         "user" -> Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            val (text, files) = remember(block.text) { splitAttachments(block.text) }
+            val (text, files) = remember(block.text) { splitAttachments(block.text.withoutImageMarks()) }
+            Box(Modifier.padding(start = 48.dp)) { images(block.message) }
             for (name in files) FileChip(name, Modifier.padding(start = 48.dp).height(44.dp).widthIn(max = 240.dp))
             if (text.isNotEmpty()) SelectionContainer { Text(text, Modifier.padding(start = 48.dp).background(
                 colors.surfaceContainerHigh, RoundedCornerShape(20.dp)).padding(horizontal = 16.dp, vertical = 11.dp)) }
@@ -569,6 +671,7 @@ private fun ProseRow(block: Prose, more: (suspend () -> Unit)?) {
         }
         "assistant" -> {
             SelectionContainer { MessageText(block.text) }
+            files(block.text)
             more?.let { ReadMore(it) }
         }
         "model", "thinking_level" -> Text((if (block.role == "model") "" else "Thinking ") + block.text,
@@ -583,8 +686,9 @@ private fun ProseRow(block: Prose, more: (suspend () -> Unit)?) {
                 else -> label(block.role)
             }
             var open by remember { mutableStateOf(false) }
-            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(colors.surfaceContainer)
-                .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow)).press { open = !open }
+            val anchor = rememberAnchor()
+            Column(Modifier.fillMaxWidth().then(anchor.modifier).clip(RoundedCornerShape(14.dp)).background(colors.surfaceContainer)
+                .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow)).press { anchor.toggle(); open = !open }
                 .padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(title, Modifier.weight(1f), color = colors.onSurfaceVariant, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
@@ -601,57 +705,73 @@ private fun ProseRow(block: Prose, more: (suspend () -> Unit)?) {
     }
 }
 
-// A group of tool calls sits in a soft box, apart from Pi's text. Folded, it is one line, as "3 tool calls · 1m 20s".
-// Open, each call is one row: a mark, its name, its first text argument and its time. A tap on a call shows its
-// arguments and its result.
-@Composable
-private fun ActivityRow(activity: Activity, live: Boolean, more: suspend (JSONObject) -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    var open by remember { mutableStateOf(false) }
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(colors.surfaceContainerLow)
-        .border(1.dp, colors.outlineVariant.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
-        .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))) {
-        Row(Modifier.fillMaxWidth().press { open = !open }.padding(horizontal = 12.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(painterResource(R.drawable.ic_tool), null, Modifier.size(15.dp), tint = colors.onSurfaceVariant)
-            val count = if (activity.calls > 0) activity.calls else activity.steps.size
-            val noun = if (activity.calls > 0) "tool call" else "tool result"
-            Text("$count $noun" + (if (count == 1) "" else "s") + (activity.seconds?.takeIf { it > 0 }?.let { " · ${duration(it)}" } ?: ""),
-                color = colors.onSurfaceVariant, fontSize = 13.sp)
-            if (activity.failed > 0) Text("· ${activity.failed} failed", color = colors.error, fontSize = 13.sp)
-            Spacer(Modifier.weight(1f))
-            Chevron(!open, Modifier.size(15.dp))
-        }
-        val steps = if (open) activity.steps else if (live) listOfNotNull(activity.steps.lastOrNull()) else emptyList()
-        if (steps.isNotEmpty()) Column(Modifier.padding(start = 6.dp, end = 6.dp, bottom = 6.dp)) {
-            for (step in steps) key(step.key) { StepRow(step, live = live && step === activity.steps.last(), more) }
+// The list grows from the bottom, so a row that opens would push its own top up and show its end. A row that the user
+// opens or closes keeps its top in place instead. The row measures inside the list, where the list cannot scroll, so
+// the row keeps each change of its height, and for a moment after the tap each frame scrolls the list by it.
+class Anchor(private val list: LazyListState?, private val scope: CoroutineScope) {
+    private var height = -1
+    private var pending = 0
+    private var job: Job? = null
+
+    val modifier = Modifier.onSizeChanged { size ->
+        if (height >= 0 && job?.isActive == true) pending += size.height - height
+        height = size.height
+    }
+
+    // Call when the row opens or closes.
+    fun toggle() {
+        val list = list ?: return
+        job?.cancel()
+        pending = 0
+        job = scope.launch {
+            val end = System.nanoTime() + 700_000_000L
+            while (System.nanoTime() < end) {
+                withFrameNanos {}
+                if (pending != 0) { list.dispatchRawDelta(pending.toFloat()); pending = 0 }
+            }
         }
     }
 }
 
+val LocalConversationList = staticCompositionLocalOf<LazyListState?> { null }
+
 @Composable
-private fun StepRow(step: Step, live: Boolean, more: suspend (JSONObject) -> Unit) {
+fun rememberAnchor(): Anchor {
+    val list = LocalConversationList.current
+    val scope = rememberCoroutineScope()
+    return remember(list) { Anchor(list, scope) }
+}
+
+// One tool call on one line, out in the open as in Pi's terminal: a mark, the tool's name and its first text
+// argument. The mark is a check, a cross for an error, or a small spinner while the call runs. A tap shows the
+// arguments and the result. Images in the result show under the row at once.
+@Composable
+private fun StepRow(step: Step, live: Boolean, images: @Composable (JSONObject) -> Unit, more: suspend (JSONObject) -> Unit) {
     val colors = MaterialTheme.colorScheme
     var open by remember { mutableStateOf(false) }
+    val anchor = rememberAnchor()
     val output = when (step) { is Call -> step.output; is Output -> step }
     val failed = output?.failed == true
     val name = when (step) { is Call -> step.name; is Output -> step.name.ifEmpty { "Result" } }
-    val summary = when (step) { is Call -> step.summary; is Output -> step.summary }
-    Column(Modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth().press(RoundedCornerShape(8.dp)) { open = !open }.padding(vertical = 7.dp, horizontal = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.CenterVertically) {
-            val mark = when {
-                failed -> colors.error
-                step is Call && output == null && live -> colors.primary
-                else -> colors.outline
+    val summary = when (step) { is Call -> step.summary; is Output -> step.summary.withoutImageMarks() }
+    Column(Modifier.fillMaxWidth().then(anchor.modifier).animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))) {
+        Row(Modifier.fillMaxWidth().press(RoundedCornerShape(8.dp)) { anchor.toggle(); open = !open }
+            .padding(vertical = 5.dp, horizontal = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(14.dp), contentAlignment = Alignment.Center) {
+                when {
+                    step is Call && output == null && live -> CircularProgressIndicator(Modifier.size(11.dp), colors.primary, strokeWidth = 1.5.dp)
+                    failed -> Mark(false, colors.error)
+                    output != null -> Mark(true, success())
+                    else -> Box(Modifier.size(5.dp).background(colors.outline, CircleShape))
+                }
             }
-            Box(Modifier.size(7.dp).background(mark, CircleShape))
-            Text(name, color = if (failed) colors.error else colors.onSurface, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-            Text(if (open) "" else summary, Modifier.weight(1f), color = colors.onSurfaceVariant, fontSize = 12.5.sp,
+            Text(name, color = if (failed) colors.error else colors.onSurface, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            Text(summary, Modifier.weight(1f), color = colors.onSurfaceVariant, fontSize = 12.5.sp,
                 fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            output?.seconds?.let { Text(shortDuration(it), color = colors.onSurfaceVariant, fontSize = 12.sp) }
         }
-        if (open) Column(Modifier.padding(start = 22.dp, end = 4.dp, top = 2.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        output?.let { images(it.message) }
+        if (open) Column(Modifier.padding(start = 24.dp, top = 2.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             if (step is Call) {
                 for ((field, value) in step.fields()) {
                     if (field.isNotEmpty()) Text(field, color = colors.onSurfaceVariant, fontSize = 12.sp)
@@ -660,10 +780,28 @@ private fun StepRow(step: Step, live: Boolean, more: suspend (JSONObject) -> Uni
                 if (step.cut) ReadMore { more(step.entry) }
             }
             if (output != null) {
-                if (step is Call) Text(if (failed) "Error" else "Result", color = if (failed) colors.error else colors.onSurfaceVariant, fontSize = 12.sp)
-                SelectionContainer { CodeBlock(output.text) }
+                val result = output.text.withoutImageMarks()
+                if (step is Call || output.seconds != null) Text(listOfNotNull(if (failed) "Error" else "Result", output.seconds?.let { shortDuration(it) })
+                    .joinToString(" · "), color = if (failed) colors.error else colors.onSurfaceVariant, fontSize = 12.sp)
+                if (result.isNotEmpty()) SelectionContainer { CodeBlock(result) }
                 if (output.message.optBoolean("truncated")) ReadMore { more(output.message) }
             }
         }
     }
 }
+
+// A check or a cross, drawn, so it has the same weight in every font.
+@Composable
+fun Mark(check: Boolean, color: Color, modifier: Modifier = Modifier.size(11.dp)) = Canvas(modifier) {
+    val line = Stroke(1.8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+    val (w, h) = size.width to size.height
+    if (check) drawPath(Path().apply { moveTo(w * 0.1f, h * 0.55f); lineTo(w * 0.4f, h * 0.85f); lineTo(w * 0.92f, h * 0.18f) }, color, style = line)
+    else {
+        drawLine(color, Offset(w * 0.15f, h * 0.15f), Offset(w * 0.85f, h * 0.85f), line.width, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.85f, h * 0.15f), Offset(w * 0.15f, h * 0.85f), line.width, StrokeCap.Round)
+    }
+}
+
+// The green of a finished step, as in Pi's terminal.
+@Composable
+private fun success(): Color = if (MaterialTheme.colorScheme.background.luminance() > 0.5f) Color(0xFF2E8B57) else Color(0xFF6CCB8F)

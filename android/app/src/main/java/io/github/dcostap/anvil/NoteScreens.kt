@@ -60,7 +60,8 @@ fun FolderScreen(
         if (link.state != LinkState.Online) return@LaunchedEffect
         try {
             val reply = link.call("files.list_dir", JSONObject().put("path", path))
-            val list = JSONArray(String(reply.bytes))
+            // A Machine from before the fix sends an empty folder as an empty object.
+            val list = String(reply.bytes).let { if (it.trim() == "{}") JSONArray() else JSONArray(it) }
             entries = (0 until list.length()).map { list.getJSONObject(it) }
                 .map { Entry(it.getString("name"), it.optString("type") == "dir") }
                 .filter { !it.name.startsWith(".") && (it.folder || isNote(it.name)) }

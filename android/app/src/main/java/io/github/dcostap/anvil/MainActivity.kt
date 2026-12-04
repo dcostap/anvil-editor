@@ -406,22 +406,7 @@ private fun ProjectPicker(sections: List<Pair<MachineLink, Overview>>, now: Long
     var query by remember { mutableStateOf("") }
     ModalBottomSheet(onDismissRequest = dismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = colors.surface) {
-        Row(Modifier.padding(horizontal = 16.dp).fillMaxWidth().background(colors.surfaceContainer, RoundedCornerShape(14.dp))
-            .padding(start = 14.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Icon(painterResource(R.drawable.ic_search), null, Modifier.size(18.dp), tint = colors.onSurfaceVariant)
-            BasicTextField(query, { query = it }, Modifier.weight(1f).padding(vertical = 13.dp).testTag("project search"), singleLine = true,
-                textStyle = LocalTextStyle.current.copy(color = colors.onSurface, fontSize = 16.sp), cursorBrush = SolidColor(colors.primary),
-                decorationBox = { field ->
-                    if (query.isEmpty()) Text("Search projects", color = colors.onSurfaceVariant, fontSize = 16.sp)
-                    field()
-                })
-            AnimatedVisibility(query.isNotEmpty(), enter = fadeIn(tween(120)), exit = fadeOut(tween(120))) {
-                IconButton(onClick = { query = "" }, Modifier.size(36.dp)) {
-                    Icon(painterResource(R.drawable.ic_close), "Clear", Modifier.size(16.dp), tint = colors.onSurfaceVariant)
-                }
-            }
-        }
+        SearchField(query, { query = it }, "Search projects", Modifier.testTag("project search"))
         val found = sections.map { (link, section) -> Triple(link, section, section.projects.matching(query)) }
         LazyColumn(Modifier.fillMaxWidth().fillMaxHeight(0.9f), contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp)) {
             for ((link, section, projects) in found) {
@@ -434,6 +419,28 @@ private fun ProjectPicker(sections: List<Pair<MachineLink, Overview>>, now: Long
             if (query.isNotBlank() && found.all { it.third.isEmpty() }) item(key = "none") {
                 Text("No projects match “${query.trim()}”", Modifier.fillMaxWidth().padding(24.dp), color = colors.onSurfaceVariant,
                     textAlign = TextAlign.Center)
+            }
+        }
+    }
+}
+
+// A search field at the top of a picker. A cross clears it.
+@Composable
+fun SearchField(query: String, change: (String) -> Unit, placeholder: String, modifier: Modifier = Modifier) {
+    val colors = MaterialTheme.colorScheme
+    Row(Modifier.padding(horizontal = 16.dp).fillMaxWidth().background(colors.surfaceContainer, RoundedCornerShape(14.dp))
+        .padding(start = 14.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Icon(painterResource(R.drawable.ic_search), null, Modifier.size(18.dp), tint = colors.onSurfaceVariant)
+        BasicTextField(query, change, modifier.weight(1f).padding(vertical = 13.dp), singleLine = true,
+            textStyle = LocalTextStyle.current.copy(color = colors.onSurface, fontSize = 16.sp), cursorBrush = SolidColor(colors.primary),
+            decorationBox = { field ->
+                if (query.isEmpty()) Text(placeholder, color = colors.onSurfaceVariant, fontSize = 16.sp)
+                field()
+            })
+        AnimatedVisibility(query.isNotEmpty(), enter = fadeIn(tween(120)), exit = fadeOut(tween(120))) {
+            IconButton(onClick = { change("") }, Modifier.size(36.dp)) {
+                Icon(painterResource(R.drawable.ic_close), "Clear", Modifier.size(16.dp), tint = colors.onSurfaceVariant)
             }
         }
     }
@@ -459,7 +466,7 @@ private fun List<Project>.matching(query: String): List<Project> {
         .sortedWith(compareBy<kotlin.Pair<Int, Project>> { it.first }.thenByDescending { it.second.lastActivity }).map { it.second }
 }
 
-private fun String.containsInOrder(letters: String): Boolean {
+fun String.containsInOrder(letters: String): Boolean {
     var at = 0
     for (letter in letters) { at = indexOf(letter, at); if (at < 0) return false; at++ }
     return true

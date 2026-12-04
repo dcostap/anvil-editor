@@ -7,6 +7,7 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
@@ -83,10 +84,11 @@ class MachinesTest {
             }
         }
 
+        fun reply(id: Int, result: String, bytes: String = "") = reply(id, result, bytes.toByteArray())
+
         @Synchronized
-        fun reply(id: Int, result: String, bytes: String = "") {
+        fun reply(id: Int, result: String, extra: ByteArray) {
             val body = "{\"result\":$result}".toByteArray()
-            val extra = bytes.toByteArray()
             socket.getOutputStream().apply { write(MachineFrames.header(MachineFrames.REPLY, id, body.size, extra.size)); write(body); write(extra) }
         }
 
@@ -100,12 +102,12 @@ class MachinesTest {
     }
 
     // A Pi session in Garden whose transcript has `messages`, and opens its conversation.
-    private fun FakeMachine.openPi(messages: String = "[]") {
+    private fun FakeMachine.openPi(messages: String = "[]", features: String = "\"terminal.list\"") {
         repeated["projects.list"] = "{\"projects\":[{\"path\":\"Garden\"}]}"
         repeated["terminal.list"] = "{\"sessions\":[{\"id\":\"t1\",\"title\":\"π - Plant roses\",\"agent_app\":\"pi\",\"agent_state\":\"idle\"}]}"
         repeated["agent_transcript"] = "{}"
         repeatedBytes["agent_transcript"] = "{\"instance\":\"i1\",\"messages\":$messages}"
-        reply(request("hello"), "{\"level\":\"full\",\"features\":[\"terminal.list\"]}")
+        reply(request("hello"), "{\"level\":\"full\",\"features\":[$features]}")
         rule.waitUntil(20_000) { rule.onAllNodes(hasText("π - Plant roses")).fetchSemanticsNodes().isNotEmpty() }
         rule.onNodeWithText("π - Plant roses").performClick()
         rule.waitUntil(20_000) { rule.onAllNodes(hasText("Message Pi")).fetchSemanticsNodes().isNotEmpty() }
@@ -290,6 +292,69 @@ class MachinesTest {
         rule.onNodeWithText("water(rose)").assertExists()
     }
 
+    // Each tool call is its own row, with its first argument. An image in a result shows under its row, and a tap opens it.
+    @Test
+    fun showsEachToolCallOnItsOwnRowWithItsImage() = fakeMachine {
+        openPi("[{\"id\":\"a1\",\"role\":\"assistant\",\"text\":\"Looking.\\n→ read {\\\"path\\\":\\\"shot.png\\\"}\\n→ bash {\\\"command\\\":\\\"ls\\\"}\"," +
+            "\"tool_call_ids\":[\"c1\",\"c2\"]}," +
+            "{\"id\":\"r1\",\"role\":\"toolResult\",\"tool_name\":\"read\",\"tool_call_id\":\"c1\",\"text\":\"Read image file\\n[image]\",\"images\":[\"s-r1-0.png\"]}," +
+            "{\"id\":\"r2\",\"role\":\"toolResult\",\"tool_name\":\"bash\",\"tool_call_id\":\"c2\",\"text\":\"roses.txt\"}]",
+            features = "\"terminal.list\",\"pi.image\"")
+        rule.waitUntil(10_000) { rule.onAllNodes(hasText("shot.png")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("ls").assertExists()
+        rule.onNodeWithText("tool call", substring = true).assertDoesNotExist()
+        val image = request("pi.image")
+        assertEquals("s-r1-0.png", params.getString("name"))
+        val png = java.io.ByteArrayOutputStream().also { android.graphics.Bitmap.createBitmap(40, 30, android.graphics.Bitmap.Config.ARGB_8888)
+            .compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+        reply(image, "{\"size\":${png.size}}", png)
+        rule.waitUntil(10_000) { rule.onAllNodesWithContentDescription("Image").fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithContentDescription("Image").performClick()
+        rule.onNodeWithContentDescription("Close").performClick()
+        rule.onNodeWithText("ls").performClick()
+        rule.onNodeWithText("roses.txt").assertExists()
+    }
+
+    // The composer shows Pi's model. The picker switches the model, then the thinking level.
+    @Test
+    fun switchesPiModelAndThinking() = fakeMachine {
+        openPi(features = "\"terminal.list\",\"pi.models\"")
+        reply(request("pi.models"), "{\"instance\":\"i1\",\"model\":{\"provider\":\"local\",\"id\":\"fast\"},\"thinking\":\"off\",\"models\":[" +
+            "{\"provider\":\"local\",\"id\":\"fast\",\"name\":\"Fast\",\"levels\":[\"off\"]}," +
+            "{\"provider\":\"local\",\"id\":\"deep\",\"name\":\"Deep\",\"levels\":[\"off\",\"low\",\"high\"]}]}")
+        rule.waitUntil(10_000) { rule.onAllNodesWithContentDescription("Model: Fast").fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithContentDescription("Model: Fast").performClick()
+        rule.onNodeWithText("Deep").performClick()
+        val model = request("pi.configure")
+        assertEquals(listOf("i1", "local", "deep", "off"), listOf("instance", "provider", "model", "thinking").map { params.getString(it) })
+        reply(model, "{}")
+        rule.waitUntil(10_000) { rule.onAllNodesWithContentDescription("Model: Deep").fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithContentDescription("Model: Deep").performClick()
+        rule.onNodeWithText("high").performClick()
+        val thinking = request("pi.configure")
+        assertEquals("high", params.getString("thinking"))
+        assertEquals(false, params.has("model"))
+        reply(thinking, "{}")
+        rule.waitUntil(10_000) { rule.onAllNodesWithContentDescription("Model: Deep · high").fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    // An image from the clipboard or the keyboard joins the draft's attachments.
+    @Test
+    fun pastesAnImageIntoTheDraft() = fakeMachine {
+        openPi(features = "\"terminal.list\",\"files.put_temp\"")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val photo = java.io.File(java.io.File(context.cacheDir, "camera").apply { mkdirs() }, "pasted.png")
+        photo.outputStream().use { android.graphics.Bitmap.createBitmap(40, 30, android.graphics.Bitmap.Config.ARGB_8888)
+            .compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+        val uri = androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".files", photo)
+        rule.runOnUiThread {
+            context.getSystemService(android.content.ClipboardManager::class.java)
+                .setPrimaryClip(android.content.ClipData.newUri(context.contentResolver, "image", uri))
+        }
+        rule.onNode(hasSetTextAction()).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.PasteText) { it() }
+        rule.waitUntil(10_000) { rule.onAllNodesWithContentDescription("pasted.png").fetchSemanticsNodes().isNotEmpty() }
+    }
+
     // Projects that no desktop Window shows and that run no Terminals fold by their last activity.
     @Test
     fun foldsIdleProjectsAndSearchesThePicker() = fakeMachine {
@@ -356,8 +421,7 @@ class MachinesTest {
     fun opensPiAndReplies() {
         pair()
         rule.onNodeWithText("Approve the edit", substring = true).performClick()
-        rule.waitUntil(20_000) { rule.onAllNodes(hasText("1 tool call", substring = true)).fetchSemanticsNodes().isNotEmpty() }
-        rule.onNodeWithText("1 tool call", substring = true).performClick()
+        rule.waitUntil(20_000) { rule.onAllNodes(hasText("note.md", substring = true) and hasClickAction()).fetchSemanticsNodes().isNotEmpty() }
         rule.onNode(hasText("note.md", substring = true) and hasClickAction()).performClick()
         rule.onNodeWithText("note contents").assertExists()
         rule.onNode(hasSetTextAction()).performTextReplacement("Continue")
