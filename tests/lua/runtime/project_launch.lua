@@ -172,4 +172,51 @@ test.describe("Project window launch", function()
     test.equal(allowed_pid, 4243)
     test.equal(exec_calls, 0)
   end)
+
+  test.it("waits for the message window to close after saving", function(context)
+    local process = require "core.process"
+    local message = context.temp_root .. PATHSEP .. "commit message"
+    local function write(path, text)
+      local file = assert(io.open(path, "wb"))
+      assert(file:write(text)); assert(file:close())
+    end
+    write(message, "original\n")
+    write(context.temp_root .. PATHSEP .. "init.lua", [[
+      local core = require "core"
+      core.add_thread(function()
+        local deadline = system.get_time() + 30
+        while system.get_time() < deadline do
+          local buffer = core.active_view and core.active_view.buffer
+          if buffer and buffer.lines[1] == "original\n" then
+            buffer:insert(1, 1, "edited ")
+            buffer:save()
+            while not system.get_file_info(USERDIR .. "/close") and system.get_time() < deadline do
+              coroutine.yield(0.01)
+            end
+            core.quit()
+            return
+          end
+          coroutine.yield(0.01)
+        end
+        core.quit(true, 1)
+      end)
+    ]])
+    local proc = assert(process.start({ EXEFILE, "--wait", message }, {
+      env = { ANVIL_USERDIR = context.temp_root, SDL_VIDEO_DRIVER = "dummy", ANVIL_HEADLESS_TEST = "1" },
+    }))
+    local deadline = system.get_time() + 40
+    local edited
+    repeat
+      local file = io.open(message, "rb")
+      if file then edited = file:read("*l") == "edited original"; file:close() end
+      if not edited then system.sleep(0.02) end
+    until edited or not proc:running() or system.get_time() >= deadline
+    local waiting = proc:running()
+    write(context.temp_root .. PATHSEP .. "close", "")
+    local code = proc:wait(30000, 0.01)
+    if proc:running() then proc:kill() end
+    test.ok(edited, "The dedicated editor did not save the message")
+    test.ok(waiting, "Saving returned control before the window closed")
+    test.equal(code, 0)
+  end)
 end)

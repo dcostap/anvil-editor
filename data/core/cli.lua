@@ -633,6 +633,10 @@ cli.set_default {
       description = "Fork the editor to the background"
     },
     {
+      name = "wait",
+      description = "Open one file in a separate window and wait until it closes"
+    },
+    {
       name = "new-window",
       description = "Open an empty Anvil window",
       type = "empty"

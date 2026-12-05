@@ -57,8 +57,8 @@ local save_thread_running = false
 local last_saved_key
 local last_saved_text
 
-local function empty_window_requested()
-  return core.empty_window_request == true
+local function skip_workspace()
+  return core.wait_window or core.empty_window_request == true
 end
 
 local slots = require "core.workspace_slots"
@@ -253,8 +253,8 @@ end
 ---restored key and skips the write when nothing changed.
 
 local function save_workspace(during_use)
-  if empty_window_requested() then
-    if not during_use then core.log_quiet("Workspace: skipped save for an empty Anvil window") end
+  if skip_workspace() then
+    if not during_use then core.log_quiet("Workspace: skipped save for this window") end
     return true
   end
 
@@ -382,7 +382,7 @@ local function workspace_ready()
     local _, changed = project_paths.load_workspace_state(machine_project.paths)
     if changed then refresh_project_path_consumers("Machine Project Paths") end
   end
-  if system.is_hosted_surface() and not empty_window_requested() and core.root_project() then
+  if system.is_hosted_surface() and not skip_workspace() and core.root_project() then
     require("core.shared_layout").start(core.root_project().path)
   end
 end
@@ -390,12 +390,12 @@ end
 local function load_workspace()
   core.add_thread(function()
     local function restore_workspace_state()
-      if empty_window_requested() then
+      if skip_workspace() then
         core.visited_files = {}
         diffview.load_workspace_state(nil)
         language_mode.load_workspace_state(nil)
         project_paths.load_workspace_state(nil)
-        core.log_quiet("Workspace: skipped restore for an empty Anvil window")
+        core.log_quiet("Workspace: skipped restore for this window")
         return
       end
 
@@ -445,7 +445,7 @@ if not core.__workspace_hooks_installed then
 
   local set_project = core.set_project
   function core.set_project(project)
-    local was_empty_window = empty_window_requested()
+    local was_empty_window = core.empty_window_request
     core.try(save_workspace)
     close_workspace_views()
     core.workspace_restored = false
@@ -526,7 +526,7 @@ function core.run(...)
   else
     -- Files opened at startup replace the saved Workspace; the exit save
     -- already treats this session as the current state.
-    local workspace = not empty_window_requested() and consume_workspace(machine_project.root_key(core.root_project().path))
+    local workspace = not skip_workspace() and consume_workspace(machine_project.root_key(core.root_project().path))
     diffview.load_workspace_state(workspace and workspace.diff_layout)
     workspace_ready()
   end

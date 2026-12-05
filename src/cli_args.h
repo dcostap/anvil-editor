@@ -7,7 +7,7 @@
  * take no value. Other options use one value, or an inline '=value'. */
 static inline bool anvil_cli_option_value(const char *arg) {
   static const char *switches[] = {
-    "--new-window", "--help", "--version", "--fork", "-h", "-v", "-f",
+    "--new-window", "--wait", "--help", "--version", "--fork", "-h", "-v", "-f",
     "--no-quit", "-n", "--eval", "-e"
   };
   if (strchr(arg, '=') || !strncmp(arg, "-psn", 4)) return false;

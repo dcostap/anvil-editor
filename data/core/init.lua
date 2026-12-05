@@ -142,6 +142,7 @@ end
 
 
 function core.save_app_state()
+  if core.wait_window then return end
   local path = USERDIR .. PATHSEP .. APP_STATE_FILENAME
   local saved = load_app_state().recents
   local recents = {}
@@ -685,6 +686,7 @@ function core.init()
   local project_dir = core.recent_projects[1] or "."
   local project_dir_explicit = false
   local files = {}
+  core.wait_window = ARGS[2] == "--wait"
   startup_measure("parse_startup_arguments", function()
     if not RESTARTED or system.is_hosted_surface() then
       for i = 2, #ARGS do
@@ -902,7 +904,12 @@ function core.init()
       coroutine.yield()
       for _, filename in ipairs(files) do
         startup_measure("open_startup_file", function()
-          return core.open_file(filename)
+          local view, err = core.open_file(filename, core.wait_window and { as_text = true } or nil)
+          if core.wait_window and not view then
+            core.error("Cannot open %s: %s", filename, tostring(err))
+            core.quit(true, 1)
+          end
+          return view
         end, "path=" .. tostring(filename))
       end
     end)

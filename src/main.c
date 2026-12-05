@@ -408,8 +408,17 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[]) {
   /* `anvil serve` is the headless Machine server, and `anvil machine` manages it.
      They show no window and forward nothing to an editor. */
   bool serve = argc > 1 && (strcmp(argv[1], "serve") == 0 || strcmp(argv[1], "machine") == 0);
+  bool wait_window = anvil_wait_window(argc, argv);
+  if (wait_window) {
+    SDL_PathInfo info;
+    if (argc != 3 || argv[2][0] == '-' || !SDL_GetPathInfo(argv[2], &info) || info.type != SDL_PATHTYPE_FILE) {
+      fprintf(stderr, "Usage: anvil --wait <existing file>\n");
+      return SDL_APP_FAILURE;
+    }
+  }
+  bool single_instance = !hosted && !serve && !wait_window;
 #ifdef _WIN32
-  if (!hosted && !serve && anvil_single_instance_forward_or_own(argc, argv)) {
+  if (single_instance && anvil_single_instance_forward_or_own(argc, argv)) {
     return SDL_APP_SUCCESS;
   }
 #endif
@@ -469,7 +478,7 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[]) {
   }
   custom_events_initialized = true;
 
-  if (!hosted && !serve && !anvil_single_instance_start_server()) {
+  if (single_instance && !anvil_single_instance_start_server()) {
     /* Non-fatal: release native ownership so secondaries do not wait on a
      * pipe server that is unavailable. Existing Lua IPC remains fallback. */
     anvil_single_instance_stop();

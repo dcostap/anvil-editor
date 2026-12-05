@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "launch_mode.h"
+#include "cli_args.h"
 
 #define CHECK(condition) do { \
   if (!(condition)) { \
@@ -28,6 +29,10 @@ int main(void) {
   CHECK(LAUNCH("C:\\Projects\\a"));
   CHECK(LAUNCH("--new-window"));
   CHECK(LAUNCH("--shell", "C:\\Projects\\a"));
+
+  CHECK(!LAUNCH("--wait", "C:\\a b\\COMMIT_EDITMSG"));
+  CHECK(argc == 3 && !strcmp(argv[1], "--wait"));
+  CHECK(!anvil_cli_option_value("--wait"));
 
   /* --direct runs the application and is not passed on. */
   CHECK(!LAUNCH("--direct", "notes.md"));

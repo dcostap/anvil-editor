@@ -181,6 +181,7 @@ On Windows, Anvil starts the native shell by default. The shell owns the Windows
 These launches run the Lua application without a shell:
 
 - `--direct`, which is removed before the Lua command line is parsed
+- `--wait <file>`, which opens one existing file in a dedicated editor Window
 - CLI commands such as `test`, `help`, `list`, `repl`, `run`, and `edit`
 - `serve`, the Machine server
 - `--help`, `-h`, `--version`, and `-v`
@@ -189,6 +190,8 @@ These launches run the Lua application without a shell:
 `src/launch_mode.h` owns this rule. `anvil:launch-mode` tests it. Tools that measure the Lua application alone pass `--direct`.
 
 Other platforms have no shell and always run the Lua application.
+
+For Git, set `core.editor` to the quoted Anvil executable path followed by `--wait`. Save the message and close its Window to continue. Saving alone does not release Git. The editor process owns that Window. It neither forwards the file to another instance nor loads or saves the Project Workspace.
 
 One shell runs for each executable and user folder. The shell key uses resolved paths. A launch through `C:\Projects`, a link to `D:\Projects`, reaches the same shell.
 

@@ -4,11 +4,16 @@
 #include <string.h>
 #include "surface_protocol.h"
 
+static inline bool anvil_wait_window(int argc, char **argv) {
+  return argc > 1 && !strcmp(argv[1], "--wait");
+}
+
 /* The shell is the default app on Windows. A launch runs the Lua application
  * itself for --direct, a CLI command, an information option, or one of the
  * shell's own Project and Sidebar processes. Removes --direct from argv. */
 static inline bool anvil_launch_runs_shell(int *argc, char **argv) {
   if (*argc > 1 && !strcmp(argv[1], ANVIL_SHELL_ARG)) return true;
+  if (anvil_wait_window(*argc, argv)) return false;
   bool shell = true;
   for (int i = 1; i < *argc; i++) {
     if (!strcmp(argv[i], "--direct")) {
