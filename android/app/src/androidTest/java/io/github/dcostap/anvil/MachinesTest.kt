@@ -7,6 +7,7 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
@@ -41,8 +42,10 @@ class MachinesTest {
     private class Request(val id: Int, val method: String, val params: JSONObject)
 
     private inner class FakeMachine(private val socket: java.net.Socket) {
-        // Replies to methods that the app repeats, such as the session list. The reader answers them at once.
-        val repeated = java.util.concurrent.ConcurrentHashMap<String, String>()
+        // Replies to methods that the app repeats, such as the session list. The reader answers them at once, with the
+        // reply bytes in `repeatedBytes`.
+        val repeated = java.util.concurrent.ConcurrentHashMap<String, String>(mapOf("ping" to "{}"))
+        val repeatedBytes = java.util.concurrent.ConcurrentHashMap<String, String>()
         private val queue = java.util.concurrent.LinkedBlockingQueue<Request>()
         var params = JSONObject()
 
@@ -59,7 +62,7 @@ class MachinesTest {
                         val body = JSONObject(String(json))
                         val method = body.getString("method")
                         val answer = repeated[method]
-                        if (answer != null && queue.none { it.method == method }) reply(id, answer)
+                        if (answer != null && queue.none { it.method == method }) reply(id, answer, repeatedBytes[method].orEmpty())
                         else queue.put(Request(id, method, body.optJSONObject("params") ?: JSONObject()))
                     }
                 } catch (_: java.io.IOException) {}
@@ -72,19 +75,42 @@ class MachinesTest {
                 // Wait through the rule: it lets the app's clock run, and the app's next request can depend on it.
                 try { rule.waitUntil(30_000) { queue.isNotEmpty() } } catch (e: Exception) { throw AssertionError("No $method request") }
                 val next = queue.take()
-                if (next.method != method && repeated.containsKey(next.method)) { reply(next.id, repeated.getValue(next.method)); continue }
+                if (next.method != method && repeated.containsKey(next.method)) {
+                    reply(next.id, repeated.getValue(next.method), repeatedBytes[next.method].orEmpty()); continue
+                }
                 assertEquals(method, next.method)
                 params = next.params
                 return next.id
             }
         }
 
+        fun reply(id: Int, result: String, bytes: String = "") = reply(id, result, bytes.toByteArray())
+
         @Synchronized
-        fun reply(id: Int, result: String, bytes: String = "") {
+        fun reply(id: Int, result: String, extra: ByteArray) {
             val body = "{\"result\":$result}".toByteArray()
-            val extra = bytes.toByteArray()
             socket.getOutputStream().apply { write(MachineFrames.header(MachineFrames.REPLY, id, body.size, extra.size)); write(body); write(extra) }
         }
+
+        @Synchronized
+        fun fail(id: Int, code: String, message: String) {
+            val body = JSONObject().put("error", JSONObject().put("code", code).put("message", message)).toString().toByteArray()
+            socket.getOutputStream().apply { write(MachineFrames.header(MachineFrames.REPLY, id, body.size, 0)); write(body) }
+        }
+
+        fun close() = socket.close()
+    }
+
+    // A Pi session in Garden whose transcript has `messages`, and opens its conversation.
+    private fun FakeMachine.openPi(messages: String = "[]", features: String = "\"terminal.list\"") {
+        repeated["projects.list"] = "{\"projects\":[{\"path\":\"Garden\"}]}"
+        repeated["terminal.list"] = "{\"sessions\":[{\"id\":\"t1\",\"title\":\"π - Plant roses\",\"agent_app\":\"pi\",\"agent_state\":\"idle\"}]}"
+        repeated["agent_transcript"] = "{}"
+        repeatedBytes["agent_transcript"] = "{\"instance\":\"i1\",\"messages\":$messages}"
+        reply(request("hello"), "{\"level\":\"full\",\"features\":[$features]}")
+        rule.waitUntil(20_000) { rule.onAllNodes(hasText("π - Plant roses")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("π - Plant roses").performClick()
+        rule.waitUntil(20_000) { rule.onAllNodes(hasText("Message Pi")).fetchSemanticsNodes().isNotEmpty() }
     }
 
     private fun fakeMachine(block: FakeMachine.() -> Unit) {
@@ -110,7 +136,7 @@ class MachinesTest {
         rule.onNodeWithContentDescription("Loading projects").assertExists()
         rule.onNodeWithContentDescription("Projects").performClick()
         rule.onNodeWithContentDescription("Loading project folders").assertExists()
-        reply(list, "{\"projects\":[{\"path\":\"Garden\"}]}")
+        reply(list, "{\"projects\":[{\"path\":\"Garden\",\"loaded\":true}]}")
         rule.waitUntil(20_000) { rule.onAllNodes(hasText("Garden")).fetchSemanticsNodes().isNotEmpty() }
         rule.onNodeWithContentDescription("Loading projects").assertDoesNotExist()
     }
@@ -196,6 +222,167 @@ class MachinesTest {
         rule.waitUntil(10_000) { rule.onAllNodes(hasText("Connecting to Pi")).fetchSemanticsNodes().isNotEmpty() }
     }
 
+    // A sent message shows at the bottom at once. A refusal keeps it with Retry, and Pi's transcript replaces it.
+    @Test
+    fun showsASentMessageAtOnceAndRetriesARefusal() = fakeMachine {
+        openPi()
+        rule.onNode(hasSetTextAction()).performTextReplacement("Water the roses")
+        rule.onNodeWithContentDescription("Send").performClick()
+        rule.onNodeWithText("Water the roses").assertExists()
+        val first = request("chat.send")
+        assertEquals("Water the roses", params.getString("text"))
+        fail(first, "busy", "Pi is busy")
+        rule.waitUntil(10_000) { rule.onAllNodes(hasText("Retry")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("Pi is busy").assertExists()
+        rule.onNodeWithText("Retry").performClick()
+        reply(request("chat.send"), "{}")
+        rule.waitUntil(10_000) { rule.onAllNodes(hasText("Sent")).fetchSemanticsNodes().isNotEmpty() }
+        repeatedBytes["agent_transcript"] = "{\"instance\":\"i1\",\"messages\":[{\"id\":\"m1\",\"role\":\"user\"," +
+            "\"text\":\"Water the roses\",\"timestamp\":\"${java.time.Instant.now()}\"}]}"
+        rule.waitUntil(10_000) { rule.onAllNodes(hasText("Sent")).fetchSemanticsNodes().isEmpty() }
+        assertEquals(1, rule.onAllNodes(hasText("Water the roses")).fetchSemanticsNodes().size)
+    }
+
+    // Another app shares a note and a photo. The user picks the Pi session, edits the photo and sends. Each file goes to
+    // the Machine's temporary folder, and the message names their paths.
+    @Test
+    fun sendsSharedFilesWithTheirMachinePaths() = fakeMachine {
+        openPi()
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val folder = java.io.File(context.cacheDir, "camera").apply { mkdirs() }
+        val note = java.io.File(folder, "notes.txt").apply { writeText("Roses need water") }
+        val photo = java.io.File(folder, "dot.png")
+        photo.outputStream().use { android.graphics.Bitmap.createBitmap(40, 30, android.graphics.Bitmap.Config.ARGB_8888)
+            .compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+        val uris = arrayListOf(note, photo).map { androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".files", it) }
+        val share = android.content.Intent(android.content.Intent.ACTION_SEND_MULTIPLE).setType("*/*")
+            .putParcelableArrayListExtra(android.content.Intent.EXTRA_STREAM, ArrayList(uris))
+        rule.activityRule.scenario.onActivity { it.receive(share) }
+        rule.waitUntil(10_000) { rule.onAllNodes(hasText("Tap a Pi session", substring = true)).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("π - Plant roses").performClick()
+        rule.waitUntil(10_000) { rule.onAllNodesWithContentDescription("dot.png").fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("notes.txt").assertExists()
+        rule.onNodeWithContentDescription("dot.png").performClick()
+        rule.onNodeWithText("Rotate").performClick()
+        rule.onNodeWithText("Done").performClick()
+        rule.waitUntil(5_000) { rule.onAllNodesWithContentDescription("dot.png").fetchSemanticsNodes().isNotEmpty() }
+        rule.onNode(hasSetTextAction()).performTextReplacement("Read these")
+        rule.onNodeWithContentDescription("Send").performClick()
+        val first = request("files.put_temp")
+        assertEquals("notes.txt", params.getString("name"))
+        reply(first, "{\"path\":\"C:\\\\Temp\\\\anvil-pastes\\\\a\\\\notes.txt\"}")
+        val second = request("files.put_temp")
+        assertEquals("dot.png", params.getString("name"))
+        reply(second, "{\"path\":\"C:\\\\Temp\\\\anvil-pastes\\\\b\\\\dot.png\"}")
+        val send = request("chat.send")
+        assertEquals("Read these\n\nC:\\Temp\\anvil-pastes\\a\\notes.txt\n\nC:\\Temp\\anvil-pastes\\b\\dot.png", params.getString("text"))
+        reply(send, "{}")
+        rule.waitUntil(10_000) { rule.onAllNodes(hasText("Sent")).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    // Pi's Markdown tables show as tables, and code blocks have their own copy button.
+    @Test
+    fun showsTablesAndCodeBlocks() = fakeMachine {
+        val text = JSONObject.quote("| Plant | Water |\n| --- | ---: |\n| Rose | Daily |\n\n```kotlin\nwater(rose)\n```")
+        openPi("[{\"id\":\"m1\",\"role\":\"assistant\",\"text\":$text}]")
+        rule.waitUntil(10_000) { rule.onAllNodes(hasText("Rose")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("Daily").assertExists()
+        rule.onNodeWithText("|", substring = true).assertDoesNotExist()
+        rule.onNodeWithText("kotlin").assertExists()
+        rule.onNodeWithText("water(rose)").assertExists()
+    }
+
+    // Each tool call is its own row, with its first argument. An image in a result shows under its row, and a tap opens it.
+    @Test
+    fun showsEachToolCallOnItsOwnRowWithItsImage() = fakeMachine {
+        openPi("[{\"id\":\"a1\",\"role\":\"assistant\",\"text\":\"Looking.\\n→ read {\\\"path\\\":\\\"shot.png\\\"}\\n→ bash {\\\"command\\\":\\\"ls\\\"}\"," +
+            "\"tool_call_ids\":[\"c1\",\"c2\"]}," +
+            "{\"id\":\"r1\",\"role\":\"toolResult\",\"tool_name\":\"read\",\"tool_call_id\":\"c1\",\"text\":\"Read image file\\n[image]\",\"images\":[\"s-r1-0.png\"]}," +
+            "{\"id\":\"r2\",\"role\":\"toolResult\",\"tool_name\":\"bash\",\"tool_call_id\":\"c2\",\"text\":\"roses.txt\"}]",
+            features = "\"terminal.list\",\"pi.image\"")
+        rule.waitUntil(10_000) { rule.onAllNodes(hasText("shot.png")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("ls").assertExists()
+        rule.onNodeWithText("tool call", substring = true).assertDoesNotExist()
+        val image = request("pi.image")
+        assertEquals("s-r1-0.png", params.getString("name"))
+        val png = java.io.ByteArrayOutputStream().also { android.graphics.Bitmap.createBitmap(40, 30, android.graphics.Bitmap.Config.ARGB_8888)
+            .compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+        reply(image, "{\"size\":${png.size}}", png)
+        rule.waitUntil(10_000) { rule.onAllNodesWithContentDescription("Image").fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithContentDescription("Image").performClick()
+        rule.onNodeWithContentDescription("Close").performClick()
+        rule.onNodeWithText("ls").performClick()
+        rule.onNodeWithText("roses.txt").assertExists()
+    }
+
+    // The composer shows Pi's model. The picker switches the model, then the thinking level.
+    @Test
+    fun switchesPiModelAndThinking() = fakeMachine {
+        openPi(features = "\"terminal.list\",\"pi.models\"")
+        reply(request("pi.models"), "{\"instance\":\"i1\",\"model\":{\"provider\":\"local\",\"id\":\"fast\"},\"thinking\":\"off\",\"models\":[" +
+            "{\"provider\":\"local\",\"id\":\"fast\",\"name\":\"Fast\",\"levels\":[\"off\"]}," +
+            "{\"provider\":\"local\",\"id\":\"deep\",\"name\":\"Deep\",\"levels\":[\"off\",\"low\",\"high\"]}]}")
+        rule.waitUntil(10_000) { rule.onAllNodesWithContentDescription("Model: Fast").fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithContentDescription("Model: Fast").performClick()
+        rule.onNodeWithText("Deep").performClick()
+        val model = request("pi.configure")
+        assertEquals(listOf("i1", "local", "deep", "off"), listOf("instance", "provider", "model", "thinking").map { params.getString(it) })
+        reply(model, "{}")
+        rule.waitUntil(10_000) { rule.onAllNodesWithContentDescription("Model: Deep").fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithContentDescription("Model: Deep").performClick()
+        rule.onNodeWithText("high").performClick()
+        val thinking = request("pi.configure")
+        assertEquals("high", params.getString("thinking"))
+        assertEquals(false, params.has("model"))
+        reply(thinking, "{}")
+        rule.waitUntil(10_000) { rule.onAllNodesWithContentDescription("Model: Deep · high").fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    // An image from the clipboard or the keyboard joins the draft's attachments.
+    @Test
+    fun pastesAnImageIntoTheDraft() = fakeMachine {
+        openPi(features = "\"terminal.list\",\"files.put_temp\"")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val photo = java.io.File(java.io.File(context.cacheDir, "camera").apply { mkdirs() }, "pasted.png")
+        photo.outputStream().use { android.graphics.Bitmap.createBitmap(40, 30, android.graphics.Bitmap.Config.ARGB_8888)
+            .compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+        val uri = androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".files", photo)
+        rule.runOnUiThread {
+            context.getSystemService(android.content.ClipboardManager::class.java)
+                .setPrimaryClip(android.content.ClipData.newUri(context.contentResolver, "image", uri))
+        }
+        rule.onNode(hasSetTextAction()).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.PasteText) { it() }
+        rule.waitUntil(10_000) { rule.onAllNodesWithContentDescription("pasted.png").fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    // Projects that no desktop Window shows and that run no Terminals fold by their last activity.
+    @Test
+    fun foldsIdleProjectsAndSearchesThePicker() = fakeMachine {
+        val old = System.currentTimeMillis() / 1000 - 90 * 86400
+        repeated["projects.list"] = "{\"projects\":[{\"path\":\"Garden\",\"loaded\":true},{\"path\":\"Orchard\",\"activity\":$old}]}"
+        reply(request("hello"), "{\"level\":\"full\"}")
+        rule.waitUntil(20_000) { rule.onAllNodes(hasText("Garden")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("Orchard").assertDoesNotExist()
+        rule.onNodeWithText("OLDER").performClick()
+        rule.waitUntil(5_000) { rule.onAllNodes(hasText("Orchard")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithContentDescription("Projects").performClick()
+        rule.onNodeWithTag("project search").performTextReplacement("orc")
+        rule.waitUntil(5_000) { rule.onAllNodesWithContentDescription("Open files in Garden").fetchSemanticsNodes().isEmpty() }
+        rule.onNodeWithContentDescription("Open files in Orchard").assertExists()
+    }
+
+    // A dropped connection keeps the last list and says that the link connects again, not a raw error.
+    @Test
+    fun keepsTheListWhileItReconnects() = fakeMachine {
+        repeated["projects.list"] = "{\"projects\":[{\"path\":\"Garden\",\"loaded\":true}]}"
+        reply(request("hello"), "{\"level\":\"full\"}")
+        rule.waitUntil(20_000) { rule.onAllNodes(hasText("Garden")).fetchSemanticsNodes().isNotEmpty() }
+        close()
+        rule.waitUntil(10_000) { rule.onAllNodes(hasText("Reconnecting")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("Garden").assertExists()
+        rule.onNodeWithText("connection ended", substring = true).assertDoesNotExist()
+    }
+
     @Test
     fun copiesAProjectPathFromItsMenu() = fakeMachine {
         repeated["projects.list"] = "{\"projects\":[{\"path\":\"C:\\\\Garden\"}]}"
@@ -234,8 +421,7 @@ class MachinesTest {
     fun opensPiAndReplies() {
         pair()
         rule.onNodeWithText("Approve the edit", substring = true).performClick()
-        rule.waitUntil(20_000) { rule.onAllNodes(hasText("1 tool call", substring = true)).fetchSemanticsNodes().isNotEmpty() }
-        rule.onNodeWithText("1 tool call", substring = true).performClick()
+        rule.waitUntil(20_000) { rule.onAllNodes(hasText("note.md", substring = true) and hasClickAction()).fetchSemanticsNodes().isNotEmpty() }
         rule.onNode(hasText("note.md", substring = true) and hasClickAction()).performClick()
         rule.onNodeWithText("note contents").assertExists()
         rule.onNode(hasSetTextAction()).performTextReplacement("Continue")

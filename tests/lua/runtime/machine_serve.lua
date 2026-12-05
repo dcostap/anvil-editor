@@ -537,6 +537,12 @@ test.describe("Machine server", function()
     local kinds = {}
     for _, entry in ipairs(entries) do kinds[entry.name] = entry.type end
     test.same(kinds, {["notes.md"] = "file", sub = "dir"})
+    -- An empty folder is an empty list, not an empty object.
+    local empty = context.project .. PATHSEP .. "empty"
+    test.ok(system.mkdir(empty))
+    reply, bytes = call(client, "files.list_dir", {path = empty})
+    test.equal(bytes, "[]")
+    test.ok(system.rmdir(empty))
     test.equal(call(client, "files.list_dir", {path = context.root}).error.code, "outside_project")
   end)
 
@@ -741,6 +747,25 @@ test.describe("Machine server", function()
       {{path = scratch, scratch = true}, {path = other}, {path = context.project}})
     _, bytes = call(client, "files.read", {path = other .. PATHSEP .. "todo.md"})
     test.equal(bytes, "- [ ] Todo\n")
+  end)
+
+  -- The phone lists the Projects that desktop Windows show first, and folds the others by their last activity.
+  test.it("marks the Projects that desktop Windows show, with each Project's last activity", function(context)
+    stop_server(context)
+    local other = context.root .. PATHSEP .. "other"
+    test.ok(common.mkdirp(other))
+    test.ok(common.mkdirp(context.user .. PATHSEP .. "scratch"))
+    write_sidebar(context, context.project, other)
+    local function line(kind, fields, path) return string.format("%s %s %d %s\n", kind, fields, #path, path) end
+    write_file(context.user .. PATHSEP .. "shell-windows.state", "anvil-shell-windows 9\nsequence 3\n"
+      .. line("window", "2 0 0 800 600 0 0", context.project)
+      .. line("closed", "3 0 0 800 600 0 0", other) .. line("loaded", "3", other)
+      .. line("project", "1700000000", other) .. line("project", "0", context.project))
+    context.server, context.discovery = machine_server.start(context.user, {})
+    local projects = call(owner(context), "projects.list", {}).result.projects
+    test.same(projects[2], {path = context.project, loaded = true})
+    test.same(projects[3], {path = other, activity = 1700000000})
+    test.equal(call(owner(context), "ping", {}).error, nil)
   end)
 
   test.it("runs one server for each user folder, and an Anvil's server ends with its Anvil", function(context)

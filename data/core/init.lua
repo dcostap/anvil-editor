@@ -2191,6 +2191,7 @@ local function ask_binary_open(abs_filename, opts)
       { text = executable_extensions[extension] and "Run" or "Open with Default App", action = "system",
         default_yes = true },
       { text = "Open as Text", action = "text" },
+      { text = "Show in File Explorer", action = "show_in_folder" },
       { text = "Cancel", action = "cancel", default_no = true },
     },
     function(option)
@@ -2199,6 +2200,10 @@ local function ask_binary_open(abs_filename, opts)
         if not common.open_in_system(abs_filename) then core.error("Could not open %s", abs_filename) end
       elseif option.action == "text" then
         core.open_file(abs_filename, common.merge(opts, { as_text = true }))
+      elseif option.action == "show_in_folder" then
+        if not common.show_in_folder(abs_filename) then
+          core.error("Could not show the file in its folder: %s", abs_filename)
+        end
       end
     end
   )

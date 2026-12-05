@@ -1,5 +1,6 @@
 package io.github.dcostap.anvil
 
+import android.os.SystemClock
 import android.util.Log
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -32,6 +33,10 @@ class MachineConnection private constructor(private val socket: Socket) : AutoCl
 
     // Completes when the connection ends.
     val closed = CompletableDeferred<Unit>()
+
+    // When the last bytes arrived, in `SystemClock.elapsedRealtime` milliseconds.
+    @Volatile var heard = SystemClock.elapsedRealtime()
+        private set
 
     init {
         thread(name = "machine-reader", isDaemon = true) { read() }
@@ -80,6 +85,7 @@ class MachineConnection private constructor(private val socket: Socket) : AutoCl
                 while (true) {
                     val count = input.read(buffer)
                     if (count < 0) break
+                    heard = SystemClock.elapsedRealtime()
                     decoder.feed(buffer, count)
                     while (true) {
                         val frame = decoder.next() ?: break
@@ -100,7 +106,9 @@ class MachineConnection private constructor(private val socket: Socket) : AutoCl
         } catch (_: IOException) {
         }
         closed.complete(Unit)
-        for (id in pending.keys.toList()) pending.remove(id)?.completeExceptionally(disconnected())
+        // The reader thread and the app can close at the same time. A copy of the keys would fail when the other removes
+        // one; the map's own iterator allows it.
+        for (id in pending.keys) pending.remove(id)?.completeExceptionally(disconnected())
     }
 
     private fun disconnected() = MachineError("disconnected", "The Machine connection ended")

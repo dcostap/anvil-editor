@@ -28,7 +28,7 @@ end
 if PLATFORM == "Windows" then
   SERVICES[#SERVICES + 1] = "core.serve_terminal"
   for _, name in ipairs({"terminal.list", "terminal.attach", "terminal.read", "terminal.write", "terminal.detach",
-      "terminal.start", "pi.new", "terminal.snooze", "terminal.close"}) do
+      "terminal.start", "pi.new", "terminal.snooze", "terminal.close", "pi.models", "pi.configure", "pi.image"}) do
     FEATURES[#FEATURES + 1] = name
   end
   -- `terminal.list` accepts `known` and `wait`. Older servers list at once, so their Clients list on a timer.
@@ -39,7 +39,8 @@ local MAX_SAVES, PAIRING_TIME, PAIRING_ATTEMPTS, MAX_NAME = 1024, 300, 5, 100
 -- A View device only reads. These methods need Full control.
 local FULL_CONTROL = {["layout.set"] = true, ["files.write"] = true, ["files.put_temp"] = true, ["clipboard.set"] = true, ["files.mkdir"] = true, ["files.move"] = true,
   ["files.copy"] = true, ["files.delete"] = true, ["pairing.start"] = true, ["devices.list"] = true, ["devices.revoke"] = true,
-  ["terminal.start"] = true, ["pi.new"] = true, ["terminal.snooze"] = true, ["terminal.close"] = true, ["sharing.set"] = true, ["external.register"] = true, ["external.post"] = true, ["chat.read"] = true,
+  ["terminal.start"] = true, ["pi.new"] = true, ["terminal.snooze"] = true, ["terminal.close"] = true, ["pi.models"] = true, ["pi.configure"] = true,
+  ["pi.image"] = true, ["sharing.set"] = true, ["external.register"] = true, ["external.post"] = true, ["chat.read"] = true,
   ["chat.recipients"] = true, ["chat.send"] = true, ["chat.reply"] = true, ["ports.open"] = true, ["ports.read"] = true,
   ["ports.write"] = true, ["ports.close"] = true}
 -- Tailscale Serve and other forwarders need a port that stays the same across restarts.
@@ -327,6 +328,34 @@ local function projects()
   return server.projects or sidebar_projects()
 end
 
+-- The desktop shell's saved Windows (`src/shell_state.c`): the Projects that open Windows show, and the last activity
+-- of each Project, by path key.
+local function shell_state()
+  local state_path = USERDIR .. PATHSEP .. "shell-windows.state"
+  local info = system.get_file_info(state_path)
+  local stamp = info and info.modified .. ":" .. info.size or false
+  if server.shell and server.shell_stamp == stamp then return server.shell end
+  local file = info and io.open(state_path, "rb")
+  local text = file and file:read("*a") or ""
+  if file then file:close() end
+  local state, open = {loaded = {}, activity = {}}, {}
+  local function path_of(length, rest) return common.path_compare_key(rest:sub(1, tonumber(length))) end
+  for line in text:gmatch("[^\r\n]+") do
+    local id, length, rest = line:match("^window (%d+) %-?%d+ %-?%d+ %-?%d+ %-?%d+ %d %d (%d+) (.*)$")
+    if id then
+      open[id] = true
+      if tonumber(length) > 0 then state.loaded[path_of(length, rest)] = true end
+    end
+    id, length, rest = line:match("^loaded (%d+) (%d+) (.*)$")
+    if id and open[id] then state.loaded[path_of(length, rest)] = true end
+    local time
+    time, length, rest = line:match("^project (%d+) (%d+) (.*)$")
+    if time and tonumber(time) > 0 then state.activity[path_of(length, rest)] = tonumber(time) end
+  end
+  server.shell, server.shell_stamp = state, stamp
+  return state
+end
+
 local function contains(folder, path)
   return common.path_equals(path, folder) or common.path_belongs_to(path, folder)
 end
@@ -580,8 +609,14 @@ local function start_pairing(client, id, params)
   reply(client, id, {result = {code = code, expires_in = PAIRING_TIME}})
 end
 
+-- `loaded` marks a Project that a desktop Window shows. `activity` is its last activity in Unix seconds.
 local function list_projects(client, id)
-  reply(client, id, {result = {projects = projects()}})
+  local state, list = shell_state(), {}
+  for i, project in ipairs(projects()) do
+    local key = common.path_compare_key(project.path)
+    list[i] = {path = project.path, scratch = project.scratch, loaded = state.loaded[key], activity = state.activity[key]}
+  end
+  reply(client, id, {result = {projects = list}})
 end
 
 local function list_devices(client, id)
@@ -664,6 +699,8 @@ local function handle(client, id, body, bytes)
   if FULL_CONTROL[request.method] and client.level ~= "full" then
     return fail(client, id, "forbidden", "This device has View access")
   end
+  -- A Client checks that a quiet connection still works.
+  if request.method == "ping" then return reply(client, id, {result = {}}) end
   if request.method == "projects.list" then return list_projects(client, id) end
   if request.method == "projects.paths" then
     local root = project_root(params.project)

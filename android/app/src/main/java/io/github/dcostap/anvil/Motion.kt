@@ -35,6 +35,7 @@ import androidx.compose.ui.graphics.Shader
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.IntOffset
 
@@ -65,17 +66,20 @@ fun Chevron(collapsed: Boolean, modifier: Modifier = Modifier) {
     Icon(painterResource(R.drawable.ic_chevron), null, modifier.rotate(angle), tint = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
-// The light that moves along a working status, as on the desktop Sidebar.
+// The light that moves along a working status. As on the desktop Sidebar, the letters under it take the accent colour,
+// which stands out from grey text in both themes.
 @Composable
 fun shimmer(base: Color): Brush {
     val position by rememberInfiniteTransition("shimmer").animateFloat(-0.5f, 1.5f,
         infiniteRepeatable(tween(1600, easing = LinearEasing)), label = "shimmer")
-    val light = MaterialTheme.colorScheme.onSurface
+    val light = MaterialTheme.colorScheme.primary
+    val half = lerp(base, light, 0.55f)
     return object : ShaderBrush() {
         override fun createShader(size: Size): Shader {
             val x = size.width * position
-            val half = maxOf(size.width * 0.3f, 60f)
-            return LinearGradientShader(Offset(x - half, 0f), Offset(x + half, 0f), listOf(base, light, base))
+            val band = maxOf(size.width * 0.3f, 60f)
+            return LinearGradientShader(Offset(x - band, 0f), Offset(x + band, 0f), listOf(base, half, light, half, base),
+                listOf(0f, 0.3f, 0.5f, 0.7f, 1f))
         }
     }
 }

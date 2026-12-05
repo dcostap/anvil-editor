@@ -426,6 +426,11 @@ local activity_schema = object({
   prompt = object({kind = string_schema(), title = {type = "string", maxLength = 2048}}, {"kind"}),
 }, {"phase", "since", "tool_count", "tools", "tools_truncated"})
 
+-- The models that Pi's /model offers, each with the thinking levels that it supports.
+local models_schema = {type = "array", maxItems = 256, items = object({provider = string_schema(), id = string_schema(),
+  name = string_schema(), levels = {type = "array", maxItems = 7,
+    items = choice("off", "minimal", "low", "medium", "high", "xhigh", "max")}}, {"provider", "id", "name", "levels"})}
+
 function M:exchange(terminal, report)
   check(id, report.instance, "Pi instance")
   if report.reply_channel ~= nil then check(id, report.reply_channel, "Pi reply channel") end
@@ -436,6 +441,7 @@ function M:exchange(terminal, report)
     check(object({transcript = {type = "boolean"}, activity = {type = "boolean"}}), report.capabilities, "capabilities")
   end
   assert(report.transcripts == nil or type(report.transcripts) == "table" and #report.transcripts <= 1, "Invalid transcripts")
+  if report.models ~= nil then check(models_schema, report.models, "models") end
   local peer = self.peers[terminal]
   if not peer or peer.instance ~= report.instance then
     local previous = peer
@@ -453,6 +459,8 @@ function M:exchange(terminal, report)
   peer.seen, peer.busy = system.get_time(), report.busy == true
   peer.session, peer.model, peer.thinking = report.session, report.model, report.thinking
   peer.activity, peer.capabilities = report.activity, report.capabilities
+  -- Pi sends its models only when they change.
+  if report.models ~= nil then peer.models = report.models end
   -- False until Pi has registered Anvil's MCP server. A Pi before this report does not send it.
   peer.mcp = report.mcp ~= false
   peer.capacity = type(report.capacity) == "number" and math.max(0, math.min(256, report.capacity)) or 256

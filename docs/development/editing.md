@@ -14,7 +14,7 @@ Check the `markdown-heading-outline` render scenario after visual changes.
 
 ## Binary files
 
-`core.open_file` asks how to open a binary file: with the default app, as text, or not at all. It returns `false` while the dialog asks. `common.is_binary` uses Git's rule: a NUL byte in the first 8000 bytes.
+`core.open_file` asks how to open a local binary file. The dialog also offers **Show in File Explorer**, which shows the file in its folder without opening it. `core.open_file` returns `false` while the dialog is open. `common.is_binary` uses Git's rule: a NUL byte in the first 8000 bytes.
 
 Text with a UTF-16 or UTF-32 BOM is not binary. The File Search preview uses the same rule. `opts.as_text` skips the dialog.
 

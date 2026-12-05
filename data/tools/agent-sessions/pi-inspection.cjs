@@ -27,7 +27,8 @@ function contentText(content, options, toolChars, state = {}) {
   }).filter(Boolean).join("\n");
 }
 
-function conversationEntry(entry, options, toolChars) {
+// With `images`, `save(entry, index, block)` stores each image of the entry and returns its name for `images`.
+function conversationEntry(entry, options, toolChars, save) {
   const result = {id: entry.id, timestamp: entry.timestamp};
   if (entry.type === "compaction" || entry.type === "branch_summary") {
     if (options.include_summaries === false) return;
@@ -52,6 +53,10 @@ function conversationEntry(entry, options, toolChars) {
     const state = {};
     result.text = contentText(message.content, options, message.role === "assistant" ? toolChars : undefined, state);
     if (state.capped) result.capped = true;
+    if (options.images && save && Array.isArray(message.content)) {
+      const names = message.content.filter(block => block.type === "image").map((block, index) => save(entry, index, block)).filter(Boolean);
+      if (names.length) result.images = names;
+    }
     if (message.role === "custom") {
       result.custom_type = message.customType;
       if (message.customType === "anvil-task" || message.customType === "anvil-steering" || message.customType === "anvil-reply") {
@@ -66,7 +71,8 @@ function conversationEntry(entry, options, toolChars) {
       if (calls.length) result.tool_call_ids = calls.map(block => block.id);
     }
   }
-  return typeof result.text === "string" && result.text.trim() ? result : undefined;
+  // A tool result without text still says that its call ended.
+  return typeof result.text === "string" && (result.text.trim() || result.tool_call_id) ? result : undefined;
 }
 
 // Offsets count UTF-16 code units. Never return half of a surrogate pair.
@@ -187,7 +193,7 @@ function renderText(result) {
   return out.join("\n");
 }
 
-function readTranscript(ctx, options = {}, partial) {
+function readTranscript(ctx, options = {}, partial, save) {
   const limit = options.limit ?? 10, budget = options.max_chars ?? 12000, toolChars = options.tool_chars ?? 400;
   if (!Number.isInteger(limit) || limit < 1 || limit > 100 || !Number.isInteger(budget) || budget < 256 || budget > 32000
       || !Number.isInteger(toolChars) || toolChars < 0 || toolChars > 32000) throw new Error("Invalid transcript limits");
@@ -214,13 +220,13 @@ function readTranscript(ctx, options = {}, partial) {
   };
   const page = !options.entry_id, cap = page ? toolChars : undefined;
   const eligible = index => {
-    const entry = conversationEntry(branch[index], options, cap);
+    const entry = conversationEntry(branch[index], options, cap, save);
     return entry && (!query || query.test(entry.text)) ? entry : undefined;
   };
   const messages = [];
   let nextBefore, nextAfter;
   if (options.entry_id) {
-    const entry = conversationEntry(branch[locate(options.entry_id)], options);
+    const entry = conversationEntry(branch[locate(options.entry_id)], options, undefined, save);
     if (!entry) throw new Error("Entry has no text with these filters");
     messages.push(entry);
   } else if (options.after || options.from_start) {
@@ -263,7 +269,7 @@ function readTranscript(ctx, options = {}, partial) {
   return finish(result);
 }
 
-module.exports = function inspection(pi) {
+module.exports = function inspection(pi, save) {
   let phase = "idle", since = Date.now(), prompt, partial, compacting = false;
   const tools = new Map();
   const setPhase = value => {
@@ -311,6 +317,6 @@ module.exports = function inspection(pi) {
       return {phase, since, tool_count: tools.size, tools: [...tools.values()].slice(0, 32),
         tools_truncated: tools.size > 32, prompt};
     },
-    transcript: (ctx, options) => readTranscript(ctx, options, partial),
+    transcript: (ctx, options) => readTranscript(ctx, options, partial, save),
   };
 };

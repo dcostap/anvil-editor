@@ -2,12 +2,11 @@ package io.github.dcostap.anvil
 
 import org.json.JSONArray
 import org.json.JSONObject
-import java.time.Instant
 
 // What the conversation shows, built from `agent_transcript` entries. The Machine writes each tool call into the
 // assistant text as one line, `→ name {json arguments}`, and lists the call IDs in `tool_call_ids`. Each result is a
-// separate `toolResult` entry with the `tool_call_id` of its call. A Pi from before `tool_call_ids` sends no IDs; its
-// results then show on their own, because a match by name or order can be wrong for parallel calls.
+// separate `toolResult` entry with the `tool_call_id` of its call, and shows in the row of its call. A Pi from before
+// `tool_call_ids` sends no IDs; its results then show on their own, because a match by name or order can be wrong for parallel calls.
 // Nothing here knows a tool by its name. Extensions add tools, and every tool shows the same way.
 
 sealed interface Block { val key: String }
@@ -16,13 +15,8 @@ sealed interface Block { val key: String }
 // `last` is true for the last text before the user speaks again, or the newest text.
 data class Prose(override val key: String, val role: String, val text: String, val message: JSONObject, val last: Boolean = false) : Block
 
-// The tool calls and results between two pieces of text. `seconds` is the time from the first to the last step.
-data class Activity(override val key: String, val steps: List<Step>, val seconds: Long?) : Block {
-    val calls: Int get() = steps.count { it is Call }
-    val failed: Int get() = steps.count { it is Call && it.output?.failed == true || it is Output && it.failed }
-}
-
-sealed interface Step { val key: String }
+// A tool call, or a result without its call. Each shows as its own row.
+sealed interface Step : Block
 
 // `entry` is the assistant entry that holds the call. The Machine can cut long arguments; "Read more" loads the entry.
 data class Call(override val key: String, val id: String, val name: String, val arguments: String, val entry: JSONObject,
@@ -52,6 +46,25 @@ data class Output(override val key: String, val message: JSONObject) : Step {
     val summary: String get() = text.take(300).oneLine()
 }
 
+// The images of an entry, by the names that Pi gave them (`agent_transcript` with `images`).
+val JSONObject.images: List<String> get() = optJSONArray("images")?.let { names -> List(names.length()) { names.optString(it) } }.orEmpty()
+
+// Pi writes "[image]" for each image of an entry. The phone shows the images themselves.
+fun String.withoutImageMarks(): String = lines().filterNot { it.trim() == "[image]" }.joinToString("\n").trim()
+
+// A file that this phone or a desktop paste sent: its path in the Machine's paste folder (`files.put_temp`), on its
+// own line. The value is the file name.
+val PASTE = Regex("""^"?(?:[A-Za-z]:)?[\\/].*[\\/]anvil-pastes[\\/][^\\/]+[\\/]([^\\/"]+)"?$""")
+
+// A message as the transcript can show it. Pi turns a pasted image path into an image, which shows as "[image]".
+fun comparable(text: String): String = text.replace("\r\n", "\n").lines()
+    .filterNot { it.trim() == "[image]" || PASTE.matches(it.trim()) }.joinToString("\n").replace(Regex("\n{3,}"), "\n\n").trim()
+
+// Image files that a text names, as written, such as "out/chart.png" or "C:\shots\a.jpg". Web addresses do not count.
+private val IMAGE_PATH = Regex("""(?:[A-Za-z]:[\\/])?[\w.\-\\/]*[\w\-]\.(?:png|jpe?g|gif|webp)\b""", RegexOption.IGNORE_CASE)
+fun imagePaths(text: String): List<String> =
+    IMAGE_PATH.findAll(text.replace(Regex("""\w+://\S+"""), " ")).map { it.value }.distinct().take(4).toList()
+
 private val callLine = Regex("""^→ (\S+) (\{.*)$""")
 
 fun String.oneLine(): String = trim().replace(Regex("""\s+"""), " ")
@@ -59,36 +72,17 @@ fun String.oneLine(): String = trim().replace(Regex("""\s+"""), " ")
 // A diff shows its added and removed lines in colour. Other multi-line text shows as written.
 fun String.looksLikeDiff(): Boolean = lineSequence().any { it.startsWith("@@") || it.startsWith("+++ ") || it.startsWith("--- ") }
 
-private fun JSONObject.time(): Instant? = try { Instant.parse(optString("timestamp")) } catch (_: Exception) { null }
-
 fun blocks(messages: List<JSONObject>): List<Block> {
     val blocks = mutableListOf<Block>()
-    var steps: MutableList<Step>? = null
-    var first: Instant? = null
-    var last: Instant? = null
     var model = ""
-    fun close() {
-        val open = steps ?: return
-        val seconds = if (first != null && last != null) (last!!.epochSecond - first!!.epochSecond).coerceAtLeast(0) else null
-        blocks += Activity(open.first().key, open.toList(), seconds)
-        steps = null; first = null; last = null
-    }
-    fun step(step: Step, message: JSONObject) {
-        val time = message.time()
-        if (steps == null) { steps = mutableListOf(); first = time }
-        steps!! += step
-        if (time != null) last = time
-    }
     for (message in messages) {
         val id = message.optString("id")
         when (val role = message.optString("role")) {
             "toolResult" -> {
                 val output = Output(id, message)
-                val call = message.optString("tool_call_id").takeIf { it.isNotEmpty() }?.let { callId ->
-                    steps?.indexOfFirst { it is Call && it.id == callId && it.output == null }?.takeIf { it >= 0 }
-                }
-                if (call == null) step(output, message)
-                else { steps!![call] = (steps!![call] as Call).copy(output = output); message.time()?.let { last = it } }
+                val callId = message.optString("tool_call_id")
+                val call = if (callId.isEmpty()) -1 else blocks.indexOfLast { it is Call && it.id == callId && it.output == null }
+                if (call < 0) blocks += output else blocks[call] = (blocks[call] as Call).copy(output = output)
             }
             "assistant" -> {
                 val ids = message.optJSONArray("tool_call_ids")
@@ -96,16 +90,14 @@ fun blocks(messages: List<JSONObject>): List<Block> {
                 val prose = StringBuilder()
                 var part = 0
                 fun flush() {
-                    if (prose.isBlank()) { prose.clear(); return }
-                    close()
-                    blocks += Prose("$id:${part++}", role, prose.toString().trim('\n'), message)
+                    if (prose.isNotBlank()) blocks += Prose("$id:${part++}", role, prose.toString().trim('\n'), message)
                     prose.clear()
                 }
                 for ((index, line) in message.optString("text").lines().withIndex()) {
                     val call = callLine.matchEntire(line)
                     if (call == null) { prose.appendLine(line); continue }
                     flush()
-                    step(Call("$id:call:$index", ids?.optString(calls++).orEmpty(), call.groupValues[1], call.groupValues[2], message), message)
+                    blocks += Call("$id:call:$index", ids?.optString(calls++).orEmpty(), call.groupValues[1], call.groupValues[2], message)
                 }
                 flush()
             }
@@ -114,12 +106,11 @@ fun blocks(messages: List<JSONObject>): List<Block> {
                 val text = role + message.optString("text")
                 if (text == model) continue
                 model = text
-                close(); blocks += Prose(id, role, message.optString("text"), message)
+                blocks += Prose(id, role, message.optString("text"), message)
             }
-            else -> { close(); blocks += Prose(id, role, message.optString("text"), message) }
+            else -> blocks += Prose(id, role, message.optString("text"), message)
         }
     }
-    close()
     // Mark the text that ends each turn: the last user or assistant text before the user speaks again.
     var turnEnd = true
     for (index in blocks.indices.reversed()) {

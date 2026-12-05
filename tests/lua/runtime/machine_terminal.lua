@@ -36,10 +36,10 @@ test.describe("Remote Terminal Session", function()
   end
 
   local function call(client, method, params)
-    local done, err, result
-    client:request(method, params, nil, function(e, r) done, err, result = true, e, r end)
+    local done, err, result, bytes
+    client:request(method, params, nil, function(e, r, b) done, err, result, bytes = true, e, r, b end)
     wait_until(function() return done end, "No reply to " .. method)
-    return err, result
+    return err, result, bytes
   end
 
   local function connect(path)
@@ -388,6 +388,74 @@ test.describe("Remote Terminal Session", function()
     post("/agent", report)
     test.equal(call(context.owner, "chat.reply", args).code, "not_connected")
     test.equal(call(context.owner, "chat.send", direct).code, "not_connected")
+  end)
+
+  test.it("lets a device switch Pi's model and read the images of its conversation", function(context)
+    local json = require "core.lsp.json"
+    local ep
+    wait_until(function()
+      local f = io.open(USERDIR .. "/machine/agents/" .. context.id .. ".json", "rb")
+      if f then ep = json.decode(f:read("*a")); f:close(); return true end
+    end, "No host agent endpoint")
+    local function post(message)
+      local done, value
+      require("core.http").post(ep.url .. "/agent", "application/json", nil, {body = json.encode(message), decode_json = false,
+        headers = {Authorization = "Bearer " .. ep.token, ["Content-Type"] = "application/json"}, on_done = function(ok, _, body)
+          done, value = true, ok and json.decode(body)
+        end})
+      wait_until(function() return done end, "Host agent request timed out")
+      return test.not_nil(value)
+    end
+    local report = {instance = "phone-pi", receipts = json.array(), tasks = json.array(), capabilities = {transcript = true},
+      model = {provider = "local", id = "fast"}, thinking = "off", models = {
+        {provider = "local", id = "fast", name = "Fast", levels = {"off"}},
+        {provider = "local", id = "deep", name = "Deep", levels = {"off", "high"}}}}
+    post(report)
+    local target = {project = context.project, terminal = context.id}
+    local err, listed = call(context.owner, "pi.models", target)
+    test.is_nil(err)
+    test.same({listed.instance, listed.model.id, listed.thinking, #listed.models}, {"phone-pi", "fast", "off", 2})
+    -- Pi sends its list only when it changes. The Machine keeps the last one.
+    report.models = nil
+    post(report)
+    test.equal(#select(2, call(context.owner, "pi.models", target)).models, 2)
+
+    local failure, switched
+    require("core").add_thread(function()
+      failure, switched = call(context.owner, "pi.configure", {project = context.project, terminal = context.id,
+        instance = "phone-pi", provider = "local", model = "deep", thinking = "high"})
+    end)
+    local command
+    wait_until(function()
+      for _, c in ipairs(post(report).commands) do if c.action == "configure" then command = c end end
+      return command
+    end, "Pi did not receive the model change")
+    test.same({command.instance, command.provider, command.model, command.thinking}, {"phone-pi", "local", "deep", "high"})
+    report.receipts = {{id = command.id, status = "accepted"}}
+    post(report)
+    wait_until(function() return failure or switched end, "No receipt for the model change")
+    test.is_nil(failure)
+    test.equal(call(context.owner, "pi.configure", {project = context.project, terminal = context.id, instance = "phone-pi",
+      thinking = "loud"}).code, "invalid_request")
+
+    -- A transcript read for a device asks Pi for image names. The Machine serves the images that Pi saved.
+    require("core").add_thread(function()
+      call(context.owner, "agent_transcript", {project = context.project, terminal = context.id, format = "json", images = true})
+    end)
+    local query
+    wait_until(function() query = post(report).transcript_requests[1]; return query end, "Pi did not receive the read")
+    test.equal(query.options.images, true)
+    require("core.common").mkdirp(USERDIR .. "/machine/images")
+    local file = assert(io.open(USERDIR .. "/machine/images/session-shot-0.png", "wb"))
+    file:write("\137PNG"); file:close()
+    local image_error, _, bytes = call(context.owner, "pi.image", {project = context.project, terminal = context.id,
+      name = "session-shot-0.png"})
+    test.is_nil(image_error)
+    test.equal(bytes, "\137PNG")
+    for _, name in ipairs({"../mcp.json", "missing.png", ".."}) do
+      test.ok(call(context.owner, "pi.image", {project = context.project, terminal = context.id, name = name}), name)
+    end
+    os.remove(USERDIR .. "/machine/images/session-shot-0.png")
   end)
 
   test.it("keeps the shell when a device closes it while another device shows it", function(context)

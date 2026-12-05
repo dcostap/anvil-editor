@@ -39,6 +39,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.res.painterResource
@@ -86,7 +90,11 @@ import android.content.ClipData
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import org.json.JSONObject
-import java.util.UUID
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
+import androidx.core.content.IntentCompat
+import androidx.lifecycle.lifecycleScope
 
 class MainActivity : ComponentActivity() {
     private lateinit var swarm: Swarm
@@ -95,14 +103,34 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         swarm = Swarm(this)
+        if (savedInstanceState == null) receive(intent)
         setContent {
-            MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme(
-                primary = Color(0xFF214BE2), background = Color(0xFFF4F4F6), surface = Color(0xFFFCFCFD),
-                surfaceContainer = Color(0xFFF0F0F2), outlineVariant = Color(0xFFE1E1E5),
-                onSurface = Color(0xFF151519), onSurfaceVariant = Color(0xFF646470),
-            )) {
+            MaterialTheme(colorScheme = if (isSystemInDarkTheme()) DarkColors else LightColors) {
                 Companion(swarm)
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        receive(intent)
+    }
+
+    // Another app shared text, photos or files. They wait on home until the user picks a Pi session.
+    internal fun receive(intent: Intent?) {
+        val action = intent?.action
+        if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return
+        val uris = if (action == Intent.ACTION_SEND_MULTIPLE) IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
+            else listOfNotNull(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java))
+        val text = listOfNotNull(intent.getStringExtra(Intent.EXTRA_SUBJECT), intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString())
+            .filter { it.isNotBlank() }.distinct().joinToString("\n\n")
+        lifecycleScope.launch {
+            val problems = mutableListOf<String>()
+            val files = uris.mapNotNull { uri ->
+                try { attachment(uri) } catch (e: Exception) { problems += e.message ?: "Cannot read a shared file"; null }
+            }
+            if (text.isNotBlank() || files.isNotEmpty()) swarm.shared = Shared(text, files)
+            problems.firstOrNull()?.let { Toast.makeText(this@MainActivity, it, Toast.LENGTH_LONG).show() }
         }
     }
 
@@ -123,10 +151,34 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+// Neutral greys with one blue, the same in both themes. Material's defaults tint every surface purple.
+private val LightColors = lightColorScheme(
+    primary = Color(0xFF214BE2), onPrimary = Color.White, primaryContainer = Color(0xFFDCE3FF), onPrimaryContainer = Color(0xFF0A2178),
+    secondaryContainer = Color(0xFFE6E8F0), onSecondaryContainer = Color(0xFF1B1E2B), tertiaryContainer = Color(0xFFFFF0BF),
+    background = Color(0xFFF4F4F6), onBackground = Color(0xFF151519), surface = Color(0xFFFCFCFD), onSurface = Color(0xFF151519),
+    onSurfaceVariant = Color(0xFF646470), surfaceContainerLowest = Color.White, surfaceContainerLow = Color(0xFFF7F7F9),
+    surfaceContainer = Color(0xFFF0F0F2), surfaceContainerHigh = Color(0xFFEAEAED), surfaceContainerHighest = Color(0xFFE3E3E7),
+    surfaceVariant = Color(0xFFE8E8EC), outline = Color(0xFF9A9AA4), outlineVariant = Color(0xFFE1E1E5),
+    error = Color(0xFFC0362C), onError = Color.White, errorContainer = Color(0xFFFCE4E1), onErrorContainer = Color(0xFF5C1610),
+    inverseSurface = Color(0xFF2A2A30), inverseOnSurface = Color(0xFFF2F2F5), inversePrimary = Color(0xFF9DB2FF),
+)
+
+private val DarkColors = darkColorScheme(
+    primary = Color(0xFF8FA8FF), onPrimary = Color(0xFF0B1A52), primaryContainer = Color(0xFF25356E), onPrimaryContainer = Color(0xFFDCE3FF),
+    secondaryContainer = Color(0xFF2A2D38), onSecondaryContainer = Color(0xFFE2E4EE), tertiaryContainer = Color(0xFF4A3F14),
+    background = Color(0xFF0E0E11), onBackground = Color(0xFFECECF1), surface = Color(0xFF151518), onSurface = Color(0xFFECECF1),
+    onSurfaceVariant = Color(0xFFA1A1AC), surfaceContainerLowest = Color(0xFF0B0B0D), surfaceContainerLow = Color(0xFF1A1A1E),
+    surfaceContainer = Color(0xFF1F1F24), surfaceContainerHigh = Color(0xFF28282E), surfaceContainerHighest = Color(0xFF313138),
+    surfaceVariant = Color(0xFF2A2A30), outline = Color(0xFF6E6E78), outlineVariant = Color(0xFF2E2E35),
+    error = Color(0xFFF2A49C), onError = Color(0xFF5C1610), errorContainer = Color(0xFF3D1A17), onErrorContainer = Color(0xFFFCDAD5),
+    inverseSurface = Color(0xFFECECF1), inverseOnSurface = Color(0xFF1F1F24), inversePrimary = Color(0xFF214BE2),
+)
+
 private sealed interface Screen {
     data object Machines : Screen
     data object Pair : Screen
-    data class Chat(val link: MachineLink, val project: Project, val terminal: Terminal) : Screen
+    // `incoming` is what another app shared, when the user picked this session for it.
+    data class Chat(val link: MachineLink, val project: Project, val terminal: Terminal, val incoming: Shared? = null) : Screen
     data class Folder(val link: MachineLink, val path: String, val name: String) : Screen
     data class Note(val note: io.github.dcostap.anvil.Note) : Screen
 }
@@ -140,6 +192,10 @@ private fun Companion(swarm: Swarm) {
     val back: () -> Unit = { forward = false; stack.removeAt(stack.lastIndex) }
     val open: (Screen) -> Unit = { forward = true; stack.add(it) }
     BackHandler(stack.size > 1, back)
+    // A share goes to home, where the user picks the Pi session that gets it.
+    LaunchedEffect(swarm.shared) {
+        if (swarm.shared != null && stack.size > 1) { forward = false; stack.removeRange(1, stack.size) }
+    }
     val shown = stack.last()
     var folds by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     val home = @Composable {
@@ -147,7 +203,7 @@ private fun Companion(swarm: Swarm) {
             selected = (shown as? Screen.Chat)?.let { it.link to it.terminal.id }, pair = { open(Screen.Pair) },
             files = { link, project -> open(Screen.Folder(link, project.path, project.name)) },
             chat = { link, project, terminal ->
-                val next = Screen.Chat(link, project, terminal)
+                val next = Screen.Chat(link, project, terminal, swarm.shared)
                 if (shown is Screen.Chat) stack[stack.lastIndex] = next else open(next)
             })
     }
@@ -165,9 +221,13 @@ private fun Companion(swarm: Swarm) {
                 Row {
                     if (wide) Box(Modifier.weight(0.35f)) { home() }
                     Box(Modifier.weight(0.65f)) { key(screen.link, screen.terminal.id) {
-                        ConversationScreen(screen.link, screen.project, screen.terminal, back) {
+                        ConversationScreen(screen.link, screen.project, screen.terminal, back, files = {
                             open(Screen.Folder(screen.link, screen.project.path, screen.project.name))
-                        }
+                        }, incoming = screen.incoming, took = {
+                            swarm.shared = null
+                            val index = stack.indexOf(screen)
+                            if (index >= 0) stack[index] = screen.copy(incoming = null)
+                        })
                     } }
                 }
             }
@@ -230,9 +290,7 @@ private fun MachinesScreen(swarm: Swarm, folds: List<String>, toggle: (String) -
     // Interrupts the Terminal's current Pi conversation. Pi keeps its Terminal Session.
     fun stop(link: MachineLink, project: Project, terminal: Terminal) = scope.launch {
         try {
-            val target = JSONObject().put("project", project.path).put("terminal", terminal.id)
-            val read = JSONObject(link.call("agent_read", JSONObject(target.toString()).put("include_activity", false)).bytes.toString(Charsets.UTF_8))
-            link.call("agent_interrupt", target.put("instance", read.getString("instance")).put("request_id", UUID.randomUUID().toString()))
+            link.interrupt(project.path, terminal.id)
             tell("Stopped ${terminal.displayTitle}")
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { tell(e.message ?: "Pi did not stop") }
@@ -253,33 +311,50 @@ private fun MachinesScreen(swarm: Swarm, folds: List<String>, toggle: (String) -
     ) { padding ->
         LazyColumn(Modifier.padding(padding).fillMaxSize().clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
             .background(colors.surface), contentPadding = PaddingValues(vertical = 10.dp)) {
+            swarm.shared?.let { shared -> item(key = "shared") { SharedBanner(shared, listMotion()) { swarm.shared = null } } }
             if (sections.isEmpty()) item { Button(onClick = pair, modifier = Modifier.padding(18.dp)) { Text("Pair a Machine") } }
             for ((link, section) in sections) {
                 val offline = link.state as? LinkState.Offline
                 if (offline != null && section.projects.isEmpty()) { item(key = "offline:${link.record.machine}") { OfflineMachine(link, offline, listMotion()) }; continue }
-                if (sections.size > 1 || link.state != LinkState.Online) item(key = "machine:${link.record.machine}") { MachineLine(link, listMotion()) }
-                if (section.loading) item { ProjectSkeleton(folders = false) }
-                section.error?.let { item { Text(it, color = colors.error) } }
-                if (section.empty) item { EmptyProjects(link) }
-                for (project in section.projects.sortedByDescending { it.scratch }) {
-                    val id = "${link.record.machine}/${project.path}"
-                    val collapsed = id in folds
-                    item(key = "project:$id") { ProjectHeader(project, collapsed, listMotion(), { menu = Menu(link, project) }) {
-                        if (project.terminals.isEmpty()) files(link, project) else toggle(id)
-                    } }
-                    if (collapsed) continue
-                    // Snoozed sessions fold at the end of the Project, as on the desktop.
-                    val groups = project.terminals.groupBy { if (it.snoozedUntil > now) "Snoozed" else it.ageGroup(now) }
-                    for (group in listOf("", "Older than a week", "Older than a month", "Snoozed")) {
-                        val terminals = groups[group] ?: continue
-                        if (group.isNotEmpty()) {
-                            val groupId = "age:$group:$id"
-                            item(key = groupId) { FoldLine(group, groupId !in folds, terminals.size, listMotion().padding(start = 24.dp)) { toggle(groupId) } }
-                            if (groupId !in folds) continue
-                        }
-                        items(terminals, key = { "terminal:${link.record.machine}/${it.id}" }) { terminal ->
-                            TerminalRow(terminal, now, selected == (link to terminal.id), listMotion(),
-                                { menu = Menu(link, project, terminal) }) { open(link, project, terminal) }
+                if (sections.size > 1 || link.state != LinkState.Online) item(key = "machine:${link.record.machine}") {
+                    MachineLine(link, listMotion(), stale = section.projects.isNotEmpty())
+                }
+                if (section.loading) item(key = "loading:${link.record.machine}") { ProjectSkeleton(folders = false) }
+                section.error?.let { item(key = "error:${link.record.machine}") { Notice(it, listMotion().padding(horizontal = 14.dp, vertical = 6.dp)) } }
+                if (section.empty) item(key = "empty:${link.record.machine}") { EmptyProjects(link) }
+                // The Projects that desktop Windows show, or that run Terminals, come first, as on the desktop. The
+                // others fold by their last activity.
+                val (shownProjects, idle) = section.projects.partition { it.scratch || it.loaded || it.terminals.isNotEmpty() }
+                val buckets = idle.groupBy { it.ageBucket(now) }
+                val groups = listOf(Triple("", "", shownProjects.sortedByDescending { it.scratch })) +
+                    PROJECT_GROUPS.mapNotNull { (bucket, label) -> buckets[bucket]?.let { Triple(bucket, label, it.sortedByDescending { p -> p.lastActivity }) } }
+                for ((bucket, label, members) in groups) {
+                    // A group of idle Projects opens when its key is in `folds`.
+                    val groupId = "projects:$bucket:${link.record.machine}"
+                    if (bucket.isNotEmpty()) {
+                        item(key = groupId) { FoldLine(label, groupId !in folds, members.size, listMotion()) { toggle(groupId) } }
+                        if (groupId !in folds) continue
+                    }
+                    for (project in members) {
+                        val id = "${link.record.machine}/${project.path}"
+                        val collapsed = id in folds
+                        item(key = "project:$id") { ProjectHeader(project, collapsed, listMotion(), { menu = Menu(link, project) }) {
+                            if (project.terminals.isEmpty()) files(link, project) else toggle(id)
+                        } }
+                        if (collapsed) continue
+                        // Snoozed sessions fold at the end of the Project, as on the desktop.
+                        val ages = project.terminals.groupBy { if (it.snoozedUntil > now) "Snoozed" else it.ageGroup(now) }
+                        for (age in listOf("", "Older than a week", "Older than a month", "Snoozed")) {
+                            val terminals = ages[age] ?: continue
+                            if (age.isNotEmpty()) {
+                                val ageId = "age:$age:$id"
+                                item(key = ageId) { FoldLine(age, ageId !in folds, terminals.size, listMotion().padding(start = 24.dp)) { toggle(ageId) } }
+                                if (ageId !in folds) continue
+                            }
+                            items(terminals, key = { "terminal:$id/${it.id}" }) { terminal ->
+                                TerminalRow(terminal, now, selected == (link to terminal.id), listMotion(),
+                                    { menu = Menu(link, project, terminal) }) { open(link, project, terminal) }
+                            }
                         }
                     }
                 }
@@ -320,22 +395,125 @@ private fun MachinesScreen(swarm: Swarm, folds: List<String>, toggle: (String) -
             }
         })
     }
-    if (projectsOpen) ModalBottomSheet(onDismissRequest = { projectsOpen = false }, containerColor = colors.surface) {
-        LazyColumn(contentPadding = PaddingValues(bottom = 16.dp)) {
-            for ((link, section) in sections) {
-                item { MachineLine(link) }
-                if (section.loading) item { ProjectSkeleton(folders = true) }
-                section.error?.let { item { Text(it, color = colors.error) } }
-                if (section.empty) item { EmptyProjects(link) }
-                items(section.projects) { project -> ProjectRow(project) { projectsOpen = false; files(link, project) } }
+    if (projectsOpen) ProjectPicker(sections, now, { projectsOpen = false }) { link, project -> projectsOpen = false; files(link, project) }
+}
+
+// All Projects of all Machines, the most recent first, with a search field that filters them by name and path.
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ProjectPicker(sections: List<Pair<MachineLink, Overview>>, now: Long, dismiss: () -> Unit, open: (MachineLink, Project) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    var query by remember { mutableStateOf("") }
+    ModalBottomSheet(onDismissRequest = dismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = colors.surface) {
+        SearchField(query, { query = it }, "Search projects", Modifier.testTag("project search"))
+        val found = sections.map { (link, section) -> Triple(link, section, section.projects.matching(query)) }
+        LazyColumn(Modifier.fillMaxWidth().fillMaxHeight(0.9f), contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp)) {
+            for ((link, section, projects) in found) {
+                if (sections.size > 1 || link.state != LinkState.Online) item(key = "machine:${link.record.machine}") { MachineLine(link, stale = section.projects.isNotEmpty()) }
+                if (section.loading) item(key = "loading:${link.record.machine}") { ProjectSkeleton(folders = true) }
+                section.error?.let { item(key = "error:${link.record.machine}") { Notice(it, Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) } }
+                if (section.empty) item(key = "empty:${link.record.machine}") { EmptyProjects(link) }
+                items(projects, key = { "${link.record.machine}/${it.path}" }) { project -> ProjectRow(project, now, listMotion()) { open(link, project) } }
+            }
+            if (query.isNotBlank() && found.all { it.third.isEmpty() }) item(key = "none") {
+                Text("No projects match “${query.trim()}”", Modifier.fillMaxWidth().padding(24.dp), color = colors.onSurfaceVariant,
+                    textAlign = TextAlign.Center)
             }
         }
     }
 }
 
+// A search field at the top of a picker. A cross clears it.
+@Composable
+fun SearchField(query: String, change: (String) -> Unit, placeholder: String, modifier: Modifier = Modifier) {
+    val colors = MaterialTheme.colorScheme
+    Row(Modifier.padding(horizontal = 16.dp).fillMaxWidth().background(colors.surfaceContainer, RoundedCornerShape(14.dp))
+        .padding(start = 14.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Icon(painterResource(R.drawable.ic_search), null, Modifier.size(18.dp), tint = colors.onSurfaceVariant)
+        BasicTextField(query, change, modifier.weight(1f).padding(vertical = 13.dp), singleLine = true,
+            textStyle = LocalTextStyle.current.copy(color = colors.onSurface, fontSize = 16.sp), cursorBrush = SolidColor(colors.primary),
+            decorationBox = { field ->
+                if (query.isEmpty()) Text(placeholder, color = colors.onSurfaceVariant, fontSize = 16.sp)
+                field()
+            })
+        AnimatedVisibility(query.isNotEmpty(), enter = fadeIn(tween(120)), exit = fadeOut(tween(120))) {
+            IconButton(onClick = { change("") }, Modifier.size(36.dp)) {
+                Icon(painterResource(R.drawable.ic_close), "Clear", Modifier.size(16.dp), tint = colors.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+// The Projects that match `query`, best first: a name that starts with it, a name that holds it, a name that holds its
+// letters in order, then a path that holds it. Projects that match equally show the most recent first. Without a
+// query, Scratch comes first.
+private fun List<Project>.matching(query: String): List<Project> {
+    val q = query.trim().lowercase()
+    if (q.isEmpty()) return sortedWith(compareByDescending<Project> { it.scratch }.thenByDescending { it.lastActivity })
+    fun rank(project: Project): Int? {
+        val name = project.name.lowercase()
+        return when {
+            name.startsWith(q) -> 0
+            q in name -> 1
+            name.containsInOrder(q) -> 2
+            q in project.path.lowercase() -> 3
+            else -> null
+        }
+    }
+    return mapNotNull { project -> rank(project)?.let { it to project } }
+        .sortedWith(compareBy<kotlin.Pair<Int, Project>> { it.first }.thenByDescending { it.second.lastActivity }).map { it.second }
+}
+
+fun String.containsInOrder(letters: String): Boolean {
+    var at = 0
+    for (letter in letters) { at = indexOf(letter, at); if (at < 0) return false; at++ }
+    return true
+}
+
+// Idle Projects fold into these groups by their last activity, as on the desktop Sidebar.
+private val PROJECT_GROUPS = listOf("week" to "Last week", "month" to "Last month", "older" to "Older")
+
+private fun Project.ageBucket(now: Long): String {
+    val activity = lastActivity
+    return when {
+        activity <= 0 -> "older"
+        now - activity < 7 * DAY -> "week"
+        now - activity < 30 * DAY -> "month"
+        else -> "older"
+    }
+}
+
+// "now", "5m", "3h", "2d", "3w", "4mo" or "2y", or null without a time.
+private fun age(since: Long, now: Long): String? {
+    if (since <= 0) return null
+    val s = (now - since).coerceAtLeast(0)
+    return when { s < 60 -> "now"; s < 3600 -> "${s / 60}m"; s < DAY -> "${s / 3600}h"; s < 7 * DAY -> "${s / DAY}d"
+        s < 30 * DAY -> "${s / (7 * DAY)}w"; s < 365 * DAY -> "${s / (30 * DAY)}mo"; else -> "${s / (365 * DAY)}y" }
+}
+
+// What another app shared, until the user taps a Pi session for it.
+@Composable
+private fun SharedBanner(shared: Shared, modifier: Modifier, cancel: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val count = shared.attachments.size
+    val what = when {
+        count == 0 -> "the text"
+        shared.attachments.all { it.image } -> if (count == 1) "the photo" else "$count photos"
+        else -> if (count == 1) "the file" else "$count files"
+    }
+    Row(modifier.padding(horizontal = 12.dp, vertical = 6.dp).fillMaxWidth().background(colors.primaryContainer, RoundedCornerShape(16.dp))
+        .padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("Tap a Pi session to send $what", Modifier.weight(1f).padding(vertical = 10.dp), color = colors.onPrimaryContainer,
+            fontSize = 14.sp, fontWeight = FontWeight.Medium)
+        TextButton(onClick = cancel) { Text("Cancel") }
+    }
+}
+
 @Composable
 private fun EmptyProjects(link: MachineLink) {
-    Text("No projects on ${link.record.host}", Modifier.padding(18.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Text("No projects on ${link.record.name}", Modifier.padding(18.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 @Composable
@@ -357,29 +535,49 @@ private fun ProjectSkeleton(folders: Boolean) {
     }
 }
 
+// A Project in the picker: its badge, its name, its folder and the time of its last activity.
 @Composable
-private fun ProjectRow(project: Project, open: () -> Unit) {
-    Row(Modifier.fillMaxWidth().press(onClick = open).semantics { contentDescription = "Open files in ${project.name}" }.padding(horizontal = 18.dp, vertical = 13.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(painterResource(R.drawable.ic_folder), null, Modifier.size(19.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(project.name, fontSize = 16.sp)
+private fun ProjectRow(project: Project, now: Long, modifier: Modifier = Modifier, open: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Row(modifier.fillMaxWidth().press(onClick = open).semantics(mergeDescendants = true) { contentDescription = "Open files in ${project.name}" }
+        .padding(horizontal = 18.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        ProjectBadge(project, 30.dp)
+        Column(Modifier.weight(1f)) {
+            Text(project.name, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (!project.scratch) Text(project.path, color = colors.onSurfaceVariant, fontSize = 12.5.sp, lineHeight = 16.sp,
+                maxLines = 1, overflow = TextOverflow.StartEllipsis)
+        }
+        if (project.loaded || project.terminals.isNotEmpty()) Box(Modifier.size(6.dp).background(colors.primary, CircleShape))
+        age(project.lastActivity, now)?.let { Text(it, color = colors.onSurfaceVariant, fontSize = 12.5.sp) }
     }
 }
 
-// A Machine's name with a dot for its link: green online, grey while it connects, red while it cannot connect.
+// A Machine's name with a dot for its link: green online, grey while it connects, red while it cannot connect. With
+// `stale`, the list below is the last one that the Machine sent.
 @Composable
-private fun MachineLine(link: MachineLink, modifier: Modifier = Modifier) {
+private fun MachineLine(link: MachineLink, modifier: Modifier = Modifier, stale: Boolean = false) {
     val colors = MaterialTheme.colorScheme
-    val (dot, word) = when (val state = link.state) {
-        LinkState.Online -> Color(0xFF34A853) to null
-        LinkState.Connecting -> colors.outline to "Connecting"
-        is LinkState.Offline -> colors.error to (state.reason ?: "Offline")
-    }
+    val state = link.state
+    val dot by animateColorAsState(when (state) {
+        LinkState.Online -> Color(0xFF34A853)
+        LinkState.Connecting -> colors.outline
+        is LinkState.Offline -> colors.error
+    }, tween(200), label = "dot")
     Row(modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Box(Modifier.size(8.dp).background(dot, CircleShape))
         Text(link.record.name, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-        word?.let { Text(it, color = colors.onSurfaceVariant, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        val moving = LocalTextStyle.current.copy(brush = shimmer(colors.onSurfaceVariant))
+        when (state) {
+            LinkState.Online -> {}
+            LinkState.Connecting -> Text(if (stale) "Reconnecting" else "Connecting", style = moving, fontSize = 14.sp, maxLines = 1)
+            is LinkState.Offline -> {
+                Text(state.reason ?: "Offline", Modifier.weight(1f, fill = false), color = colors.onSurfaceVariant, fontSize = 14.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("Retrying", style = moving, fontSize = 14.sp, maxLines = 1)
+            }
+        }
     }
 }
 
@@ -455,13 +653,16 @@ private fun overview(link: MachineLink): Overview {
     var error by remember(link) { mutableStateOf<String?>(null) }
     // The Machine sends no change events for Terminal Sessions, so the screen lists them again every 2 seconds,
     // as the desktop does.
+    // A lost connection is no error here: the Machine's line says that the link connects again, and the last list
+    // stays.
     LaunchedEffect(link, link.state) {
+        error = null
         while (link.state == LinkState.Online) {
             try {
                 projects = link.overview()
                 error = null
             } catch (e: MachineError) {
-                error = e.message
+                if (e.code != "offline" && e.code != "disconnected") error = e.message
             }
             delay(2000)
         }
@@ -489,16 +690,9 @@ private val badgeColors = listOf(Color(0xffaf4f52), Color(0xff40865c), Color(0xf
 @Composable
 private fun ProjectHeader(project: Project, collapsed: Boolean, modifier: Modifier, longClick: () -> Unit, click: () -> Unit) {
     if (project.scratch) { FoldLine("Scratch", collapsed, null, modifier, longClick, click); return }
-    val color = remember(project.name) {
-        val hash = project.name.toByteArray().fold(0) { n, b -> (n * 31 + (b.toInt() and 255)) % 65521 }
-        badgeColors[hash % badgeColors.size]
-    }
     Row(modifier.fillMaxWidth().press(onLongClick = longClick, onClick = click).padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(23.dp).background(color.copy(alpha = 0.18f), RoundedCornerShape(6.dp)), contentAlignment = Alignment.Center) {
-            Text(project.name.take(1).uppercase(), color = if (isSystemInDarkTheme()) Color.White else color,
-                fontSize = 14.sp, lineHeight = 17.sp, fontWeight = FontWeight.Bold)
-        }
+        ProjectBadge(project, 23.dp)
         Text(project.name, Modifier.weight(1f), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         AnimatedVisibility(collapsed, enter = fadeIn(tween(160)), exit = fadeOut(tween(120))) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -506,6 +700,19 @@ private fun ProjectHeader(project: Project, collapsed: Boolean, modifier: Modifi
                 Chevron(true, Modifier.size(15.dp))
             }
         }
+    }
+}
+
+// The first letter of the Project's name on a tint that its name picks, as on the desktop Sidebar.
+@Composable
+private fun ProjectBadge(project: Project, size: androidx.compose.ui.unit.Dp) {
+    val color = remember(project.name) {
+        val hash = project.name.toByteArray().fold(0) { n, b -> (n * 31 + (b.toInt() and 255)) % 65521 }
+        badgeColors[hash % badgeColors.size]
+    }
+    Box(Modifier.size(size).background(color.copy(alpha = 0.18f), RoundedCornerShape(size * 0.26f)), contentAlignment = Alignment.Center) {
+        Text(project.name.take(1).uppercase(), color = if (isSystemInDarkTheme()) Color.White else color,
+            fontSize = (size.value * 0.6f).sp, lineHeight = (size.value * 0.74f).sp, fontWeight = FontWeight.Bold)
     }
 }
 
