@@ -91,21 +91,17 @@ local GROUPS_ROWS = 16
 
 ---@param action fun(name: string, ...)
 ---@param collapsed table<string, boolean>? This Window's saved folding state.
----@param restore_folds boolean? Restore saved folds on first selection.
 ---@param snoozes table<string, number>? The Snooze time of each Terminal Session, by its ID.
 ---@param snooze_spans table<string, {from: number, to: number}>? The start and end of each Terminal Session's last
 ---Snooze, by its ID, until the Terminal gets new work after it.
-function SidebarView:new(action, collapsed, seen, restore_folds, snoozes, snooze_spans)
+function SidebarView:new(action, collapsed, seen, snoozes, snooze_spans)
   self.action, self.rows, self.scroll, self.bottom_scroll = action, {}, 0, 0
   self.collapsed = collapsed or {}
-  self.restore_folds = restore_folds == true
   -- When the user last looked at each Terminal Session, by its ID. Every surface shares it.
   self.seen = seen or {}
   -- Every surface shares the Snoozes too.
   self.snoozes = snoozes or {}
   self.snooze_spans = snooze_spans or {}
-  -- The Projects selected at the last layout.
-  self.was_selected = {}
   self.width, self.view_h = 240, 600
   self.main_h, self.bottom_h = 0, 0
   -- The search field's text, caret and selection. `query` is its text.
@@ -810,7 +806,7 @@ function SidebarView:rebuild_rows()
   local m = self:metrics()
   local now = os.time()
   self.built_minute = math.floor(now / 60)
-  local rows, selected_keys = {}, {}
+  local rows = {}
   local area
   local function add(row, height)
     row.h, row.area = height, area
@@ -879,18 +875,6 @@ function SidebarView:rebuild_rows()
     -- Another Window's Project stays collapsed and has no fold key, so it does not toggle.
     local elsewhere = in_other_window(project, window_id)
     local key = not elsewhere and (#panes > 0 or #(project.terminals or {}) > 0) and ("project:" .. project.path) or nil
-    -- A Project expands when it becomes selected, and stays expanded after it loses the selection.
-    if key then
-      if is_selected and not self.was_selected[key] then
-        -- A restored Window keeps its manual fold. Later selections still expand the chosen Project.
-        if (not self.restore_folds or self.selected_once) and self.collapsed[key] then
-          self.collapsed[key] = false
-          self.action("collapsed", key, false)
-        end
-        self.selected_once = true
-      end
-      selected_keys[key] = is_selected or nil
-    end
     local collapsed = elsewhere or key and self:is_collapsed(key, false) or false
     local project_row = {kind = "project", project = project, key = key, collapsed = collapsed, tabs = #panes,
       id_key = "project:" .. project.path, current = is_selected,
@@ -1142,7 +1126,7 @@ function SidebarView:rebuild_rows()
     end
   end
   self.rows, self.main_h, self.bottom_h = rows, main_y, bottom_y
-  self.was_selected, self.cursor = selected_keys, cursor
+  self.cursor = cursor
   self:clamp_scroll()
   -- The list scrolls only to show a new selection or a cursor that moved to another row. Otherwise it keeps the
   -- user's scroll, because the model changes often.

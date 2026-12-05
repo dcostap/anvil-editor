@@ -403,7 +403,7 @@ local function add_surface(id, window)
     end
     core.log_quiet("Sidebar %s dropped: Window=%d row=%s is not in the model (%d rows)", action, id,
       tostring(row_id), #(core.project_sidebar or {}))
-  end, collapsed[id], seen, true, snoozes, snooze_spans)
+  end, collapsed[id], seen, snoozes, snooze_spans)
   surfaces[id] = surface
   core.log_quiet("Sidebar surface created: Window=%d", id)
 end

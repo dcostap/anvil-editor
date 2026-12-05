@@ -281,13 +281,13 @@ At startup, `anvil_sidebar_apply_order` applies that order after the first recen
 
 Run `anvil:project-sidebar`, `anvil:shell-state`, `ui/sidebar_view.lua` and the `restore-order` and `project-reorder` shell probes after changes. Check the `project-sidebar-reorder` render scenario after visual changes. Dormant Projects and Projects in other Windows open when their rows are clicked.
 
-Loaded Projects start expanded unless this Window has a saved manual fold. Another Window's Project stays collapsed. It ignores this Window's saved fold.
+Loaded Projects start expanded unless this Window has a saved manual fold. Selecting a Project does not change its fold. This also applies when the Window selects a replacement after an unload.
 
-A search still lists its Tabs. Other Windows' Projects use 50% opacity and sit above the age groups in the Sidebar's bottom area. Their visible children stay with them.
+Another Window's Project stays collapsed. It ignores this Window's saved fold. A search still lists its Tabs. Other Windows' Projects use 50% opacity and sit above the age groups in the Sidebar's bottom area. Their visible children stay with them.
 
-The Scratch Project is not one of them: it stays first in the main list at full opacity. Selecting a Project expands it and saves that state. It stays expanded after it loses the selection.
+The Scratch Project is not one of them: it stays first in the main list at full opacity.
 
-The first selection in a restored Window keeps its saved fold. Window IDs persist across restart. The saved allocation sequence prevents reuse of a closed Window's folding state. Labels such as "Move to Window 2" and a Project row's "Window 2" do not show the ID. They number the open Windows from 1 in ID order.
+Restored Windows keep their saved folds. Window IDs persist across restart. The saved allocation sequence prevents reuse of a closed Window's folding state. Labels such as "Move to Window 2" and a Project row's "Window 2" do not show the ID. They number the open Windows from 1 in ID order.
 
 Run `anvil:shell-state`, `ui/sidebar_view.lua`, and the `windows-sidebar-layout`, `windows-sidebar-folding`, and `toggle-sidebar` shell probes after changes.
 

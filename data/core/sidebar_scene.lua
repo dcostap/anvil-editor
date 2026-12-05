@@ -101,7 +101,7 @@ function Scene:new(mode)
     agent_since = os.time() - 4 * 60 * 60})
   self.sidebar = SidebarView(function() end,
     {["project:D:/Work/Israel Mallo Mart\u{00ED}nez - ManualSistemas"] = true, ["project:C:/Projects/docs-site"] = true},
-    {}, false,
+    {},
     {c = os.time() + 3 * 60 * 60}, {deepseek = {from = os.time() - 3 * DAY - 25 * MINUTE, to = os.time() - 25 * MINUTE}})
   self.sidebar:set_model(model, 1)
   if mode == "search" then

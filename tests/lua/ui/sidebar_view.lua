@@ -332,6 +332,27 @@ test.describe("Sidebar list actions", function()
     test.equal(#actions, 1)
   end)
 
+  test.it("keeps the replacement Project collapsed after a middle-click unload", function()
+    local actions, action = recorder()
+    local view = SidebarView(action)
+    local a = {row_id=7,id=31,path="C:/A",state="ready",window_id=5,terminals={},
+      panes={active=1,{id="a",name="A.lua"}}}
+    local b = {row_id=9,id=32,path="C:/B",state="ready",window_id=5,terminals={},
+      panes={active=1,{id="b",name="B.lua"}}}
+    view:set_model({a, b, windows={{id=5,selected_project=31}}}, 5)
+    click_fold(view, row_y(view, "project", 2))
+    test.equal(highlighted(view), "A.lua")
+    test.equal(count(view, "tab"), 1)
+    local y = row_y(view, "project", 1)
+    view:on_mouse_pressed("middle", 100, y, 240)
+    view:on_mouse_released("middle", 100, y)
+    -- Replay the shell model after it selects the next loaded Project.
+    view:set_model({b, windows={{id=5,selected_project=32}}}, 5)
+    test.equal(count(view, "tab"), 0, "Automatic selection showed the replacement Project's Tab")
+    test.equal(highlighted(view), "B")
+    test.same(actions, {{"collapsed", "project:C:/B", true}, {"unload", 7}})
+  end)
+
   test.it("highlights each Window's Selected Project and names Projects shown in other Windows", function()
     local model = {
       {row_id=1,id=11,path="C:/A",state="ready",window_id=7,terminals={}},
@@ -420,15 +441,16 @@ test.describe("Sidebar list actions", function()
     test.same(actions, {open, open, open})
     click_fold(view, row_y(view, "project", 2))
     test.equal(count(view, "tab"), 1, "The fold button does not fold the Project")
-    view:set_model(model, 5)
-    test.equal(count(view, "tab"), 1, "A model refresh expands the folded Project")
-    click_fold(view, row_y(view, "project", 2))
-    test.equal(count(view, "tab"), 2, "The fold button does not expand the Project")
-    test.same(actions, {open, open, open, {"collapsed", "project:C:/B", true}, {"collapsed", "project:C:/B", false}})
+    click(view, 60, row_y(view, "project", 2))
     -- The Project row keeps the selection while its Launcher shows.
     model[2].panes.active, model.windows[1].selected_project = nil, 22
     view:set_model(model, 5)
     test.equal(highlighted(view), "B")
+    test.equal(count(view, "tab"), 1, "Selecting the Project opened its fold")
+    click_fold(view, row_y(view, "project", 2))
+    test.equal(count(view, "tab"), 2, "The fold button does not expand the Project")
+    test.same(actions, {open, open, open, {"collapsed", "project:C:/B", true}, open,
+      {"collapsed", "project:C:/B", false}})
     view:on_mouse_pressed("left", 20, row_y(view, "tab", 2))
     test.same(actions[#actions], {"request", "select", "C:/B", {action="focus", pane="b"}})
   end)
@@ -656,7 +678,7 @@ test.describe("Sidebar Window folding", function()
     local actions, action = recorder()
     -- This Window saved A expanded. Another Window's ownership overrides it.
     local saved = {["project:C:/A"]=false}
-    local a = SidebarView(action, saved, nil, true)
+    local a = SidebarView(action, saved)
     a:set_model(model(9), 7)
     test.equal(tabs(a), "pwsh", "Only the Terminal that needs the user shows")
 
@@ -689,7 +711,7 @@ test.describe("Sidebar Window folding", function()
     }
     local saved_a, saved_b = {["project:C:/A"]=false, ["group:older"]=false},
       {["project:C:/A"]=false, ["group:older"]=false}
-    local a, b = SidebarView(function() end, saved_a, nil, true), SidebarView(function() end, saved_b, nil, true)
+    local a, b = SidebarView(function() end, saved_a), SidebarView(function() end, saved_b)
     a:set_model(model, 7); b:set_model(model, 9)
     a:toggle("terminals:month:C:/A", true)
     b:toggle("group:older", false)
@@ -698,13 +720,13 @@ test.describe("Sidebar Window folding", function()
       test.equal(count(b, "terminal"), 0)
       test.equal(count(a, "project"), 2)
       test.equal(count(b, "project"), 1)
-      a = SidebarView(function() end, saved_a, nil, true)
-      b = SidebarView(function() end, saved_b, nil, true)
+      a = SidebarView(function() end, saved_a)
+      b = SidebarView(function() end, saved_b)
       a:set_model(model, 7); b:set_model(model, 9)
     end
   end)
 
-  test.it("keeps each Window's manual folds without folding Projects when selection changes", function()
+  test.it("keeps each Window's manual folds on restore and selection changes", function()
     local model = {
       {row_id=1,id=11,path="C:/A",state="ready",window_id=7,panes={{id="a",name="a.lua"}}},
       {row_id=2,id=22,path="C:/B",state="ready",window_id=9,panes={{id="b",name="b.lua"}}},
@@ -712,7 +734,7 @@ test.describe("Sidebar Window folding", function()
       windows={{id=7,selected_project=11},{id=9,selected_project=22}},
     }
     local saved_a, saved_b = {}, {}
-    local a, b = SidebarView(function() end, saved_a, nil, true), SidebarView(function() end, saved_b, nil, true)
+    local a, b = SidebarView(function() end, saved_a), SidebarView(function() end, saved_b)
     local function tabs(view)
       local names = {}
       for _, row in ipairs(view.rows) do if row.kind == "tab" then names[#names + 1] = row.tab.name end end
@@ -730,8 +752,8 @@ test.describe("Sidebar Window folding", function()
     test.equal(tabs(a), "c.lua")
     test.equal(tabs(b), "")
     -- A fresh frontend restores the manual folds, including the Selected Project's fold.
-    a = SidebarView(function() end, saved_a, nil, true)
-    b = SidebarView(function() end, saved_b, nil, true)
+    a = SidebarView(function() end, saved_a)
+    b = SidebarView(function() end, saved_b)
     a:set_model(model, 7); b:set_model(model, 9)
     test.equal(tabs(a), "c.lua")
     test.equal(tabs(b), "")
@@ -740,7 +762,7 @@ test.describe("Sidebar Window folding", function()
     test.equal(tabs(a), "c.lua", "Changing selection folded another Project")
     model.windows[1].selected_project = 11
     a:set_model(model, 7)
-    test.equal(tabs(a), "a.lua,c.lua", "Selecting the folded Project again did not expand it")
+    test.equal(tabs(a), "c.lua", "Selecting the folded Project again expanded it")
   end)
 end)
 
@@ -920,41 +942,6 @@ test.describe("Sidebar age groups", function()
     test.equal(count(view, "terminal"), 0, "An unloaded Project lists its Terminal Sessions")
     local text = joined(drawn_texts(view, 400, 800))
     test.ok(text:find("2 terminals, 1 busy", 1, true), "The hint is missing: " .. text)
-  end)
-
-  test.it("expands a Project when it becomes selected and keeps it expanded after it loses selection", function()
-    local function model(selected)
-      local function project(id, name)
-        return {row_id=id,id=id,path="C:/" .. name,state="ready",window_id=1,terminals={},
-          panes={active=1,visible=1,{id=name .. "-pane",name=name .. ".lua",group=1}}}
-      end
-      return {project(1, "A"), project(2, "B"), windows={{id=1,selected_project=selected}}}
-    end
-    local actions, action = recorder()
-    local view = SidebarView(action, {["project:C:/A"]=true, ["project:C:/B"]=true})
-    local function shown_tabs()
-      local names = {}
-      for _, row in ipairs(view.rows) do
-        if row.kind == "tab" then names[#names + 1] = row.tab.name end
-      end
-      return table.concat(names, ",")
-    end
-    local function toggle_first()
-      click_fold(view, row_y(view, "project", 1))
-    end
-    view:set_model(model(1), 1)
-    test.equal(shown_tabs(), "A.lua", "The Selected Project does not expand")
-    test.same(actions, {{"collapsed", "project:C:/A", false}}, "The expansion is not saved")
-    -- A collapse while the Project is selected stays after a model update.
-    toggle_first()
-    view:set_model(model(1), 1)
-    test.equal(shown_tabs(), "", "The Selected Project does not stay collapsed")
-    -- B expands when it is selected. A keeps its state when it loses or gets the selection.
-    view:set_model(model(2), 1)
-    test.equal(shown_tabs(), "B.lua")
-    view:set_model(model(1), 1)
-    test.equal(shown_tabs(), "A.lua,B.lua", "A Project folds when it loses the selection")
-    test.same(view.collapsed, {["project:C:/A"]=false, ["project:C:/B"]=false})
   end)
 
   test.it("restores collapsed groups and reports changes for the next Sidebar", function()
@@ -1327,7 +1314,7 @@ test.describe("Sidebar Snoozes", function()
   test.it("holds a Terminal's result and question until its Snooze time, then shows them", function()
     with_clock(function(set_clock)
       local snoozes = {done=start + 20, asks=start + 20, works=start + 20}
-      local view = SidebarView(function() end, {}, {}, false, snoozes)
+      local view = SidebarView(function() end, {}, {}, snoozes)
       view:set_model(model(), 1)
       test.equal(attention(view), "")
       set_clock(start + 19)
@@ -1340,7 +1327,7 @@ test.describe("Sidebar Snoozes", function()
 
   test.it("dims a Terminal with a Snooze and shows the time left", function()
     with_clock(function()
-      local view = SidebarView(function() end, {}, {}, false, {done=start + 2 * 3600 + 30 * 60})
+      local view = SidebarView(function() end, {}, {}, {done=start + 2 * 3600 + 30 * 60})
       view:set_model(model(), 1)
       local texts = drawn_texts(view)
       local done = test.not_nil(find_text(texts, "done"), "The Terminal is missing: " .. joined(texts))
@@ -1354,7 +1341,7 @@ test.describe("Sidebar Snoozes", function()
     with_clock(function(set_clock)
       local actions, action = recorder()
       local seen, snoozes = {}, {done=start + 600}
-      local view = SidebarView(action, {}, seen, false, snoozes)
+      local view = SidebarView(action, {}, seen, snoozes)
       view:set_model(model(2), 1)
       test.same(actions, {})
       test.equal(snoozes.done, start + 600)
@@ -1370,7 +1357,7 @@ test.describe("Sidebar Snoozes", function()
     with_clock(function(set_clock)
       local actions, action = recorder()
       local snoozes, spans = {works=start}, {works={from=start - 12 * 3600, to=start}}
-      local view = SidebarView(action, {}, {}, false, snoozes, spans)
+      local view = SidebarView(action, {}, {}, snoozes, spans)
       set_clock(start + 12 * 60)
       view:set_model(model(), 1)
       test.ok(find_text(drawn_texts(view), "12h · 12m ago"), "The woken Terminal has no Snooze note")
@@ -1407,7 +1394,7 @@ test.describe("Sidebar Snoozes", function()
     with_clock(function()
       local actions, action = recorder()
       local snoozes, spans = {}, {}
-      local view = SidebarView(action, {}, {}, false, snoozes, spans)
+      local view = SidebarView(action, {}, {}, snoozes, spans)
       view:set_model(model(), 1)
       local items = open_menu(view, actions, "done")
       local times
@@ -1452,7 +1439,7 @@ test.describe("Sidebar Snoozes", function()
       local view = SidebarView(function(action, ...)
         if action == "snooze" then return false, "Access denied" end
         if action == "request" then requests[#requests + 1] = {...} end
-      end, {}, {}, false, snoozes)
+      end, {}, {}, snoozes)
       view:set_model(model(), 1)
       local target = {session = "done", pane = "done", path = "C:/P"}
       test.equal(view:set_snooze_until(target, start + 3600), false)
@@ -1468,7 +1455,7 @@ test.describe("Sidebar Snoozes", function()
     with_clock(function()
       local actions, action = recorder()
       local seen = {}
-      local view = SidebarView(action, {}, seen, false, {})
+      local view = SidebarView(action, {}, seen, {})
       view:set_model(model(), 1)
       choose(open_menu(view, actions, "done"), "Mark as Read")
       test.equal(seen.done, start)
@@ -1500,7 +1487,7 @@ test.describe("Sidebar Snoozes", function()
 
   test.it("lists Snoozed Panes in a collapsed Snoozed fold at the end of their Project", function()
     with_clock(function()
-      local view = SidebarView(function() end, {}, {}, false, {done=start + 3600})
+      local view = SidebarView(function() end, {}, {}, {done=start + 3600})
       view:set_model(model(nil, {done=true}), 1)
       test.equal(project_rows(view), "tab:init.lua,tab:asks,tab:works,terminal_group:Snoozed")
       view:on_mouse_pressed("left", 100, row_y(view, "terminal_group", 1, snoozed_fold))
@@ -1510,7 +1497,7 @@ test.describe("Sidebar Snoozes", function()
 
   test.it("shows a question from a Snoozed Pi on the Snoozed fold, also in a collapsed Project", function()
     with_clock(function()
-      local view = SidebarView(function() end, {["project:C:/P"] = true}, {}, false, {asks=start + 3600})
+      local view = SidebarView(function() end, {["project:C:/P"] = true}, {}, {asks=start + 3600})
       view:set_model(model(nil, {asks=true}), 1)
       test.equal(project_rows(view), "tab:done,terminal_group:Snoozed")
       for _, row in ipairs(view.rows) do
@@ -1529,7 +1516,7 @@ test.describe("Sidebar Snoozes", function()
 
   test.it("counts the Terminals that need the user on a collapsed Project, also a Snoozed Pi's question", function()
     with_clock(function()
-      local view = SidebarView(function() end, {["project:C:/P"] = true}, {}, false, {asks=start + 3600})
+      local view = SidebarView(function() end, {["project:C:/P"] = true}, {}, {asks=start + 3600})
       view:set_model(model(nil, {asks=true}), 1)
       local project = test.not_nil(find_row(view, "project", is_p))
       test.same(project.pending, {count = 2, kind = "blocked"})
@@ -1551,7 +1538,7 @@ test.describe("Sidebar Snoozes", function()
       }
       local projects = {{row_id=1,path="C:/P",state="dormant",exists=true,activity=start,terminals=records},
         windows={{id=1,selected_project=0}}}
-      local view = SidebarView(function() end, {}, {}, false, {asks=start + 3600, later=start + 3600})
+      local view = SidebarView(function() end, {}, {}, {asks=start + 3600, later=start + 3600})
       view:set_model(projects, 1)
       local group = test.not_nil(find_row(view, "group"))
       test.ok(group.collapsed)
@@ -1566,7 +1553,7 @@ test.describe("Sidebar Snoozes", function()
     with_clock(function()
       local actions, action = recorder()
       local snoozes = {}
-      local view = SidebarView(action, {}, {}, false, snoozes)
+      local view = SidebarView(action, {}, {}, snoozes)
       view:set_model(model(), 1)
       choose(open_menu(view, actions, "done"), "Snooze", "Custom…")
       test.same(actions[#actions], {"focus"})
@@ -1595,7 +1582,7 @@ test.describe("Sidebar Snoozes", function()
     with_clock(function()
       local actions, action = recorder()
       local snoozes = {}
-      local view = SidebarView(action, {}, {}, false, snoozes)
+      local view = SidebarView(action, {}, {}, snoozes)
       view:set_model(model(), 1)
       view:on_focus(true)
       choose(open_menu(view, actions, "done"), "Snooze", "Custom…")
