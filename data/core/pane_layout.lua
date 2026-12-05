@@ -213,16 +213,13 @@ function layout.divider_at(root, x, y, tolerance)
   end
 end
 
-function layout.resize_divider(root, pane, axis, toward_start, start_edge, end_edge)
+function layout.resize_divider(root, pane, axis, nearest)
   if not is_split(root) then
-    if not is_leaf(root) or root.pane ~= pane then return nil end
-    if toward_start then return start_edge or end_edge end
-    return end_edge or start_edge
+    return is_leaf(root) and root.pane == pane and nearest or nil
   end
-  -- The divider ends the first child's span and starts the second child's span.
-  local divider = root.axis == axis and root
-  return layout.resize_divider(root.a, pane, axis, toward_start, start_edge, divider or end_edge)
-    or layout.resize_divider(root.b, pane, axis, toward_start, divider or start_edge, end_edge)
+  if root.axis == axis then nearest = root end
+  return layout.resize_divider(root.a, pane, axis, nearest)
+    or layout.resize_divider(root.b, pane, axis, nearest)
 end
 
 function layout.resize(node, pointer_position)

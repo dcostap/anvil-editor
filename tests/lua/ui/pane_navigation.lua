@@ -64,19 +64,20 @@ test.describe("Pane navigation and movement", function()
 
   for _, case in ipairs { { "left", "right", "x" }, { "down", "up", "y" } } do
     local before, after, axis = case[1], case[2], case[3]
-    test.it("resizes the middle Pane toward either neighbor on " .. axis, function()
+    test.it("moves one divider back and forth from the middle Pane on " .. axis, function()
       local first = panes.create { factory = factory("first") }
       local middle = panes.split(first, after, { factory = factory("middle") })
       local last = panes.split(middle, after, { factory = factory("last") })
       layout.update_rects(first.group.root, { x = 0, y = 0, w = 600, h = 600 })
       panes.focus(middle)
-      for _, side in ipairs { { before, first }, { after, last } } do
-        local size, neighbor_size = middle.size[axis], side[2].size[axis]
-        test.ok(command.perform("pane:resize_" .. side[1]))
-        test.ok(middle.size[axis] > size)
-        test.ok(side[2].size[axis] < neighbor_size)
-        test.equal(panes.active(), middle)
-      end
+      local outer, active, sibling = first.size[axis], middle.size[axis], last.size[axis]
+      test.ok(command.perform("pane:resize_" .. before))
+      test.equal(first.size[axis], outer)
+      test.ok(middle.size[axis] < active and last.size[axis] > sibling)
+      test.ok(command.perform("pane:resize_" .. after))
+      test.equal(middle.size[axis], active)
+      test.equal(last.size[axis], sibling)
+      test.equal(panes.active(), middle)
     end)
   end
 
