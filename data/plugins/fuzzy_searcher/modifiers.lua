@@ -25,8 +25,8 @@ end
 
 function definitions.sort(value, result)
   value = value:lower()
-  if value ~= "name" and value ~= "size" and value ~= "date" then
-    return "Sort must be name, size, or date"
+  if value ~= "name" and value ~= "path" and value ~= "size" and value ~= "date" then
+    return "Sort must be name, path, size, or date"
   end
   if result.sort and result.sort ~= value then return "Conflicting sort modifiers" end
   result.sort = value
@@ -130,7 +130,7 @@ function modifiers.less(options, a, b)
     if av ~= bv then return av > bv end
   end
   local ap, bp = a.file:lower(), b.file:lower()
-  if sort then
+  if sort and sort ~= "path" then
     local an, bn = ap:match("[^/\\]+$") or ap, bp:match("[^/\\]+$") or bp
     if an ~= bn then return an < bn end
   end

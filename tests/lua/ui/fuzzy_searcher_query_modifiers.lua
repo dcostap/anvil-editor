@@ -43,7 +43,7 @@ test.describe("Fuzzy Searcher query modifiers", function()
     core.projects, core.visited_files = context.projects, context.recents
     system.chdir(context.cwd)
     if context.outside then test.ok(test.remove_tree(context.outside)) end
-    common.rm(context.root, true)
+    test.ok(test.remove_tree(context.root))
   end)
 
   test.it("filters and sorts all matching files before limiting results", function(context)
@@ -81,6 +81,43 @@ test.describe("Fuzzy Searcher query modifiers", function()
       return #picker.results == 1
         and tostring(picker.results[1].file):find("RenderWidget.lua", 1, true) ~= nil
     end), tostring(picker.status))
+  end)
+
+  test.it("sorts File Search by path instead of filename", function(context)
+    local first = "look-iterations" .. PATHSEP .. "01" .. PATHSEP
+    local second = "look-iterations" .. PATHSEP .. "02" .. PATHSEP
+    for _, folder in ipairs { first, second } do
+      write_file(context.root, folder .. "buildings.webp", "fixture")
+      write_file(context.root, folder .. "street.webp", "fixture")
+    end
+    local function files(picker)
+      local paths = {}
+      for i, result in ipairs(picker.results) do paths[i] = result.file end
+      return paths
+    end
+    fuzzy.open("look-iterations/ webp sort:path")
+    local picker = assert(core.fuzzy_searcher_active_view)
+    test.ok(wait_until(function() return picker.status == "4 matches" end), tostring(picker.status))
+    test.same(files(picker), {
+      first .. "buildings.webp", first .. "street.webp", second .. "buildings.webp", second .. "street.webp",
+    })
+    picker.input:set_text("look-iterations/ webp sort:name")
+    test.ok(wait_until(function() return picker.results[2] and picker.results[2].file == second .. "buildings.webp" end),
+      tostring(picker.status))
+    test.same(files(picker), {
+      first .. "buildings.webp", second .. "buildings.webp", first .. "street.webp", second .. "street.webp",
+    })
+  end)
+
+  test.it("sorts Text Search by path, then by line", function(context)
+    local first, second = "01" .. PATHSEP .. "z.txt", "02" .. PATHSEP .. "a.txt"
+    write_file(context.root, first, "needle\nother needle\n")
+    write_file(context.root, second, "needle\n")
+    fuzzy.open("#needle sort:path")
+    local picker = assert(core.fuzzy_searcher_active_view)
+    test.ok(wait_until(function() return picker.status == "3 matches" end), tostring(picker.status))
+    test.same({ picker.results[1].file, picker.results[2].file, picker.results[3].file }, { first, first, second })
+    test.same({ picker.results[1].line, picker.results[2].line, picker.results[3].line }, { 1, 2, 1 })
   end)
 
   test.it("filters Text Search by file size and orders file groups by name", function(context)
@@ -222,6 +259,25 @@ test.describe("Fuzzy Searcher query modifiers", function()
       { "C:\\other\\report2.txt", "C:\\other\\report10.txt" })
   end)
 
+  test.it("requests ascending path order from Everything", function()
+    local request
+    http.get = function(_, params, options)
+      request = params
+      options.on_done(true, nil, { totalResults = 2, results = {
+        { type = "file", path = "C:\\other\\report2", name = "z.txt" },
+        { type = "file", path = "C:\\other\\report10", name = "a.txt" },
+      } })
+    end
+    fuzzy._test.set_everything_state("available")
+    fuzzy.open("@report sort:path")
+    local picker = assert(core.fuzzy_searcher_active_view)
+    test.ok(wait_until(function() return picker.status == "2 matches" end), tostring(picker.status))
+    test.equal(request.sort, "path")
+    test.equal(request.ascending, "1")
+    test.same({ picker.results[1].file, picker.results[2].file },
+      { "C:\\other\\report2\\z.txt", "C:\\other\\report10\\a.txt" })
+  end)
+
   test.it("keeps quoted modifier text literal and preserves modifiers when filling the prompt", function(context)
     write_file(context.root, "literal.txt", "look for size:20m here\n")
     fuzzy.open('sort:name #"size:20m" size:<1k')
@@ -247,7 +303,7 @@ test.describe("Fuzzy Searcher query modifiers", function()
     test.equal(picker.results[1].file, "file.txt")
     picker.input:set_text("sort:unknown")
     test.equal(#picker.results, 0)
-    test.equal(picker.status, "Sort must be name, size, or date")
+    test.equal(picker.status, "Sort must be name, path, size, or date")
     picker.input:set_text("size:")
     test.equal(#picker.results, 0)
     test.equal(picker.status, "Enter a value for size:")

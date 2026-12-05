@@ -127,6 +127,7 @@ Repeated size filters all apply. Size filters exclude folders.
 - `sort:date`: most recently modified first.
 - `sort:size`: largest first. This order excludes folders.
 - `sort:name`: filename order, A–Z. Paths break ties.
+- `sort:path`: full displayed path order, A–Z. This puts `01/z.webp` before `02/a.webp`.
 
 An explicit order replaces fuzzy ranking and the Recent File section.
 Text Search orders file groups first, then their matching lines.
