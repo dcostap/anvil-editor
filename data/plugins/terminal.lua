@@ -411,6 +411,7 @@ function TerminalView:start_session(options)
         -- End runs on a worker. Reopen must not attach to the shell that it is still stopping.
         native_options.wait_for_exit = true
         os.remove(closed_path)
+        require("core.pane_report").set_session_closed(record.session_id, false)
         core.log_quiet("Terminal Session %s restore waits for its ended host", record.session_id)
       end
       -- Only hosts that write `movable` accept a new Project. Others drop the connection.
@@ -3114,6 +3115,7 @@ function TerminalView:on_close(reopen)
     local file, err = io.open(closed_session_path(self.session_id), "wb")
     if file then retained, err = file:close() end
     if retained then
+      require("core.pane_report").set_session_closed(self.session_id, true)
       self:end_session()
       core.log_quiet("Terminal Session %s retained for Reopen Closed Pane", self.session_id)
     else

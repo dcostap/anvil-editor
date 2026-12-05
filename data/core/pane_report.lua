@@ -17,6 +17,19 @@ local TEXT_LIMIT = 16 * 1024 - 1
 local SUSPENDED_INTERVAL = 1
 
 local sent, built_at
+local closed = {}
+
+-- The registry scan can still list a Terminal after its Project writes the Close marker.
+-- Keep the latest changes, up to the number of sessions the scan can list for one Project.
+function pane_report.set_session_closed(id, marked)
+  for i, session in ipairs(closed) do
+    if session == id then table.remove(closed, i); break end
+  end
+  if marked then
+    closed[#closed + 1] = id
+    if #closed > 32 then table.remove(closed, 1) end
+  end
+end
 
 -- The report: one Tab item per Pane in Pane order, each with its Pane Group's one-based index and the time it last
 -- took focus, and `snoozed` for a Snoozed Pane. `active` is the active Pane's position and `visible` the visible Pane
@@ -44,6 +57,7 @@ function pane_report.build()
     end
   end
   if #held > 0 then report.held = held end
+  if #closed > 0 then report.closed = closed end
   local history = pane_history.entries()
   if #history > 0 then report.history = {table.unpack(history)} end
   if fs.machine then report.terminals = require("core.machine_terminal").sessions(fs.machine, fs.roots[1]) end
@@ -59,6 +73,12 @@ function pane_report.publish(suspended, force)
   built_at = now
   local report = pane_report.build()
   local text = common.serialize(report, {sort = true})
+  -- Drop old Close markers before they can displace the Project's other data.
+  while #text > TEXT_LIMIT and report.closed do
+    local tail = {table.unpack(report.closed, math.ceil(#report.closed / 2) + 1)}
+    report.closed = #tail > 0 and tail or nil
+    text = common.serialize(report, {sort = true})
+  end
   -- The oldest Terminal Sessions of a Machine and the oldest Pane History entries go first, so the Tabs still fit.
   local terminals = report.terminals
   while #text > TEXT_LIMIT and terminals and #terminals > 0 do
@@ -82,6 +102,7 @@ end
 
 function pane_report.reset_for_tests()
   sent, built_at = nil, nil
+  closed = {}
 end
 
 return pane_report

@@ -49,6 +49,8 @@ test.describe("Terminal revival", function()
         return status.busy == false and screen_text(view):find("ANVIL_CLOSED_PANE_SCREEN", 1, true)
       end))
       test.ok(panes.close(panes.pane_for_view(view)))
+      local report = require "core.pane_report"
+      test.contains(report.build().closed or {}, id)
       test.ok(require("core.command").perform("core:reopen_last_closed_pane"))
       restored = panes.active().current_view
       test.ok(wait_for(restored, function()
@@ -57,6 +59,7 @@ test.describe("Terminal revival", function()
           and text:find("ANVIL_CLOSED_PANE_SCREEN", 1, true)
       end), "Reopen lost the Terminal screen: " .. screen_text(restored))
       test.equal(restored.session_id, id)
+      for _, closed in ipairs(report.build().closed or {}) do test.not_ok(closed == id) end
       test.ok(restored:write_input("echo ANVIL_REOPENED_PANE_INPUT\r"))
       test.ok(wait_for(restored, function()
         return screen_text(restored):find("ANVIL_REOPENED_PANE_INPUT", 1, true)

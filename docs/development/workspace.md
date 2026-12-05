@@ -44,6 +44,8 @@ Mouse entry does not select a button. Run `ui/project_launcher.lua` after change
 
 ## Sidebar rows and menus
 
+When a Pane closes, its Project reports the local Terminal Sessions it kept for Reopen Closed Pane. The Sidebar skips their old scan records, including records for Terminals from the Pane's history. A detached Terminal without a Close marker stays in the list.
+
 A Terminal without that icon shows the Terminal View's icon. Terminal Tabs have no status dot. A Sidebar Tab's name that does not fit wraps onto a second line, which ends with an ellipsis when the name is still too long.
 
 The icon, the attention dot and the note stay on the first line. The row grows by one line. The Project Sidebar marks only an Unread Result or an agent that waits for an answer.

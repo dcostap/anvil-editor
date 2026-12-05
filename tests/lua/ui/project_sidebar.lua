@@ -54,6 +54,17 @@ test.describe("Project Sidebar snapshots", function()
     test.equal(machine.terminals[1].agent_state, "working")
     test.equal(#a.terminals, 0)
   end)
+  test.it("does not show closed Terminal Sessions while the scan still lists them", function()
+    test.ok(core.request_project_sidebar())
+    core.on_event("projectsidebar", [[return {revision=1,offset=0,next=4,total=4,items={
+      {kind="project",row_id=1,path="C:/A",state="ready",panes="{closed={'pull','pi'},{id='notes'}}"},
+      {kind="terminal",row_id=1,id="pull"}, {kind="terminal",row_id=1,id="pi"},
+      {kind="terminal",row_id=1,id="detached"}
+    }}]])
+    local sessions = core.project_sidebar[1].terminals
+    test.equal(#sessions, 1)
+    test.equal(sessions[1].id, "detached")
+  end)
   test.it("does not combine pages from different model revisions", function()
     test.ok(core.request_project_sidebar())
     core.on_event("projectsidebar", [[return {revision=1,offset=0,next=1,total=2,items={

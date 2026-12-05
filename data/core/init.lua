@@ -2688,7 +2688,7 @@ function core.on_event(type, ...)
       request.offset = page.next
       if not system.request_project_sidebar(page.next) then core.project_sidebar_request = nil end
     else
-      local projects, by_id = {}, {}
+      local projects, by_id, closed = {}, {}, {}
       for _, item in ipairs(request.items) do
         if item.kind == "project" then
           item.terminals = {}
@@ -2697,8 +2697,13 @@ function core.on_event(type, ...)
             and load("return " .. item.panes, "=Pane report", "t", {})
           local panes_ok, panes = pcall(panes_chunk or function() return {} end)
           item.panes = panes_ok and _G.type(panes) == "table" and panes or {}
+          if _G.type(item.panes.closed) == "table" then
+            closed[item.row_id] = {}
+            for _, id in ipairs(item.panes.closed) do closed[item.row_id][id] = true end
+          end
           projects[#projects + 1], by_id[item.row_id] = item, item
-        elseif item.kind == "terminal" and by_id[item.row_id] then
+        elseif item.kind == "terminal" and by_id[item.row_id]
+          and not (closed[item.row_id] and closed[item.row_id][item.id]) then
           local terminals = by_id[item.row_id].terminals
           terminals[#terminals + 1] = item
         end
