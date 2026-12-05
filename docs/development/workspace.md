@@ -4,7 +4,7 @@ The native Windows shell owns single-instance launch routing. Set `config.single
 
 ## Resize a split
 
-Drag a divider, or press Ctrl+Alt+Arrow to move it in the arrow's direction. The shortcut moves the innermost matching divider around the active Pane by 5% of that split's width or height. Focus stays in the same Pane.
+Drag a divider, or press Ctrl+Alt+Arrow to move it in the arrow's direction. In a middle Pane, Left moves the left divider and Right moves the right divider. Up and Down work the same way. At an outer edge, the shortcut moves the opposite divider instead. Each press moves the divider by 5% of its split's width or height. Focus stays in the same Pane.
 
 ## Pane History and focus replacement
 

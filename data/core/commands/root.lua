@@ -270,7 +270,7 @@ for _, direction in ipairs { "left", "right", "up", "down" } do
   local step = (direction == "left" or direction == "up") and -0.05 or 0.05
   command.add(function()
     local pane = panes.active()
-    local divider = pane and layout.resize_divider(pane.group.root, pane, axis)
+    local divider = pane and layout.resize_divider(pane.group.root, pane, axis, step < 0)
     return divider ~= nil and divider.rect ~= nil, divider
   end, {
     ["pane:resize_" .. direction] = command.palette(function(divider)

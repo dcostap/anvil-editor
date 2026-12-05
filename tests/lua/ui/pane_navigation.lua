@@ -62,6 +62,24 @@ test.describe("Pane navigation and movement", function()
     test.equal(panes.active(), bottom)
   end)
 
+  for _, case in ipairs { { "left", "right", "x" }, { "down", "up", "y" } } do
+    local before, after, axis = case[1], case[2], case[3]
+    test.it("resizes the middle Pane toward either neighbor on " .. axis, function()
+      local first = panes.create { factory = factory("first") }
+      local middle = panes.split(first, after, { factory = factory("middle") })
+      local last = panes.split(middle, after, { factory = factory("last") })
+      layout.update_rects(first.group.root, { x = 0, y = 0, w = 600, h = 600 })
+      panes.focus(middle)
+      for _, side in ipairs { { before, first }, { after, last } } do
+        local size, neighbor_size = middle.size[axis], side[2].size[axis]
+        test.ok(command.perform("pane:resize_" .. side[1]))
+        test.ok(middle.size[axis] > size)
+        test.ok(side[2].size[axis] < neighbor_size)
+        test.equal(panes.active(), middle)
+      end
+    end)
+  end
+
   test.it("moves a singleton Pane into another Pane Group", function()
     local one = panes.create { factory = factory("one") }
     local two = panes.create { factory = factory("two") }
