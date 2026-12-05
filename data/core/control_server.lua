@@ -113,43 +113,67 @@ end
 -- `source` is the sending Pi with its `control`, or an External Agent with `external`, `machine`, `path` and
 -- `deadline`.
 -- `target.external` names an External Agent that got the request.
+local REPLY_RECOVERY_SECONDS = 300
 function M:follow_reply(source, target, task, route)
   self.reply_watches = self.reply_watches or {}
   local watches = self.reply_watches
   if watches[task] then return end
   local count = 0
   for _ in pairs(watches) do count = count + 1 end
-  if count >= 64 then return end
+  if count >= 64 then return core.log_quiet("Control: reply %s not followed: watch limit", task) end
   watches[task] = true
   local args = {terminal = target.terminal, instance = target.instance, task = task, include_activity = false}
   local function stopped()
-    if source.external then return not self.listener or system.get_time() > source.deadline end
+    if not self.listener then return "server closed" end
+    if source.external then return system.get_time() > source.deadline and "external deadline" end
     local peer = source.control.peers[source.terminal]
-    if not self.listener or not peer or system.get_time() - peer.seen >= 10 then return true end
+    if not peer or peer.seen == -math.huge then return "sender disconnected" end
+    if system.get_time() - peer.seen >= REPLY_RECOVERY_SECONDS then return "sender heartbeat expired" end
     if peer.instance ~= source.instance then
-      if not source.reply_channel or peer.reply_channel ~= source.reply_channel then return true end
+      if not source.reply_channel or peer.reply_channel ~= source.reply_channel then return "sender conversation changed" end
       source.instance = peer.instance
     end
-    for _, waited in ipairs(peer.waited_replies or {}) do if waited == task then return true end end
+    for _, waited in ipairs(peer.waited_replies or {}) do if waited == task then return "returned through agent_wait" end end
     return false
   end
-  local function follow()
-    local late_until
-    while not stopped() do
+  local function read_result()
+    local retry_until
+    while true do
+      local reason = stopped()
+      if reason then return nil, reason end
       local value
       if route then
         local done
         route(args, function(result) value, done = result, true end, stopped)
         while not done and not stopped() do coroutine.yield(.1) end
-        if not value then return end
       else value = (target.control or source.control):agent_read(args) end
+      -- A failed read or late heartbeat says nothing about the task's result. Retry only the
+      -- read, with the original instance and task. Never repeat the send or the worker's turn.
+      if value and (value.explicit_reply or value.connected or value.observation_age_ms == nil) then return value end
+      if not retry_until then
+        core.log_quiet("Control: reply %s waiting: %s", task, value and "worker heartbeat late" or "Machine read failed")
+        retry_until = system.get_time() + REPLY_RECOVERY_SECONDS
+      end
+      if system.get_time() >= retry_until then return nil, "worker unavailable" end
+      coroutine.yield(2)
+    end
+  end
+  local function follow()
+    local late_until
+    while true do
+      local value, reason = read_result()
+      if not value then return reason end
       if value.explicit_reply == true and type(value.result) == "string"
           and #value.result <= (target.external and 32768 or 8192) then
-        if source.external then return post_external_reply(source, target, task, value.result) end
+        if source.external then
+          post_external_reply(source, target, task, value.result)
+          return "posting to External Agent"
+        end
         -- A matching wait already returns the answer to this Pi. Do not send it twice.
         repeat
-          if stopped() then return end
-          local waiting
+          reason = stopped()
+          if reason then return reason end
+          local waiting = system.get_time() - source.control.peers[source.terminal].seen >= 10
           for _, client in ipairs(self.clients) do
             local wait = client.reply_wait
             if not client.dead and wait and wait.task == task and wait.terminal == source.terminal
@@ -159,22 +183,22 @@ function M:follow_reply(source, target, task, route)
         until not waiting
         source.control:deliver_agent_reply(source, {terminal = target.terminal, instance = target.instance,
           project = target.project, other_project = target.other_project, external = target.external}, task, value.result)
-        return
+        return "queued for sender"
       end
       -- A later turn can still answer the original request after a failed or interrupted run.
       -- Keep agent_wait terminal, and bound the extra polling on both local and Machine routes.
       if value.connected and (value.status == "failed" or value.status == "interrupted") then
         late_until = late_until or system.get_time() + 3600
-        if system.get_time() >= late_until then return end
+        if system.get_time() >= late_until then return "late reply deadline" end
         coroutine.yield(2)
       elseif task_pending(value) then coroutine.yield(route and 2 or .1)
-      else return end
+      else return value.status end
     end
   end
   core.add_thread(function()
     local ok, err = pcall(follow)
     watches[task] = nil
-    if not ok then core.log_quiet("Control: could not forward an agent reply: %s", tostring(err)) end
+    core.log_quiet("Control: reply %s %s: %s", task, ok and "watch ended" or "watch failed", tostring(err))
   end)
 end
 

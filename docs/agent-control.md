@@ -130,6 +130,10 @@ Use `anvil_reply` with the incoming request ID to answer its sender. An explicit
 
 The reply is also the task result. If the original Pi is in `agent_wait` for that task, Anvil returns the result through the wait instead. A caller without a Pi can read the result with `agent_read` or `agent_wait`. A normal final answer remains a task result and does not start a turn in the sender.
 
+A late Pi heartbeat or a failed Machine status read does not discard the reply watch immediately. Anvil allows up to five minutes for recovery. It retries the status read for the same task and conversation, not the original instruction. The Machine server log records why the watch ended.
+
+“Reply recorded as the task result” confirms storage, not delivery to the sender. Repeating the same `anvil_reply` does not start a new watch. A Machine server restart ends its watches. If a notification is missing, use `agent_read` with the original task ID to check for the saved result.
+
 `move_session` can hand pending replies to the moved conversation. It gets a new instance. Only reply delivery continues. A fork, reload, or ordinary session switch does not take over pending replies. With a move extension that lacks the handoff, use `agent_read` on the original target and task ID.
 
 Normally, reply during the turn that received the request. If the run fails or is interrupted, `agent_wait` reports that result immediately. Anvil continues to watch for an explicit reply for up to one more hour while both agents stay connected. A later turn can use the original request ID. A Project follows up to 64 requests at a time. Replies outside those limits are task results only. A Machine reply uses the original route and needs no reverse pairing. Reload existing Pi sessions to receive reply messages.

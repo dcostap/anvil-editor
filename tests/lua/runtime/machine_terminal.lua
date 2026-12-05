@@ -281,9 +281,24 @@ test.describe("Remote Terminal Session", function()
     report.tasks = {{id = task, status = "completed", result = "pong"}}
     post("/agent", report)
     test.equal(tool("agent_wait", {instance = state.instance, task = task}).result, "pong")
+    -- One lost status read must not lose the reply. Drop only that response on the Machine route.
+    local agents = require "core.machine_agents"
+    local route, restore = agents.route, context.restore
+    context.restore = function() agents.route = route; restore() end
+    local dropped
+    agents.route = function(machine, path, method, args, caller, done, ...)
+      if method == "agent_read" and args.task ~= task and not dropped then
+        dropped = true
+        return done(false, "Temporary connection failure")
+      end
+      return route(machine, path, method, args, caller, done, ...)
+    end
     local steer = tool("agent_send", {instance = state.instance, request_id = "ask", text = "Check log"}).task
     local received_steer = post("/agent", report).commands[1]
     test.equal(received_steer.id, steer)
+    wait_until(function() return dropped end, "The Machine read did not run")
+    -- Both Pi processes miss several heartbeats, but neither conversation changes.
+    coroutine.yield(13)
     report.receipts = {{id = steer, status = "completed", result = "One client remains"}}
     post("/agent", report)
     local delivered
