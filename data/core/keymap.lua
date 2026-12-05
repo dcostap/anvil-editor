@@ -356,6 +356,10 @@ keymap.add_direct {
 
   ["ctrl+w"] = "pane:close",
   ["ctrl+tab"] = "pane:focus_next",
+  ["ctrl+alt+left"] = "pane:resize_left",
+  ["ctrl+alt+right"] = "pane:resize_right",
+  ["ctrl+alt+up"] = "pane:resize_up",
+  ["ctrl+alt+down"] = "pane:resize_down",
   ["ctrl+shift+tab"] = "pane:focus_previous",
   ["ctrl+0"] = "pane:copy_view_to_split_right",
   ["ctrl+9"] = "pane:copy_view_to_new_group",

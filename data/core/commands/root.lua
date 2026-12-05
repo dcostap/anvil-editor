@@ -3,6 +3,7 @@ local command = require "core.command"
 local common = require "core.common"
 local config = require "core.config"
 local panes = require "core.panes"
+local layout = require "core.pane_layout"
 
 local function active_pane()
   local pane = panes.active()
@@ -265,6 +266,20 @@ local commands = {
 }
 
 for _, direction in ipairs { "left", "right", "up", "down" } do
+  local axis = (direction == "left" or direction == "right") and "x" or "y"
+  local step = (direction == "left" or direction == "up") and -0.05 or 0.05
+  command.add(function()
+    local pane = panes.active()
+    local divider = pane and layout.resize_divider(pane.group.root, pane, axis)
+    return divider ~= nil and divider.rect ~= nil, divider
+  end, {
+    ["pane:resize_" .. direction] = command.palette(function(divider)
+      local rect = divider.rect
+      local length = axis == "x" and rect.w or rect.h
+      layout.resize(divider, rect[axis] + length * (divider.ratio + step))
+      core.redraw = true
+    end),
+  })
   commands["pane:split_" .. direction] = command.palette(function(pane)
     return panes.split(pane, direction)
   end)

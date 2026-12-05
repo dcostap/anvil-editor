@@ -213,6 +213,15 @@ function layout.divider_at(root, x, y, tolerance)
   end
 end
 
+function layout.resize_divider(root, pane, axis, nearest)
+  if not is_split(root) then
+    return is_leaf(root) and root.pane == pane and nearest or nil
+  end
+  if root.axis == axis then nearest = root end
+  return layout.resize_divider(root.a, pane, axis, nearest)
+    or layout.resize_divider(root.b, pane, axis, nearest)
+end
+
 function layout.resize(node, pointer_position)
   assert(is_split(node) and node.rect, "split layout node with a rectangle is required")
   local pointer = type(pointer_position) == "table"

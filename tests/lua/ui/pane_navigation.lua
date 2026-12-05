@@ -43,6 +43,25 @@ test.describe("Pane navigation and movement", function()
     test.equal(panes.focus_direction("down"), three)
   end)
 
+  test.it("moves the nearest matching divider without changing focus", function()
+    local left = panes.create { factory = factory("left") }
+    panes.split(left, "right", { factory = factory("right") })
+    local bottom = panes.split(left, "down", { factory = factory("bottom") })
+    layout.update_rects(left.group.root, { x = 20, y = 30, w = 400, h = 200 })
+    panes.focus(bottom)
+    local width, height = bottom.size.x, bottom.size.y
+    test.ok(command.perform("pane:resize_right"))
+    test.ok(bottom.size.x > width)
+    test.equal(bottom.size.y, height)
+    test.ok(command.perform("pane:resize_left"))
+    test.equal(bottom.size.x, width)
+    test.ok(command.perform("pane:resize_up"))
+    test.ok(bottom.size.y > height)
+    test.ok(command.perform("pane:resize_down"))
+    test.equal(bottom.size.y, height)
+    test.equal(panes.active(), bottom)
+  end)
+
   test.it("moves a singleton Pane into another Pane Group", function()
     local one = panes.create { factory = factory("one") }
     local two = panes.create { factory = factory("two") }

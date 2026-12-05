@@ -2,6 +2,10 @@
 
 The native Windows shell owns single-instance launch routing. Set `config.single_instance = false` to disable the direct editor's native handoff. No Lua IPC service runs alongside it. Run the `launch-forward`, `launch-files`, and `windows-new` shell probes after launch changes.
 
+## Resize a split
+
+Drag a divider, or press Ctrl+Alt+Arrow to move it in the arrow's direction. The shortcut moves the innermost matching divider around the active Pane by 5% of that split's width or height. Focus stays in the same Pane.
+
 ## Pane History and focus replacement
 
 Pane History is the order of the Panes that the user visited across Projects in one Window. Each Window has its own history. `pane:history_back` and `pane:history_forward` move through it; `pane:history_oldest` and `pane:history_newest` go to its ends.
