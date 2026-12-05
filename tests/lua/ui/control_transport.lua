@@ -436,6 +436,36 @@ test.describe("External Agents through MCP", function()
     return context.control:exchange("pi-terminal", report).commands
   end
 
+  test.it("delivers an explicit reply after the worker's original run failed", function(context)
+    pi_commands(context)
+    local function worker(receipts, tasks)
+      return context.control:exchange("worker", {instance = "worker-one", receipts = receipts, tasks = tasks}).commands
+    end
+    worker({}, {})
+    local task = tool(context, "agent_send", {terminal = "worker", text = "Test the build"}, context.pi.token).task
+    test.equal(worker({}, {})[1].id, task)
+    local failed = {{id = task, status = "failed", error = "Quota exhausted"}}
+    worker({{id = task, status = "accepted", canReply = true}}, failed)
+    local args = {terminal = "worker", task = task}
+    test.equal(tool(context, "agent_wait", args, context.pi.token).status, "failed")
+    -- Let the local follower observe the failure before the next turn replies.
+    coroutine.yield(.4)
+    test.equal(#pi_commands(context), 0)
+    worker({{id = task, status = "completed", result = "Build passed"}}, failed)
+    local reply
+    wait_until(function()
+      reply = pi_commands(context)[1]
+      return reply ~= nil
+    end, "The late explicit reply did not reach the sender")
+    test.equal(reply.action, "reply")
+    test.equal(reply.reply_to, task)
+    test.equal(reply.text, "Build passed")
+    test.equal(#pi_commands(context, {receipts = {{id = reply.id, status = "accepted"}}}), 0)
+    local result = tool(context, "agent_read", args, context.pi.token)
+    test.equal(result.status, "completed")
+    test.equal(result.error, nil)
+  end)
+
   test.it("carries a Pi's message to a waiting External Agent and its answer back", function(context)
     pi_commands(context, {reply_channel = "continuing-inbox"})
     local agent = tool(context, "external_agent", {action = "register"}).agent

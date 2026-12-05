@@ -618,8 +618,9 @@ function M:agent_read(args)
     result.result, result.truncated = task and task.result, task and task.truncated
     if receipt and receipt.result then
       result.status, result.result, result.truncated, result.explicit_reply = "completed", receipt.result, false, true
+    else
+      result.error = task and task.error or receipt and receipt.error
     end
-    result.error = task and task.error or receipt and receipt.error
   end
   return result
 end

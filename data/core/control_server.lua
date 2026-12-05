@@ -134,6 +134,7 @@ function M:follow_reply(source, target, task, route)
     return false
   end
   local function follow()
+    local late_until
     while not stopped() do
       local value
       if route then
@@ -160,8 +161,14 @@ function M:follow_reply(source, target, task, route)
           project = target.project, other_project = target.other_project, external = target.external}, task, value.result)
         return
       end
-      if not task_pending(value) then return end
-      coroutine.yield(route and 2 or .1)
+      -- A later turn can still answer the original request after a failed or interrupted run.
+      -- Keep agent_wait terminal, and bound the extra polling on both local and Machine routes.
+      if value.connected and (value.status == "failed" or value.status == "interrupted") then
+        late_until = late_until or system.get_time() + 3600
+        if system.get_time() >= late_until then return end
+        coroutine.yield(2)
+      elseif task_pending(value) then coroutine.yield(route and 2 or .1)
+      else return end
     end
   end
   core.add_thread(function()

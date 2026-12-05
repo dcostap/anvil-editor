@@ -132,7 +132,7 @@ The reply is also the task result. If the original Pi is in `agent_wait` for tha
 
 `move_session` can hand pending replies to the moved conversation. It gets a new instance. Only reply delivery continues. A fork, reload, or ordinary session switch does not take over pending replies. With a move extension that lacks the handoff, use `agent_read` on the original target and task ID.
 
-Reply during the turn that received the request. Anvil follows replies while the request and the sender's Pi connection are active. A Project follows up to 64 requests at a time. Replies outside those limits are task results only. A Machine reply uses the original route and needs no reverse pairing. Reload existing Pi sessions to receive reply messages.
+Normally, reply during the turn that received the request. If the run fails or is interrupted, `agent_wait` reports that result immediately. Anvil continues to watch for an explicit reply for up to one more hour while both agents stay connected. A later turn can use the original request ID. A Project follows up to 64 requests at a time. Replies outside those limits are task results only. A Machine reply uses the original route and needs no reverse pairing. Reload existing Pi sessions to receive reply messages.
 
 An active turn can answer a steering request without ending its other work. If the turn settles without an explicit reply, steering reports `delivered`, not the unrelated turn's answer. Interruption also reports `delivered` after acceptance.
 
