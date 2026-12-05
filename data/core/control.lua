@@ -72,7 +72,7 @@ tool("agent_send", "Send a message to a Pi conversation (terminal) or to an Exte
   {terminal = id, agent = string_schema(64), instance = id, text = string_schema(32768), request_id = id,
     from_agent = string_schema(64)},
   {"text"}, false)
-tool("agent_read", "Read Pi status, live activity, parallel tools, session_file, or a saved task result. Omit instance to read the Terminal's current conversation. Activity includes command/path details and start times. Set include_activity=false for status only. Disconnected activity is stale; a finished tool call does not prove its background command finished.",
+tool("agent_read", "Read Pi status, live activity, parallel tools, session_file, or a saved task result. Omit instance to read the Terminal's current conversation. Activity includes command/path details and start times. Set include_activity=false for status only. A stale report does not mean Pi exited. A finished tool call does not prove its background command finished.",
   {terminal = id, instance = id, task = id, include_activity = {type = "boolean"}}, {"terminal"}, true)
 tool("agent_transcript", "Read a Pi conversation without starting a turn. Omit instance to read the Terminal's current conversation. overview=true gives the first request, last answer, counts, tools, models, tokens and cost. Otherwise returns the latest limit entries (default 10, chronological); before pages older, after or from_start pages newer. query keeps entries that contain its literal text, ignoring case. include_tools adds tool calls and results, each cut to tool_chars (default 400). include_thinking adds thinking text. max_chars is a shared budget (default 12000). Continue cut text with entry_id and offset. Output is compact text; format=json gives fields. Reads use the current branch.",
   {terminal = id, instance = id, overview = {type = "boolean"}, limit = {type = "integer", minimum = 1, maximum = 100},
@@ -518,6 +518,13 @@ function M:exchange(terminal, report)
     transcript_requests = requests, transcript_acks = acks}
 end
 
+local function peer_status(peer)
+  local age = system.get_time() - peer.seen
+  if age == math.huge then return "disconnected", age end -- The control client was removed.
+  if age >= 10 then return "stale", age end
+  return peer.busy and "working" or "idle", age
+end
+
 function M:peer(args, live)
   local peer = assert(self.peers[args.terminal], "Pi is not connected")
   -- Without an instance, a call uses the Terminal's current conversation. A named instance never reaches a
@@ -525,7 +532,13 @@ function M:peer(args, live)
   if args.instance ~= nil and peer.instance ~= args.instance then
     error(string.format("Instance %s is not this Terminal's current Pi conversation (%s)", args.instance, peer.instance), 0)
   end
-  if live then assert(system.get_time() - peer.seen < 10, "Pi is disconnected") end
+  if live then
+    local status, age = peer_status(peer)
+    if status == "stale" then
+      error(string.format("Pi's last report was %d seconds ago. Try again after its next report.", math.floor(age)), 0)
+    end
+    assert(status ~= "disconnected", "Pi is disconnected")
+  end
   return peer
 end
 
@@ -576,11 +589,11 @@ function M:agent_interrupt(args, caller) return self:send(args, caller, "interru
 
 function M:agent_read(args)
   local peer = self:peer(args)
-  local age = system.get_time() - peer.seen
-  local connected = age < 10
+  local status, age = peer_status(peer)
+  local connected = status == "working" or status == "idle"
   local result = {terminal = args.terminal, name = agent_name.for_terminal(args.terminal),
     instance = peer.instance, connected = connected,
-    status = connected and (peer.busy and "working" or "idle") or "disconnected",
+    status = status,
     model = peer.model, thinking = peer.thinking, capabilities = peer.capabilities,
     session_file = peer.session, activity_stale = not connected,
     observation_age_ms = age < math.huge and math.max(0, math.floor(age * 1000)) or nil}

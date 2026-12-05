@@ -178,9 +178,10 @@ function agentResult(tool, result, options, theme, context) {
     names.set(data.terminal, clean(data.name));
     context.invalidate?.(); // The call row can now show the name.
   }
-  const tones = {working: "accent", completed: "success", failed: "error", interrupted: "warning", disconnected: "warning"};
+  const tones = {working: "accent", completed: "success", failed: "error", interrupted: "warning", stale: "warning", disconnected: "warning"};
   const status = clean(data.status) || "unknown";
   const facts = [data.status === "working" && clean(data.activity?.phase).replace(/_/g, " "),
+    status === "stale" && Number.isFinite(data.observation_age_ms) && `last report ${Math.floor(data.observation_age_ms / 1000)}s ago`,
     data.model?.id && [clean(data.model.id), data.thinking !== "off" && clean(data.thinking)].filter(Boolean).join(" ")];
   const head = [[status, s => theme.fg(tones[status] || "muted", s)],
     [data.waiting_for_user ? " · waiting for user" : "", s => theme.fg("warning", s)],

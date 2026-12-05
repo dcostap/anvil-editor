@@ -453,6 +453,17 @@ test.describe("Agent editor control", function()
     result = control:call("agent_read", {terminal = "terminal-b"}, "terminal-a")
     test.equal(result.instance, "pi-one")
     test.equal(result.session_file, "C:/sessions/pi-one.jsonl")
+    -- Simulate a delayed exchange, without removing the Terminal's control client.
+    control.peers["terminal-b"].seen = system.get_time() - 27
+    result = control:call("agent_read", {terminal = "terminal-b"}, "terminal-a")
+    test.equal(result.status, "stale")
+    test.equal(result.connected, false)
+    test.ok(result.activity_stale and result.observation_age_ms >= 27000)
+    local ok, err = pcall(control.call, control, "agent_transcript", {terminal = "terminal-b"}, "terminal-a")
+    test.equal(ok, false)
+    test.contains(tostring(err), "last report")
+    control:exchange("terminal-b", {instance = "pi-one", busy = true, receipts = {}, tasks = {}})
+    test.equal(control:call("agent_read", {terminal = "terminal-b"}, "terminal-a").status, "working")
     -- A replaced conversation must not inherit the old one's tools or capabilities.
     control:exchange("terminal-b", {instance = "pi-two", busy = false, receipts = {}, tasks = {}})
     result = control:call("agent_read", {terminal = "terminal-b", instance = "pi-two"}, "terminal-a")
