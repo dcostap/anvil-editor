@@ -12,6 +12,7 @@ Anvil is a personal editor fork. Prefer the smallest shared fix over new machine
 - Update all in-repo callers when changing an API. Keep compatibility only for an explicit request or an external boundary.
 - Keep credentials, logs, caches, Workspaces, and other machine-local state out of Git.
 - Commit each complete milestone after its checks. Commit only task files and report the commit hash.
+- For each release, increase the minor version by one and set the patch version to zero. For example, go from `1.2.0` to `1.3.0`. Use a different version only if the user asks. See [GitHub releases](docs/development/build-windows.md#github-releases).
 
 `CONTEXT.md` is the glossary, not an implementation plan. Clarify conflicting terms before changing them. Ask before renaming an established term. Record agreed terms with [CONTEXT-FORMAT.md](CONTEXT-FORMAT.md).
 
