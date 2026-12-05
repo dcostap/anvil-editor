@@ -10,6 +10,7 @@ function agent_icons.provider(model)
   if name:find("gpt", 1, true) then return "openai" end
   if name:find("claude", 1, true) or name:find("fable", 1, true) then return "anthropic" end
   if name:find("deepseek", 1, true) then return "deepseek" end
+  if name:find("gemini", 1, true) then return "google" end
 end
 
 function agent_icons.width(app, row_height)

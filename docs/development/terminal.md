@@ -242,7 +242,7 @@ Terminal Tabs use the reported OSC 7501 `app` field to identify Pi. They do not 
 
 Run `ui/terminal_icons.lua` and `ui/terminal_agent_status.lua` after icon or identity changes. The Pi extension also reports the selected model's display name, or its ID when no name exists. Model changes update the icon without a new agent turn.
 
-GPT names use OpenAI's knot; Claude and Fable names use Claude's starburst. DeepSeek names use DeepSeek's whale. Name matching ignores case.
+GPT names use OpenAI's knot; Claude and Fable names use Claude's starburst. DeepSeek names use DeepSeek's whale. Gemini names use Google's Gemini mark. Name matching ignores case.
 
 The icon stays while Pi is idle and ends when Pi ends. Unknown or missing models show Pi's icon. The extension reports the model again when terminal input resumes after a TUI pause, such as an SSH sudo prompt.
 

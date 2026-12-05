@@ -35,7 +35,8 @@ test.describe("Pi model icons", function()
     test.equal(icons.provider("FABLE 5"), "anthropic")
     test.equal(icons.provider("DeepSeek-V3"), "deepseek")
     test.equal(icons.provider("DEEPSEEK R1"), "deepseek")
-    test.equal(icons.provider("Gemini Pro"), nil)
+    test.equal(icons.provider("GeMiNi Pro"), "google")
+    test.equal(icons.provider("google/gemini-3.5-flash"), "google")
     test.equal(icons.provider(nil), nil)
   end)
 
@@ -51,7 +52,7 @@ test.describe("Pi model icons", function()
       test.equal(#images, 1)
       local pi = images[1]
       local claude
-      for _, model in ipairs {"GPT Test", "Claude Test", "Fable Test", "DeepSeek Test"} do
+      for _, model in ipairs {"GPT Test", "Claude Test", "Fable Test", "DeepSeek Test", "Gemini Pro"} do
         session.agent_model = model
         local item = tab.describe_session(session)
         images = {}

@@ -16,4 +16,6 @@ DeepSeek's whale comes from [Simple Icons](https://github.com/simple-icons/simpl
 Its paths remain unchanged. It uses DeepSeek's blue on both light and dark backgrounds.
 The source was retrieved on 2026-10-22.
 
+Google's Gemini mark comes from [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Google_Gemini_icon_2025.svg). It keeps the original outline and uses gradients in place of filter and mask effects that the SVG loader does not support.
+
 These marks identify Pi and the selected model's family or maker. They do not imply endorsement of Anvil.
