@@ -612,11 +612,11 @@ test("Pi runs commands and compactions for the phone, and reports its context an
     latest = JSON.parse(body);
     bodies.push(latest);
     for (const reply of latest.transcripts || []) {
-      if (reply.id === "read-fast") readAnswered ??= Date.now();
+      if (reply.id.startsWith("read-fast")) readAnswered = Date.now();
       replies.set(reply.id, reply);
       requests = requests.filter(request => request.id !== reply.id);
     }
-    if (requests.some(request => request.id === "read-fast")) readAsked ??= Date.now();
+    if (requests.some(request => request.id.startsWith("read-fast"))) readAsked ??= Date.now();
     res.writeHead(200, {"content-type": "application/json"});
     res.end(JSON.stringify({commands, transcript_requests: requests,
       transcript_acks: (latest.transcripts || []).map(reply => reply.id)}));
@@ -646,9 +646,10 @@ test("Pi runs commands and compactions for the phone, and reports its context an
     await new Promise(resolve => setTimeout(resolve, 1200));
     assert.ok(bodies.length - counted <= 4, `${bodies.length - counted} reports in 1.2 seconds`);
     // Work goes back at once: a read gets its answer in the next report, without the half-second wait.
-    requests = [{id: "read-fast", options: {format: "json"}}];
-    await until(() => replies.has("read-fast"));
-    assert.ok(readAnswered - readAsked < 300, `The answer took ${readAnswered - readAsked} ms after Pi got the read`);
+    // Two reads at once: Pi sends one answer in each report, and the second one does not wait for a held report.
+    requests = [{id: "read-fast-1", options: {format: "json"}}, {id: "read-fast-2", options: {format: "json"}}];
+    await until(() => replies.has("read-fast-1") && replies.has("read-fast-2"));
+    assert.ok(readAnswered - readAsked < 300, `The answers took ${readAnswered - readAsked} ms after Pi got the reads`);
 
     // A known command runs as a command. Text that only looks like one goes to the model.
     assert.equal((await human("cmd-a", "/hello world")).status, "accepted");

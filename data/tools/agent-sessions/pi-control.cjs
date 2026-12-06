@@ -484,8 +484,10 @@ module.exports = function (pi) {
       for (const key of ["models", "commands"]) if (sent[key]) changes.push([key, phone[key]]);
       const response = await fetch(next.url + "/agent", { method: "POST", redirect: "error",
         headers: { Authorization: "Bearer " + next.token, "Content-Type": "application/json" },
-        // The Machine holds this report until a device's work arrives, or for half a second.
-        body: JSON.stringify({ instance, reply_channel: replyChannel, wait: file === hostDiscovery || undefined, session: ctx.sessionManager.getSessionFile(), chat: posts?.slice(0, 16),
+        // The Machine holds this report until a device's work arrives, or for half a second. A report that leaves
+        // answers for the next one does not wait.
+        body: JSON.stringify({ instance, reply_channel: replyChannel,
+          wait: file === hostDiscovery && transcripts.size <= 1 || undefined, session: ctx.sessionManager.getSessionFile(), chat: posts?.slice(0, 16),
           model: ctx.model && { provider: ctx.model.provider, id: ctx.model.id },
           thinking: pi.getThinkingLevel(), busy: !ctx.isIdle(), mcp: Boolean(connection),
           capabilities: {transcript: true, activity: true}, activity: inspect.activity(ctx),
@@ -527,9 +529,9 @@ module.exports = function (pi) {
         }
         if (Array.isArray(data.commands)) for (const command of data.commands) receive(command, file);
       }
-      // True when Pi has new answers for the Machine: receipts or transcript reads. Work that Pi ignores, such as a
-      // repeated command, does not count, so it cannot start a fast loop.
-      return receipts.size + transcripts.size > answered;
+      // True when Pi has answers for the Machine: new receipts, or transcript answers that it did not send yet. Work
+      // that Pi ignores, such as a repeated command, does not count, so it cannot start a fast loop.
+      return receipts.size + transcripts.size > answered || transcripts.size > 0;
     } finally { clearTimeout(deadline); controller = null; }
   }
 
