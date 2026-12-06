@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Google's Gemini mark, from resources/icons/agents/google.svg. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="18dp" android:height="18dp" android:viewportWidth="65" android:viewportHeight="65">
+    <path android:pathData="base">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear" android:startX="30" android:startY="59" android:endX="46" android:endY="30">
+                <item android:offset="0" android:color="#FF00B95C"/>
+                <item android:offset="1" android:color="#FF3186FF"/>
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:pathData="base">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear" android:startX="1" android:startY="32" android:endX="34" android:endY="32">
+                <item android:offset="0" android:color="#FFFBBC04"/>
+                <item android:offset="1" android:color="#00FBBC04"/>
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:pathData="base">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear" android:startX="28" android:startY="8" android:endX="39" android:endY="28">
+                <item android:offset="0" android:color="#FFFC413D"/>
+                <item android:offset="1" android:color="#00FC413D"/>
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

@@ -724,6 +724,7 @@ private fun TerminalRow(terminal: Terminal, now: Long, selected: Boolean, modifi
         terminal.agentModel.contains("gpt", true) -> R.drawable.agent_openai
         terminal.agentModel.contains("claude", true) || terminal.agentModel.contains("fable", true) -> R.drawable.agent_claude
         terminal.agentModel.contains("deepseek", true) -> R.drawable.agent_deepseek
+        terminal.agentModel.contains("gemini", true) -> R.drawable.agent_google
         else -> R.drawable.agent_pi
     }
     val fill by animateColorAsState(if (selected) colors.primary.copy(alpha = 0.1f) else colors.primary.copy(alpha = 0f),
@@ -732,7 +733,7 @@ private fun TerminalRow(terminal: Terminal, now: Long, selected: Boolean, modifi
         .padding(horizontal = 8.dp, vertical = 7.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
         if (mark == null) Text("›_", Modifier.size(18.dp), fontSize = 12.sp, color = colors.onSurfaceVariant)
         else Icon(painterResource(mark), terminal.agentModel.ifBlank { "Pi" }, Modifier.padding(top = 2.dp).size(18.dp),
-            tint = if (mark == R.drawable.agent_claude || mark == R.drawable.agent_deepseek) Color.Unspecified else colors.onSurface)
+            tint = if (mark == R.drawable.agent_openai || mark == R.drawable.agent_pi) colors.onSurface else Color.Unspecified)
         Column(Modifier.weight(1f)) {
             Text(terminal.title.ifBlank { if (terminal.isPi) "Pi" else "Terminal" }, color = colors.onSurface,
                 fontSize = 15.sp, lineHeight = 20.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
