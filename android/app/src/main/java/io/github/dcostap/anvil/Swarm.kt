@@ -293,11 +293,11 @@ data class Terminal(
     val id: String, val title: String, val busy: Boolean?, val agentState: String, val agentMessage: String,
     val agentStep: String, val agentModel: String, val agentSince: Long, val isPi: Boolean,
     val activity: Long, val commandStarted: Long, val commandFinished: Long, val commandExit: Int,
-    val agentName: String = "", val snoozedUntil: Long = 0,
+    val agentName: String = "", val snoozedUntil: Long = 0, val starting: Boolean = false,
 ) {
     companion object {
-        // A session that this phone just started. Its record arrives with the next list.
-        fun started(id: String) = Terminal(id, "π - Pi", null, "", "", "", "", 0, true, 0, 0, 0, 0)
+        // A session that this phone just started (`starting`). Its record arrives with the next list.
+        fun started(id: String) = Terminal(id, "π - Pi", null, "", "", "", "", 0, true, 0, 0, 0, 0, starting = true)
 
         fun from(item: JSONObject) = Terminal(
             id = item.optString("id"), title = item.optString("title"),

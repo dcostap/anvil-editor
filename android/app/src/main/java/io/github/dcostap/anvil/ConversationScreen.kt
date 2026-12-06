@@ -119,8 +119,9 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
     var revision by remember { mutableIntStateOf(0) }
     val list = rememberLazyListState()
     val online = link.state == LinkState.Online
-    // A Pi that just started needs a few seconds to connect. Until then, a failed read is no error yet.
-    var patient by remember { mutableStateOf(true) }
+    // A Pi that this phone just started needs a few seconds to connect. Until then, a failed read is no error yet.
+    // Another session shows the loading skeleton until its first page arrives.
+    var patient by remember { mutableStateOf(terminal.starting) }
     LaunchedEffect(Unit) { delay(45_000); patient = false }
     val connecting = instance.isEmpty() && patient
     fun target() = JSONObject().put("terminal", terminal.id).also { if (instance.isNotEmpty()) it.put("instance", instance) }
