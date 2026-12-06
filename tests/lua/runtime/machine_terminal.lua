@@ -535,6 +535,11 @@ test.describe("Remote Terminal Session", function()
       test.ok(call(context.owner, "pi.image", {project = context.project, terminal = context.id, name = name}), name)
     end
     os.remove(USERDIR .. "/machine/images/session-shot-0.png")
+
+    -- A read for a conversation that Pi replaced says so, so that a device can show the new one.
+    local replaced = call(context.owner, "agent_transcript", {project = context.project, terminal = context.id,
+      instance = "older-pi", format = "json"})
+    test.equal(replaced and replaced.code, "replaced")
   end)
 
   test.it("keeps the shell when a device closes it while another device shows it", function(context)

@@ -144,11 +144,11 @@ function M.new(server, live_record)
     if (client.agent_pending or 0) >= 16 then return server.fail(client, id, "busy", "Too many agent requests") end
     client.agent_pending = (client.agent_pending or 0) + 1
     core.add_thread(function()
-      local function finish(ok, value)
+      local function finish(ok, value, code)
         client.agent_pending = client.agent_pending - 1
         if client.dead then return end
         if ok then server.reply(client, id, {result = {}}, json.encode(value))
-        else server.fail(client, id, "not_connected", value or "Pi is not connected") end
+        else server.fail(client, id, code or "not_connected", value or "Pi is not connected") end
       end
       local ok, err = pcall(function()
         local item = observe(record)
@@ -158,6 +158,12 @@ function M.new(server, live_record)
         if not item.control.peers[args.terminal] then return finish(false) end
         if client.dead then return finish(false) end
         local control = item.control
+        -- Pi started another conversation in this Terminal. A device then shows the new one.
+        local current = control.peers[args.terminal].instance
+        if args.instance ~= nil and args.instance ~= current then
+          return finish(false, string.format("Instance %s is not this Terminal's current Pi conversation (%s)",
+            tostring(args.instance), current), "replaced")
+        end
         local sender = "machine:" .. (client.device or "owner") .. "/" .. tostring(args.sender or "local"):sub(1, 128)
         local info = args.sender_info
         if type(info) == "table" then
