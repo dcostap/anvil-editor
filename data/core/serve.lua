@@ -612,13 +612,30 @@ end
 -- `loaded` marks a Project that a desktop Window shows. `activity` is its last activity in Unix seconds.
 -- `projects.list {sessions}` lists the Projects. With `sessions`, each Project has its running Terminal Sessions as
 -- `terminal.list` gives them, from one pass over the session records.
+-- The Projects that the desktop Sidebar folds, from its saved state. Each Window saves its own folds. A Project folds
+-- when a Window folds it.
+local function sidebar_folds()
+  local folds = {}
+  local ok, saved = pcall(require("core.storage").load, "sidebar", "folding")
+  if not ok or type(saved) ~= "table" then return folds end
+  for _, window in pairs(saved) do
+    if type(window) == "table" then
+      for key, value in pairs(window) do
+        local path = type(key) == "string" and key:match("^project:(.+)$")
+        if path and value == true then folds[common.path_compare_key(path)] = true end
+      end
+    end
+  end
+  return folds
+end
+
 local function list_projects(client, id, params)
-  local state, list = shell_state(), {}
+  local state, folds, list = shell_state(), sidebar_folds(), {}
   local sessions = params.sessions == true and server.sessions_by_project and server.sessions_by_project()
   for i, project in ipairs(projects()) do
     local key = common.path_compare_key(project.path)
     list[i] = {path = project.path, scratch = project.scratch, loaded = state.loaded[key], activity = state.activity[key],
-      sessions = sessions and (sessions[key] or {}) or nil}
+      collapsed = folds[key], sessions = sessions and (sessions[key] or {}) or nil}
   end
   reply(client, id, {result = {projects = list}})
 end

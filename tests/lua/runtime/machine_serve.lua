@@ -749,8 +749,9 @@ test.describe("Machine server", function()
     test.equal(bytes, "- [ ] Todo\n")
   end)
 
-  -- The phone lists the Projects that desktop Windows show first, and folds the others by their last activity.
-  test.it("marks the Projects that desktop Windows show, with each Project's last activity", function(context)
+  -- The phone lists the Projects that desktop Windows show first, and folds the others by their last activity. A
+  -- Project that the Sidebar folds starts folded on the phone.
+  test.it("marks the Projects that desktop Windows show, with each Project's last activity and fold", function(context)
     stop_server(context)
     local other = context.root .. PATHSEP .. "other"
     test.ok(common.mkdirp(other))
@@ -761,9 +762,12 @@ test.describe("Machine server", function()
       .. line("window", "2 0 0 800 600 0 0", context.project)
       .. line("closed", "3 0 0 800 600 0 0", other) .. line("loaded", "3", other)
       .. line("project", "1700000000", other) .. line("project", "0", context.project))
+    test.ok(common.mkdirp(context.user .. PATHSEP .. "storage" .. PATHSEP .. "sidebar"))
+    write_file(context.user .. PATHSEP .. "storage" .. PATHSEP .. "sidebar" .. PATHSEP .. "folding",
+      string.format("return {[2] = {[%q] = true, [\"projects:week\"] = false}}\n", "project:" .. context.project))
     context.server, context.discovery = machine_server.start(context.user, {})
     local projects = call(owner(context), "projects.list", {}).result.projects
-    test.same(projects[2], {path = context.project, loaded = true})
+    test.same(projects[2], {path = context.project, loaded = true, collapsed = true})
     test.same(projects[3], {path = other, activity = 1700000000})
     test.equal(call(owner(context), "ping", {}).error, nil)
   end)
