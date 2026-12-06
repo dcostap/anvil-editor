@@ -86,11 +86,12 @@ test.describe("Remote Terminal Session", function()
     if context.project then test.ok(test.remove_tree(context.project)) end
   end)
 
-  -- New Pi opens a Pane on the desktop, so the Project must be open there.
-  test.it("asks for an open Project before it starts Pi", function(context)
+  -- New Pi opens a Pane on the desktop. A Project that no desktop Window shows opens there first, so Anvil must run
+  -- on the desktop.
+  test.it("asks for Anvil on the desktop before it starts Pi", function(context)
     local err = call(context.owner, "pi.new", {project = context.project})
     test.equal(err and err.code, "not_loaded")
-    test.contains(err.message, "Open this Project")
+    test.contains(err.message, "Open Anvil on the desktop")
     err = call(context.owner, "pi.new", {project = USERDIR .. PATHSEP .. "elsewhere"})
     test.equal(err and err.code, "outside_project")
     err = call(context.owner, "terminal.snooze", {project = context.project, terminal = context.id, seconds = 60})

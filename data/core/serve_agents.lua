@@ -198,8 +198,9 @@ function M.new(server, live_record)
   end
   local methods = {}
   for method in pairs(agents.methods) do methods[method] = function(...) return call(method, ...) end end
-  -- `pi.new {project}` opens a Terminal in a new Pane of the loaded Project and types `pi`, as the Sidebar's New Pi
-  -- does. The desktop keeps its focus. The reply gives the Terminal Session's ID; Pi connects a few seconds later.
+  -- `pi.new {project}` opens a Terminal in a new Pane of the Project and types `pi`, as the Sidebar's New Pi does.
+  -- A Project that no desktop Window shows loads first, without focus. The desktop keeps its focus. The reply gives
+  -- the Terminal Session's ID; Pi connects a few seconds later.
   methods["pi.new"] = function(client, id, params)
     local root = server.project_root(params.project)
     if not root then return server.fail(client, id, "outside_project", "This Machine has no such Project") end
@@ -211,8 +212,27 @@ function M.new(server, live_record)
         while not done do coroutine.yield(.05) end
         return ok, value
       end
-      local ok, result = editor("terminal_start", {cwd = root, request_id = net.random_token()})
-      if not ok then return server.fail(client, id, "not_loaded", "Open this Project on the desktop first") end
+      local function start() return editor("terminal_start", {cwd = root, request_id = net.random_token()}) end
+      local ok, result = start()
+      if not ok and not client.dead then
+        local done, endpoints
+        hub:discover({}, function(found) done, endpoints = true, found end)
+        while not done do coroutine.yield(.05) end
+        local window = endpoints[1]
+        if not window then return server.fail(client, id, "not_loaded", "Open Anvil on the desktop first") end
+        local loading, err
+        hub:editor_call(window.project, "project", {action = "open", path = root, request_id = net.random_token()},
+          function(a, b) done, loading, err = false, a, b end, function() return client.dead end)
+        while done do coroutine.yield(.05) end
+        if not loading then return server.fail(client, id, "not_loaded", tostring(err)) end
+        local deadline = system.get_time() + 20
+        repeat
+          coroutine.yield(.5)
+          ok, result = start()
+        until ok or client.dead or system.get_time() > deadline
+        if not ok then return server.fail(client, id, "not_loaded", "The Project did not open on the desktop") end
+      end
+      if client.dead then return end
       local deadline = system.get_time() + 30
       while ok and result.status == "starting" and system.get_time() < deadline and not client.dead do
         coroutine.yield(.2)
