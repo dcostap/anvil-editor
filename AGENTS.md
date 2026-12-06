@@ -16,6 +16,16 @@ Anvil is a personal editor fork. Prefer the smallest shared fix over new machine
 
 `CONTEXT.md` is the glossary, not an implementation plan. Clarify conflicting terms before changing them. Ask before renaming an established term. Record agreed terms with [CONTEXT-FORMAT.md](CONTEXT-FORMAT.md).
 
+## Tailored, with a vanilla fallback
+
+Anvil is tailored to the owner's own Pi setup: custom extensions, tools, models and logins. Build features that use this setup fully. For example, the Companion can show the owner's Pi tools in a special way.
+
+Each tailored feature must also work for another user with a vanilla Pi or a different setup:
+
+- Detect an optional extension, tool or feature at runtime. Never require it.
+- Without it, use the generic behavior. Show no error and no control that cannot work.
+- Test the fallback as well as the tailored path.
+
 ## Repository and dev app
 
 | Path | Purpose |
