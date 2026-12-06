@@ -69,6 +69,32 @@ class TranscriptTest {
         assertEquals(listOf("" to "{\"input\":\"*** Begin Patch\\n+add…"), cut.fields())
     }
 
+    // Pi's terminal notices for cache misses, with the same labels and numbers.
+    @Test
+    fun showsACacheMissBeforeTheReplyThatPaidForIt() {
+        val miss = { idle: Long, changed: Boolean, cost: Double -> JSONObject().put("tokens", 85_300).put("cost", cost)
+            .put("idle_ms", idle).put("model_changed", changed) }
+        val shown = blocks(listOf(
+            entry("a1", "assistant", "Done.", null, "cache_miss" to miss(720_000, false, 0.42)),
+            entry("a2", "assistant", "Again.", null, "cache_miss" to miss(1_000, true, 0.004)),
+            entry("a3", "assistant", "Once more.", null, "cache_miss" to miss(1_000, false, 0.2)),
+        )).filterIsInstance<Prose>()
+        assertEquals(listOf("cache_miss", "assistant", "cache_miss", "assistant", "cache_miss", "assistant"), shown.map { it.role })
+        assertEquals(listOf("Cache miss after 12m idle: 85k tokens re-billed (~\$0.42)",
+            "Cache miss after model switch: 85k tokens re-billed", "Cache miss: 85k tokens re-billed (~\$0.20)"),
+            shown.filter { it.role == "cache_miss" }.map { it.text })
+    }
+
+    // The context meter matches Pi's footer.
+    @Test
+    fun labelsContextUseAsPiFooterDoes() {
+        fun label(tokens: Long?, window: Long, percent: Double?) = PiContext.from(JSONObject().put("tokens", tokens ?: JSONObject.NULL)
+            .put("window", window).put("percent", percent ?: JSONObject.NULL).put("auto", true))!!.label
+        assertEquals("14.1%/400k", label(56_400, 400_000, 14.1))
+        assertEquals("?/1.0M", label(null, 1_000_000, null))
+        assertEquals(listOf("999", "1.2k", "85k", "1.5M", "12M"), listOf(999L, 1_234L, 85_300L, 1_500_000L, 12_000_000L).map(::formatTokens))
+    }
+
     @Test
     fun pairsAResultWithItsCallAcrossAnotherSendersMessage() {
         val shown = blocks(listOf(

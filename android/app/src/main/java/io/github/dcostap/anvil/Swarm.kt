@@ -33,9 +33,11 @@ sealed interface LinkState {
 }
 
 /// A message that the user sent from this phone, until Pi's transcript shows it. `created` is in Unix seconds. `paths`
-// has the Machine's copy of each attachment that went out, by attachment ID, so a retry does not send it again.
+// has the Machine's copy of each attachment that went out, by attachment ID, so a retry does not send it again. A
+// `command` names one of Pi's commands. Pi runs it, so it goes when Pi accepts it.
 data class Outgoing(val id: String, val project: String, val text: String, val created: Long, val state: Delivery,
-    val error: String? = null, val attachments: List<Attachment> = emptyList(), val paths: Map<String, String> = emptyMap()) {
+    val error: String? = null, val attachments: List<Attachment> = emptyList(), val paths: Map<String, String> = emptyMap(),
+    val command: Boolean = false) {
     // The text that Pi gets: the message, then the path of each attachment on its own line.
     val sent: String get() = (listOf(text) + attachments.mapNotNull { paths[it.id] }).filter { it.isNotBlank() }.joinToString("\n\n")
 }
@@ -96,14 +98,14 @@ class MachineLink(
     }
 
     // Sends the draft and its attachments. The message shows at once, and goes out when the Machine is connected.
-    fun send(project: String, key: Pair<String, String>) {
+    fun send(project: String, key: Pair<String, String>, command: Boolean = false) {
         val text = draft(key).trim()
         val files = attachments(key)
         if (text.isEmpty() && files.isEmpty() || key.second.isEmpty()) return
         drafts.remove(key)
         staged.remove(key)
         val message = Outgoing(UUID.randomUUID().toString(), project, text, System.currentTimeMillis() / 1000, Delivery.Waiting,
-            attachments = files)
+            attachments = files, command = command && files.isEmpty())
         outboxes[key] = outbox(key) + message
         deliver(key, message.id)
     }
@@ -145,7 +147,9 @@ class MachineLink(
                     else -> Delivery.Failed to e.message
                 }
             }
-            update(key, id) { if (it.state == Delivery.Sending) it.copy(state = next, error = error) else it }
+            update(key, id) {
+                if (it.state != Delivery.Sending) it else if (next == Delivery.Sent && it.command) null else it.copy(state = next, error = error)
+            }
         }
     }
 

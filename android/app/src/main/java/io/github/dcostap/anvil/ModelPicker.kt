@@ -41,8 +41,13 @@ import org.json.JSONObject
 // A model that Pi's /model offers, with the thinking levels that it supports.
 data class PiModel(val provider: String, val id: String, val name: String, val levels: List<String>)
 
-// Pi's model and thinking level, and the models that it offers (`pi.models`).
-data class PiSetup(val provider: String, val model: String, val thinking: String, val models: List<PiModel>) {
+// A slash command that Pi runs for the phone.
+data class PiCommand(val name: String, val description: String)
+
+// Pi's model and thinking level, the models and commands that it offers, whether an extension compacts with a chosen
+// model, and its Agent Name (`pi.models`).
+data class PiSetup(val provider: String, val model: String, val thinking: String, val models: List<PiModel>,
+    val commands: List<PiCommand> = emptyList(), val compactWithModel: Boolean = false, val name: String = "") {
     val current: PiModel? get() = models.firstOrNull { it.provider == provider && it.id == model }
     val label: String get() = (current?.name ?: model) + if (thinking == "off" || thinking.isEmpty()) "" else " · $thinking"
 
@@ -66,8 +71,13 @@ data class PiSetup(val provider: String, val model: String, val thinking: String
                     List(levels?.length() ?: 0) { levels!!.optString(it) })
             }
             val model = reply.optJSONObject("model")
+            val named = reply.optJSONArray("commands")
+            val commands = List(named?.length() ?: 0) { index ->
+                val c = named!!.getJSONObject(index)
+                PiCommand(c.optString("name"), c.optString("description"))
+            }
             return PiSetup(model?.optString("provider").orEmpty(), model?.optString("id").orEmpty(),
-                reply.optString("thinking", "off"), models)
+                reply.optString("thinking", "off"), models, commands, reply.optBoolean("compact_with_model"), reply.optString("name"))
         }
     }
 }
@@ -91,7 +101,6 @@ fun ModelChip(setup: PiSetup, modifier: Modifier = Modifier, open: () -> Unit) {
 @Composable
 fun ModelSheet(setup: PiSetup, dismiss: () -> Unit, choose: (PiModel?, String?) -> Unit) {
     val colors = MaterialTheme.colorScheme
-    var query by remember { mutableStateOf("") }
     ModalBottomSheet(onDismissRequest = dismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = colors.surface) {
         val levels = setup.current?.levels.orEmpty()
@@ -109,18 +118,30 @@ fun ModelSheet(setup: PiSetup, dismiss: () -> Unit, choose: (PiModel?, String?) 
             }
             Spacer(Modifier.size(16.dp))
         }
-        if (setup.models.size > 8) {
+        ModelList(setup.models, { it.provider == setup.provider && it.id == setup.model }) { model, chosen ->
+            dismiss(); if (!chosen) choose(model, null)
+        }
+    }
+}
+
+// Models with a search when the list is long. `chosen` marks the current model.
+@Composable
+fun ModelList(models: List<PiModel>, chosen: (PiModel) -> Boolean, pick: (PiModel, Boolean) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    var query by remember { mutableStateOf("") }
+    Column {
+        if (models.size > 8) {
             SearchField(query, { query = it }, "Search models")
             Spacer(Modifier.size(4.dp))
         }
         val q = query.trim().lowercase()
-        val shown = if (q.isEmpty()) setup.models else setup.models.filter {
+        val shown = if (q.isEmpty()) models else models.filter {
             q in it.name.lowercase() || q in it.id.lowercase() || q in it.provider.lowercase() || it.name.lowercase().containsInOrder(q)
         }
         LazyColumn(Modifier.fillMaxWidth().heightIn(max = 560.dp), contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp)) {
             items(shown, key = { it.provider + "/" + it.id }) { model ->
-                val chosen = model.provider == setup.provider && model.id == setup.model
-                Row(Modifier.fillMaxWidth().press { dismiss(); if (!chosen) choose(model, null) }.semantics { selected = chosen }
+                val chosen = chosen(model)
+                Row(Modifier.fillMaxWidth().press { pick(model, chosen) }.semantics { selected = chosen }
                     .padding(horizontal = 20.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Column(Modifier.weight(1f)) {

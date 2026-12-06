@@ -1,5 +1,6 @@
 package io.github.dcostap.anvil
 
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
@@ -336,6 +337,74 @@ class MachinesTest {
         assertEquals(false, params.has("model"))
         reply(thinking, "{}")
         rule.waitUntil(10_000) { rule.onAllNodesWithContentDescription("Model: Deep · high").fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    private val phoneSetup = "{\"instance\":\"i1\",\"model\":{\"provider\":\"local\",\"id\":\"fast\"},\"thinking\":\"off\"," +
+        "\"name\":\"brave-otter\",\"compact_with_model\":true,\"models\":[" +
+        "{\"provider\":\"local\",\"id\":\"fast\",\"name\":\"Fast\",\"levels\":[\"off\"]}," +
+        "{\"provider\":\"local\",\"id\":\"deep\",\"name\":\"Deep\",\"levels\":[\"off\",\"high\"]}]," +
+        "\"commands\":[{\"name\":\"compact\",\"description\":\"Compact the session context\"},{\"name\":\"hello\",\"description\":\"Say hello\"}]}"
+
+    // The composer shows Pi's context use as Pi's footer does. A tap shows details and compacts, also with another
+    // model. A failed compaction shows its reason.
+    @Test
+    fun showsContextAndCompacts() = fakeMachine {
+        openPi("[{\"id\":\"a1\",\"role\":\"assistant\",\"text\":\"Done.\",\"cache_miss\":{\"tokens\":85000,\"cost\":0.42," +
+            "\"idle_ms\":720000,\"model_changed\":false}}]", features = "\"terminal.list\",\"pi.models\",\"pi.compact\"")
+        reply(request("pi.models"), phoneSetup)
+        val page = { context: String -> "{\"instance\":\"i1\",\"messages\":[],\"context\":$context}" }
+        repeatedBytes["agent_transcript"] = page("{\"tokens\":56400,\"window\":400000,\"percent\":14.1,\"auto\":true,\"compacting\":false}")
+        rule.waitUntil(10_000) { rule.onAllNodes(hasText("14.1%/400k")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("Cache miss after 12m idle: 85k tokens re-billed (~\$0.42)").assertExists()
+        rule.onNodeWithText("14.1%/400k").performClick()
+        rule.onNodeWithText("56k of 400k tokens").assertExists()
+        rule.onNodeWithText("Compact with model").performClick()
+        rule.onNodeWithText("Deep").performClick()
+        val compact = request("pi.compact")
+        assertEquals(listOf("i1", "local", "deep"), listOf("instance", "provider", "model").map { params.getString(it) })
+        reply(compact, "{}")
+        val failed = "{\"text\":\"The model is too small\",\"time\":${System.currentTimeMillis()}}"
+        repeatedBytes["agent_transcript"] = page("{\"tokens\":56400,\"window\":400000,\"percent\":14.1,\"auto\":true," +
+            "\"compacting\":false,\"error\":$failed}")
+        rule.waitUntil(10_000) { rule.onAllNodes(hasText("The model is too small")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("Dismiss").performClick()
+        rule.onNodeWithText("14.1%/400k").performClick()
+        rule.onNodeWithText("Compact").performClick()
+        val plain = request("pi.compact")
+        assertEquals(false, params.has("model"))
+        reply(plain, "{}")
+    }
+
+    // A draft that starts with "/" offers Pi's commands. A command that Pi ran leaves no message. The conversation copies
+    // its Agent Address.
+    @Test
+    fun runsPiCommandsAndCopiesTheAgentAddress() = fakeMachine {
+        openPi(features = "\"terminal.list\",\"pi.models\"")
+        reply(request("pi.models"), phoneSetup)
+        rule.waitUntil(10_000) { rule.onAllNodesWithContentDescription("Model: Fast").fetchSemanticsNodes().isNotEmpty() }
+        rule.onNode(hasSetTextAction()).performTextReplacement("/he")
+        rule.onNodeWithText("Say hello").performClick()
+        rule.onNode(hasSetTextAction()).assert(hasText("/hello "))
+        rule.onNode(hasSetTextAction()).performTextReplacement("/hello roses")
+        rule.onNodeWithContentDescription("Send").performClick()
+        val send = request("chat.send")
+        assertEquals("/hello roses", params.getString("text"))
+        reply(send, "{}")
+        rule.waitUntil(10_000) { rule.onAllNodes(hasText("/hello roses")).fetchSemanticsNodes().isEmpty() }
+        rule.onNodeWithText("Sent").assertDoesNotExist()
+
+        rule.onNodeWithContentDescription("More").performClick()
+        rule.onNodeWithText("Copy Agent Address").performClick()
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        var copied = ""
+        rule.waitUntil(5_000) {
+            rule.runOnUiThread { copied = context.getSystemService(android.content.ClipboardManager::class.java)
+                .primaryClip?.getItemAt(0)?.text?.toString().orEmpty() }
+            copied.contains("brave-otter")
+        }
+        val address = JSONObject(copied)
+        assertEquals(listOf("anvil-agent-address", "t1", "brave-otter"), listOf("type", "terminal", "name").map { address.getString(it) })
+        assertEquals(true, address.getString("project").startsWith("anvil-machine://") && address.getString("project").endsWith("/Garden"))
     }
 
     // An image from the clipboard or the keyboard joins the draft's attachments.

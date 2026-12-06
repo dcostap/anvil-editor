@@ -85,6 +85,8 @@ fun blocks(messages: List<JSONObject>): List<Block> {
                 if (call < 0) blocks += output else blocks[call] = (blocks[call] as Call).copy(output = output)
             }
             "assistant" -> {
+                // Pi's notice for a cache miss goes before the reply that paid for it.
+                message.optJSONObject("cache_miss")?.let { blocks += Prose("$id:cache", "cache_miss", cacheMissText(it), message) }
                 val ids = message.optJSONArray("tool_call_ids")
                 var calls = 0
                 val prose = StringBuilder()

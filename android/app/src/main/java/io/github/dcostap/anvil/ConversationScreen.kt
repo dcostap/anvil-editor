@@ -70,6 +70,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
@@ -108,6 +110,10 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
     var readError by remember { mutableStateOf<String?>(null) }
     var actionError by remember { mutableStateOf<String?>(null) }
     var stopping by remember { mutableStateOf(false) }
+    // Pi's context use from the newest page. A compaction that fails after the first page shows its reason once.
+    var piContext by remember { mutableStateOf<PiContext?>(null) }
+    var contextOpen by remember { mutableStateOf(false) }
+    var failureSeen by remember { mutableStateOf<Long?>(null) }
     val conversation = terminal.id to instance
     val outbox = link.outbox(conversation)
     var revision by remember { mutableIntStateOf(0) }
@@ -179,6 +185,11 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
                 link.seen(terminal.id to instance, added.filter { it.optString("role") == "user" }.map { it.optString("text") to entrySeconds(it) })
                 partial = result.optJSONObject("partial_message")?.optString("text").orEmpty()
                 working = result.optBoolean("active_turn")
+                PiContext.from(result.optJSONObject("context"))?.let { now ->
+                    if (failureSeen != null && now.errorTime > failureSeen!! && now.error != null) actionError = now.error
+                    failureSeen = maxOf(failureSeen ?: 0L, now.errorTime)
+                    piContext = now
+                }
                 if (!working) stopping = false
                 loaded = true
                 readError = null
@@ -274,11 +285,40 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
             catch (e: Exception) { setup = before; actionError = problem(e) ?: "Pi did not change its model" }
         }
     }
+    // Compacts with Pi's current model, or with `model` through a Pi extension. The transcript reports the progress.
+    fun compact(model: PiModel?) {
+        scope.launch {
+            try {
+                val args = target().put("project", project.path)
+                if (model != null) args.put("provider", model.provider).put("model", model.id)
+                link.request("pi.compact", args)
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { actionError = problem(e) ?: "Pi did not compact" }
+        }
+    }
+    // The session's tokens and cost, from the overview of the transcript.
+    suspend fun usage(): JSONObject? = try {
+        val args = target().put("project", project.path).put("format", "json").put("overview", true)
+        JSONObject(link.call("agent_transcript", args).bytes.toString(Charsets.UTF_8)).optJSONObject("overview")?.optJSONObject("usage")
+    } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+    // A draft whose first word names one of Pi's commands, such as "/compact".
+    fun isCommand(text: String): Boolean {
+        val first = text.trim().split(Regex("""\s"""), 2)[0]
+        return first.startsWith("/") && setup?.commands?.any { "/" + it.name == first } == true
+    }
+    val clipboard = LocalClipboard.current
+    var menuOpen by remember { mutableStateOf(false) }
     // The draft as a text field state, so the keyboard can paste images into it. The link keeps the draft.
     val field = remember(conversation) { TextFieldState(link.draft(conversation)) }
-    LaunchedEffect(field) { snapshotFlow { field.text.toString() }.collect { if (it != link.draft(conversation)) link.edit(conversation, it) } }
+    // The field takes only drafts that it did not publish, such as a cleared draft after a send. A draft that the
+    // field published can arrive after a newer edit, and must not undo it.
+    val published = remember(field) { arrayOf(field.text.toString()) }
+    LaunchedEffect(field) { snapshotFlow { field.text.toString() }.collect {
+        published[0] = it
+        if (it != link.draft(conversation)) link.edit(conversation, it)
+    } }
     val draft = link.draft(conversation)
-    LaunchedEffect(draft) { if (draft != field.text.toString()) field.setTextAndPlaceCursorAtEnd(draft) }
+    LaunchedEffect(draft) { if (draft != published[0]) { published[0] = draft; field.setTextAndPlaceCursorAtEnd(draft) } }
     // The images of an entry, which Pi saved for this phone.
     @Composable
     fun EntryImages(message: JSONObject) {
@@ -316,7 +356,23 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
         }
     } }, navigationIcon = { IconButton(onClick = back) { Icon(painterResource(R.drawable.ic_back), "Back") } },
         colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.background),
-        actions = { IconButton(onClick = files) { Icon(painterResource(R.drawable.ic_folder), "Files") } }) }) { padding ->
+        actions = {
+            IconButton(onClick = files) { Icon(painterResource(R.drawable.ic_folder), "Files") }
+            val name = setup?.name?.ifEmpty { null } ?: terminal.agentName.ifEmpty { null }
+            if (name != null) Box {
+                IconButton(onClick = { menuOpen = true }) { Icon(painterResource(R.drawable.ic_more), "More") }
+                DropdownMenu(menuOpen, { menuOpen = false }) {
+                    DropdownMenuItem({ Text("Copy Agent Address") }, leadingIcon = { Icon(painterResource(R.drawable.ic_copy), null) },
+                        onClick = {
+                            menuOpen = false
+                            val address = JSONObject().put("type", "anvil-agent-address")
+                                .put("project", "anvil-machine://${link.record.machine}/${project.path}")
+                                .put("terminal", terminal.id).put("name", name).toString()
+                            scope.launch { clipboard.setClipEntry(ClipEntry(android.content.ClipData.newPlainText("Anvil", address))) }
+                        })
+                }
+            }
+        }) }) { padding ->
         Column(Modifier.padding(padding).consumeWindowInsets(padding).fillMaxSize().imePadding()
             .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)).background(colors.surface)) {
             Box(Modifier.fillMaxWidth().weight(1f)) {
@@ -382,8 +438,9 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
             Composer(field, link.attachments(conversation), ready = instance.isNotEmpty(), connecting = connecting,
                 working = working, stopping = stopping, canStop = link.level == "full" && online,
                 canAttach = "files.put_temp" in link.features || link.features.isEmpty(), setup = setup, choose = { choosing = true },
+                context = piContext, openContext = { contextOpen = true },
                 paste = { add(it) }, attach = { attaching = true }, open = ::open, remove = { link.replace(conversation, it.id, null) },
-                send = { actionError = null; link.send(project.path, conversation); toBottom() },
+                send = { actionError = null; link.send(project.path, conversation, isCommand(field.text.toString())); toBottom() },
                 stop = {
                     stopping = true
                     scope.launch {
@@ -402,6 +459,10 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
         ImageEditor(bitmap, done = { done(it); editing = null }, cancel = { editing = null })
     }
     if (choosing) setup?.let { ModelSheet(it, dismiss = { choosing = false }, choose = ::configure) }
+    if (contextOpen) piContext?.let {
+        ContextSheet(it, setup, idle = !working && "pi.compact" in link.features, usage = ::usage, dismiss = { contextOpen = false },
+            compact = ::compact)
+    }
     viewing?.let { ImageViewer(it) { viewing = null } }
 }
 
@@ -512,19 +573,38 @@ private fun Modifier.fadeTop() = graphicsLayer { compositingStrategy = Compositi
     drawRect(Brush.verticalGradient(0f to Color.Transparent, 24.dp.toPx() / size.height to Color.Black), blendMode = BlendMode.DstIn)
 }
 
-// The draft and its attachments, then a row with the plus button, Pi's model and one round button. With text or files,
-// the button sends; the message steers Pi when Pi works. Without them, while Pi works, the button stops Pi. The plus
-// button adds photos and files, and the keyboard can paste images.
+// The draft and its attachments, then a row with the plus button, Pi's model, its context use and one round button.
+// With text or files, the button sends; the message steers Pi when Pi works. Without them, while Pi works, the button
+// stops Pi. The plus button adds photos and files, and the keyboard can paste images. A draft that starts with "/"
+// offers Pi's commands.
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun Composer(field: TextFieldState, attachments: List<Attachment>, ready: Boolean, connecting: Boolean, working: Boolean,
-    stopping: Boolean, canStop: Boolean, canAttach: Boolean, setup: PiSetup?, choose: () -> Unit, paste: (List<Uri>) -> Unit,
-    attach: () -> Unit, open: (Attachment) -> Unit, remove: (Attachment) -> Unit, send: () -> Unit, stop: () -> Unit) {
+    stopping: Boolean, canStop: Boolean, canAttach: Boolean, setup: PiSetup?, choose: () -> Unit, context: PiContext?,
+    openContext: () -> Unit, paste: (List<Uri>) -> Unit, attach: () -> Unit, open: (Attachment) -> Unit, remove: (Attachment) -> Unit,
+    send: () -> Unit, stop: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val canSend = ready && (field.text.isNotBlank() || attachments.isNotEmpty())
     val stops = working && !canSend && canStop
     Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 10.dp)
         .background(colors.surfaceContainer, RoundedCornerShape(26.dp)).animateContentSize(tween(180))) {
+        val typed = field.text.toString()
+        val word = typed.removePrefix("/")
+        val offered = if (!typed.startsWith("/") || typed.any { it.isWhitespace() }) emptyList()
+            else setup?.commands.orEmpty().filter { it.name.startsWith(word) }.ifEmpty {
+                setup?.commands.orEmpty().filter { word in it.name }
+            }.take(6)
+        if (offered.isNotEmpty()) Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+            for (command in offered) key(command.name) {
+                Row(Modifier.fillMaxWidth().press { field.setTextAndPlaceCursorAtEnd("/${command.name} ") }
+                    .padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Text("/" + command.name, color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                    Text(command.description, Modifier.weight(1f), color = colors.onSurfaceVariant, fontSize = 13.sp, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
         if (attachments.isNotEmpty()) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
             .padding(start = 12.dp, end = 12.dp, top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for (file in attachments) key(file.id) { AttachmentTile(file, { open(file) }) { remove(file) } }
@@ -544,6 +624,7 @@ private fun Composer(field: TextFieldState, attachments: List<Attachment>, ready
                 Icon(painterResource(R.drawable.ic_plus), "Attach", Modifier.size(22.dp), tint = colors.onSurfaceVariant)
             }
             Box(Modifier.weight(1f)) { setup?.let { ModelChip(it, open = choose) } }
+            context?.let { ContextMeter(it, Modifier.padding(end = 4.dp), open = openContext) }
             val active = canSend || stops
             val fill by animateColorAsState(if (active) colors.primary else colors.onSurface.copy(alpha = 0.08f), tween(160), label = "fill")
             val ink by animateColorAsState(if (active) colors.onPrimary else colors.onSurface.copy(alpha = 0.38f), tween(160), label = "ink")
@@ -676,6 +757,8 @@ private fun ProseRow(block: Prose, more: (suspend () -> Unit)?, images: @Composa
         }
         "model", "thinking_level" -> Text((if (block.role == "model") "" else "Thinking ") + block.text,
             Modifier.fillMaxWidth(), color = colors.onSurfaceVariant, fontSize = 12.sp, textAlign = TextAlign.Center)
+        "cache_miss" -> Text(block.text, Modifier.fillMaxWidth(), color = warning(), fontSize = 12.sp, lineHeight = 16.sp,
+            textAlign = TextAlign.Center)
         else -> {
             val message = block.message
             val title = when (block.role) {
