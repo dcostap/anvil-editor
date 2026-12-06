@@ -115,6 +115,23 @@ test.describe("Remote Terminal Session", function()
     test.is_nil(result.sessions[1].snoozed_until)
   end)
 
+  test.it("lists every Project's sessions in one request", function(context)
+    local _, listed = call(context.owner, "terminal.list", {project = context.project})
+    local err, result = call(context.owner, "projects.list", {sessions = true})
+    test.is_nil(err)
+    local common = require "core.common"
+    for _, project in ipairs(result.projects) do
+      if common.path_equals(project.path, context.project) then
+        test.same(project.sessions, listed.sessions)
+      else
+        test.equal(#project.sessions, 0)
+      end
+    end
+    -- Without `sessions`, the list stays short.
+    _, result = call(context.owner, "projects.list", {})
+    test.is_nil(result.projects[1].sessions)
+  end)
+
   test.it("shows the Machine's screen, and typing takes control", function(context)
     local err, result = call(context.owner, "terminal.list", {project = context.project})
     test.is_nil(err)

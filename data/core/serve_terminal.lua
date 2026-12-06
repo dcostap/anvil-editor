@@ -126,15 +126,18 @@ function terminal.new(server)
     end
   end
 
-  -- The running Terminal Sessions of a Project, newest first, with the record fields that the Project Sidebar shows.
-  local function sessions_of(root)
-    local sessions = {}
+  -- The running Terminal Sessions of each Project by path key, newest first, with the record fields that the Project
+  -- Sidebar shows. With `root`, only that Project's sessions. Each call reads every session record, so a Client
+  -- that lists all Projects gets them from one call.
+  local function scan(root)
+    local only, projects = root and common.path_compare_key(root), {}
     -- The Project Sidebar saves each Snooze time by Terminal Session. A past time is no Snooze.
     local ok, snoozes = pcall(storage.load, "sidebar", "snoozes")
     snoozes = ok and type(snoozes) == "table" and snoozes or {}
     for _, name in ipairs(system.list_dir(USERDIR .. PATHSEP .. "terminal-sessions") or {}) do
       local record = read_record(name:match("^(%x+)%.lua$"))
-      if record and record.status == "running" and common.path_equals(record.project_path, root)
+      local key = record and common.path_compare_key(record.project_path)
+      if record and record.status == "running" and (not only or key == only)
           and terminal_link.host_alive(record.host_pid, record.host_creation_time)
           and not system.get_file_info(closed_marker(record.session_id)) then
         local session = {id = record.session_id}
@@ -143,14 +146,22 @@ function terminal.new(server)
         session.agent_name = agent_name.for_terminal(record.session_id)
         local snoozed = tonumber(snoozes[record.session_id])
         if snoozed and snoozed > os.time() then session.snoozed_until = snoozed end
-        sessions[#sessions + 1] = session
+        projects[key] = projects[key] or {}
+        table.insert(projects[key], session)
       end
     end
-    table.sort(sessions, function(a, b)
-      if (a.activity or 0) ~= (b.activity or 0) then return (a.activity or 0) > (b.activity or 0) end
-      return a.id < b.id
-    end)
-    return sessions
+    for _, sessions in pairs(projects) do
+      table.sort(sessions, function(a, b)
+        if (a.activity or 0) ~= (b.activity or 0) then return (a.activity or 0) > (b.activity or 0) end
+        return a.id < b.id
+      end)
+    end
+    return projects
+  end
+  server.sessions_by_project = scan
+
+  local function sessions_of(root)
+    return scan(root)[common.path_compare_key(root)] or {}
   end
 
   -- Each Project's last list gets a new revision when it changes. A waiting list request is answered when its

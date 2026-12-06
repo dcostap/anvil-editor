@@ -610,11 +610,15 @@ local function start_pairing(client, id, params)
 end
 
 -- `loaded` marks a Project that a desktop Window shows. `activity` is its last activity in Unix seconds.
-local function list_projects(client, id)
+-- `projects.list {sessions}` lists the Projects. With `sessions`, each Project has its running Terminal Sessions as
+-- `terminal.list` gives them, from one pass over the session records.
+local function list_projects(client, id, params)
   local state, list = shell_state(), {}
+  local sessions = params.sessions == true and server.sessions_by_project and server.sessions_by_project()
   for i, project in ipairs(projects()) do
     local key = common.path_compare_key(project.path)
-    list[i] = {path = project.path, scratch = project.scratch, loaded = state.loaded[key], activity = state.activity[key]}
+    list[i] = {path = project.path, scratch = project.scratch, loaded = state.loaded[key], activity = state.activity[key],
+      sessions = sessions and (sessions[key] or {}) or nil}
   end
   reply(client, id, {result = {projects = list}})
 end
@@ -701,7 +705,7 @@ local function handle(client, id, body, bytes)
   end
   -- A Client checks that a quiet connection still works.
   if request.method == "ping" then return reply(client, id, {result = {}}) end
-  if request.method == "projects.list" then return list_projects(client, id) end
+  if request.method == "projects.list" then return list_projects(client, id, params) end
   if request.method == "projects.paths" then
     local root = project_root(params.project)
     if not root then return fail(client, id, "not_a_project", "Unknown Project") end
@@ -836,6 +840,7 @@ local function start(listed)
   for _, module in ipairs(SERVICES) do
     for name, method in pairs(require(module).new(service_context)) do services[name] = method end
   end
+  server.sessions_by_project = service_context.sessions_by_project
   write_file(server.discovery, json.encode {version = 1, port = port, token = token,
     pid = system.get_process_id(), machine = server.machine, epoch = server.epoch})
   log("Machine server started: port=%d machine=%s epoch=%s projects=%s owner=%s", port, server.machine,
