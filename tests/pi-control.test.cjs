@@ -158,6 +158,7 @@ test("interactive Pi connects, receives each task once, and reports completion o
     commands = [{id: "human-question", action: "human", text: "Check reconnect too", instance: latest.instance}];
     await until(() => latest.receipts?.some(r => r.id === "human-question"));
     assert.equal(latest.receipts.find(r => r.id === "human-question").status, "accepted");
+    assert.equal(wakeups.length, 5, "A phone message to a busy Pi releases its waits, as a typed steer does");
     await handlers.get("message_end")({message: {role: "assistant", stopReason: "stop", content: [{type: "text", text: "Reconnect works"}]}}, ctx);
     await handlers.get("agent_settled")({aborted:false}, ctx);
     await until(() => latest.chat?.some(m => m.text === "Reconnect works"));

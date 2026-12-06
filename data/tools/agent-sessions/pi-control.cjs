@@ -345,8 +345,12 @@ module.exports = function (pi) {
         save();
         const context = command.answer_time ? `In reply to your answer at ${new Date(command.answer_time * 1000).toISOString()}:\n\n` : "";
         if (context || !runCommand(command.text)) {
+          const busy = !ctx.isIdle();
           pi.sendUserMessage(withPastedImages(context + command.text, ctx.model), {deliverAs: "steer"});
           request = command.id; // Project Chat posted this message itself.
+          // A typed steer ends a tool's wait through Pi's input event. This message does not fire it, so a tool that
+          // waits, such as a subagent wait, would hold the message until the wait ends.
+          if (busy) pi.events.emit("anvil:agent-steer", undefined);
         }
       } else if (command.action === "compact") {
         if (command.instance !== instance || endpoint !== hostDiscovery) throw new Error("Conversation changed");
