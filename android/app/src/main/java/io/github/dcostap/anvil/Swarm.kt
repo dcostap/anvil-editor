@@ -1,13 +1,21 @@
 package io.github.dcostap.anvil
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.SystemClock
 import android.util.Log
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -20,6 +28,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 
@@ -56,11 +65,93 @@ enum class Delivery {
 
 // The connection to one paired Machine. While started, it connects again after each disconnect, with a growing
 // delay up to 5 seconds, as the desktop Client does.
+// A conversation as the phone loaded it. It stays when the user leaves the conversation, so a return shows it at once
+// and reads only what is new.
+class ChatState {
+    var instance by mutableStateOf("")
+    val messages = mutableStateListOf<JSONObject>()
+    var loaded by mutableStateOf(false)
+    var partial by mutableStateOf("")
+    var working by mutableStateOf(false)
+    var older by mutableStateOf("")
+    // Pi's context use from the newest page. A compaction that fails after the first page shows its reason once.
+    var piContext by mutableStateOf<PiContext?>(null)
+    var failureSeen by mutableStateOf<Long?>(null)
+    var setup by mutableStateOf<PiSetup?>(null)
+    val list = LazyListState()
+}
+
+// `snapshot` keeps the last list of Projects between app starts. `problem` names a reason, such as Tailscale being off,
+// why the phone cannot reach a host now, so the link says it at once and does not wait for a timeout.
 class MachineLink(
-    val record: MachineRecord, private val scope: CoroutineScope, private val online: suspend (MachineLink) -> Unit,
+    val record: MachineRecord, private val scope: CoroutineScope, private val snapshot: java.io.File? = null,
+    private val problem: (String) -> String? = { null }, private val online: suspend (MachineLink) -> Unit,
 ) {
     var state by mutableStateOf<LinkState>(LinkState.Connecting)
         private set
+    // The last listing of each folder that the user opened, so a folder shows at once and offline.
+    val folders = HashMap<String, List<FileEntry>>()
+    // The last list of Projects, so that home shows it at once, also after a restart and while offline. Null until
+    // the first list.
+    var projects by mutableStateOf(try {
+        snapshot?.takeIf { it.exists() }?.let { projectsOf(JSONArray(it.readText())) }
+    } catch (_: Exception) { null })
+    private var saved = ""
+    // Completes to end the wait before the next connection attempt, for example when the network changes.
+    private var wake = CompletableDeferred<Unit>()
+    private val chats = HashMap<String, ChatState>()
+
+    // The loaded conversation of a Terminal Session. It stays while the app runs.
+    fun chat(terminal: String): ChatState = chats.getOrPut(terminal) { ChatState() }
+
+    // The problem of the last Project list, or null. A lost connection is no problem here: the link connects again.
+    var listError by mutableStateOf<String?>(null)
+        private set
+    private var watchers = 0
+    private var watching: Job? = null
+    // The Machine sends no change events for Terminal Sessions, so the list repeats every 2 seconds while a screen
+    // shows it, as the desktop does. All screens that show it share one loop, so two lists never race.
+    fun watch() {
+        if (watchers++ > 0) return
+        watching = scope.launch {
+            while (true) {
+                if (state != LinkState.Online) { listError = null; snapshotFlow { state }.first { it == LinkState.Online } }
+                try {
+                    projects = overview()
+                    listError = null
+                } catch (e: MachineError) {
+                    if (e.code != "offline" && e.code != "disconnected") listError = e.message
+                }
+                withTimeoutOrNull(2000) { snapshotFlow { state }.drop(1).first() }
+            }
+        }
+    }
+    fun unwatch() {
+        if (--watchers > 0) return
+        watching?.cancel()
+        watching = null
+    }
+
+    // When each session last started to work, in seconds. Sessions sort by it, so sessions that work at the same
+    // time keep their places while each one writes, and a session moves up only when it starts a new turn.
+    private val starts = HashMap<String, Long>()
+    private val busy = HashSet<String>()
+    private fun noteWork(projects: List<Project>) {
+        val now = System.currentTimeMillis() / 1000
+        for (terminal in projects.flatMap { it.terminals }) {
+            when {
+                !terminal.working -> busy.remove(terminal.id)
+                // A session that already works when the phone first sees it keeps the time that it showed then.
+                busy.add(terminal.id) -> starts[terminal.id] = if (terminal.id in seenWork) now else terminal.activity
+            }
+            seenWork.add(terminal.id)
+        }
+    }
+    private val seenWork = HashSet<String>()
+    fun rank(terminal: Terminal): Long = starts[terminal.id] ?: terminal.activity
+    fun rank(project: Project): Long = project.terminals.maxOfOrNull(::rank) ?: project.activity
+    // The sessions of a Project, the most recently started first. The ID breaks ties, so the Machine's order does not.
+    fun ordered(terminals: List<Terminal>) = terminals.sortedWith(compareByDescending<Terminal> { rank(it) }.thenBy { it.id })
     // The methods that the Machine named in its last `hello`.
     var features: Set<String> = emptySet()
         private set
@@ -202,6 +293,7 @@ class MachineLink(
         var wait = 250L
         while (true) {
             try {
+                problem(record.host)?.let { throw MachineError("unreachable", it) }
                 val credentials = JSONObject().put("device", record.device).put("token", record.token)
                 val (opened, hello) = MachineConnection.open(record.host, record.port, credentials)
                 val list = hello.optJSONArray("features")
@@ -221,7 +313,8 @@ class MachineLink(
                 state = LinkState.Offline(if (e.code == "offline") null else e.message ?: e.code)
             }
             connection = null
-            delay(wait)
+            withTimeoutOrNull(wait) { wake.await() }
+            wake = CompletableDeferred()
             wait = minOf(wait * 2, 5000L)
         }
     }
@@ -240,6 +333,9 @@ class MachineLink(
         try { opened.request("ping"); true } catch (e: MachineError) { e.code != "offline" && e.code != "disconnected" }
     } == true
 
+    // A changed network can reach the Machine now. A link that waits connects again at once.
+    fun retry() { wake.complete(Unit) }
+
     // After the app was away, check the connection at once, not at the next ping.
     fun check() {
         val opened = connection ?: return
@@ -253,21 +349,34 @@ class MachineLink(
         return open.call(method, params, bytes)
     }
 
-    // The Machine's Projects, each with its running Terminal Sessions, newest first.
+    // The Machine's Projects, each with its running Terminal Sessions, newest first. The Machine gives all sessions in
+    // one reply. An older Machine needs one `terminal.list` for each Project. A changed list goes to the snapshot.
     suspend fun overview(): List<Project> = coroutineScope {
-        val list = request("projects.list").optJSONArray("projects")
         val listsTerminals = "terminal.list" in features
-        (0 until (list?.length() ?: 0)).map { i ->
-            val item = list!!.getJSONObject(i)
-            val path = item.getString("path")
+        val list = request("projects.list", JSONObject().put("sessions", listsTerminals)).optJSONArray("projects") ?: JSONArray()
+        val items = (0 until list.length()).map { i ->
+            val item = list.getJSONObject(i)
             async {
-                Project(path, item.optBoolean("scratch"), if (listsTerminals) terminals(path) else emptyList(),
-                    item.optBoolean("loaded"), item.optLong("activity"))
+                if (!item.has("sessions") && listsTerminals) item.put("sessions", terminals(item.getString("path")))
+                item
             }
         }.awaitAll()
+        val text = JSONArray(items).toString()
+        val file = snapshot
+        if (text != saved && file != null) {
+            saved = text
+            withContext(Dispatchers.IO) {
+                try {
+                    val part = java.io.File(file.path + ".part")
+                    part.writeText(text)
+                    part.renameTo(file)
+                } catch (e: java.io.IOException) { Log.d("AnvilMachine", "Cannot save the Project list: $e") }
+            }
+        }
+        projectsOf(JSONArray(items)).also(::noteWork)
     }
 
-    private suspend fun terminals(project: String): List<Terminal> {
+    private suspend fun terminals(project: String): JSONArray? {
         val sessions = try {
             request("terminal.list", JSONObject().put("project", project)).optJSONArray("sessions")
         } catch (e: MachineError) {
@@ -275,13 +384,36 @@ class MachineLink(
             Log.d("AnvilMachine", "No Terminal Sessions for $project: ${e.code}")
             null
         }
-        return (0 until (sessions?.length() ?: 0)).map { Terminal.from(sessions!!.getJSONObject(it)) }
+        return sessions
     }
 }
 
+private fun terminalsOf(list: JSONArray?) = (0 until (list?.length() ?: 0)).map { Terminal.from(list!!.getJSONObject(it)) }
+
+// Projects from `projects.list` items with their `sessions`.
+private fun projectsOf(items: JSONArray) = (0 until items.length()).map { i ->
+    val item = items.getJSONObject(i)
+    Project(item.getString("path"), item.optBoolean("scratch"), terminalsOf(item.optJSONArray("sessions")),
+        item.optBoolean("loaded"), item.optLong("activity"), item.optBoolean("collapsed"))
+}
+
+// Why this phone cannot reach `host` now, or null. A Tailscale name or address needs a VPN, which is Tailscale on
+// Android; without one, a connection would only wait for its timeout.
+fun Context.networkProblem(host: String): String? {
+    val manager = getSystemService(ConnectivityManager::class.java) ?: return null
+    if (manager.activeNetwork == null) return "This phone has no network connection"
+    val parts = host.split('.')
+    val tailscale = host.endsWith(".ts.net", ignoreCase = true) ||
+        parts.size == 4 && parts[0] == "100" && (parts[1].toIntOrNull() ?: 0) in 64..127
+    @Suppress("DEPRECATION")
+    val vpn = manager.allNetworks.any { manager.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true }
+    return if (tailscale && !vpn) "Tailscale is off on this phone" else null
+}
+
 // `loaded` marks a Project that a desktop Window shows. `activity` is its last activity in Unix seconds, or 0.
+// `collapsed` is the desktop Sidebar's fold of the Project.
 data class Project(val path: String, val scratch: Boolean, val terminals: List<Terminal>, val loaded: Boolean = false,
-    val activity: Long = 0) {
+    val activity: Long = 0, val collapsed: Boolean = false) {
     val name: String get() = if (scratch) "Scratch" else path.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\')
 
     // The latest activity of the Project or of one of its Terminal Sessions.
@@ -318,7 +450,7 @@ data class Terminal(
 class Shared(val text: String, val attachments: List<Attachment>)
 
 // All paired Machines and their open notes. The connections run between `start` and `stop`, while the app shows.
-class Swarm(context: Context) {
+class Swarm(private val context: Context) {
     private val store = MachineStore(context)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var started = false
@@ -328,9 +460,21 @@ class Swarm(context: Context) {
     var shared by mutableStateOf<Shared?>(null)
 
     // A Machine that comes online gets the recovered text of its notes.
-    private fun link(record: MachineRecord) = MachineLink(record, scope) { notes.resume(it) }
+    private fun link(record: MachineRecord) = MachineLink(record, scope,
+        java.io.File(context.filesDir, "projects-" + record.machine + ".json"), { context.networkProblem(it) }) { notes.resume(it) }
+
+    // A new or changed network, such as Tailscale turning on, can reach the Machines now.
+    private val network = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) { scope.launch { links.forEach { it.retry() } } }
+        override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) { onAvailable(network) }
+    }
+    private var watching = false
 
     fun start() {
+        if (!watching) try {
+            context.getSystemService(ConnectivityManager::class.java)?.registerDefaultNetworkCallback(network)
+            watching = true
+        } catch (_: Exception) {}
         started = true
         stopping?.cancel()
         links.forEach { it.start(); it.check() }
@@ -341,7 +485,11 @@ class Swarm(context: Context) {
         started = false
         stopping = scope.launch {
             withTimeoutOrNull(5000) { notes.flush() }
-            if (!started) links.forEach { it.stop() }
+            if (!started) {
+                links.forEach { it.stop() }
+                if (watching) try { context.getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(network) } catch (_: Exception) {}
+                watching = false
+            }
         }
     }
 

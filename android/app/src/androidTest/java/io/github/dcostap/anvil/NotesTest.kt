@@ -9,6 +9,8 @@ import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.longClick
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -40,13 +42,16 @@ class NotesTest {
         rule.waitUntil(20_000) { rule.onAllNodes(hasText(text)).fetchSemanticsNodes().isNotEmpty() }
     }
 
-    // Through the Project picker, because home folds a Project that no desktop Window shows.
+    // Through the search, because home folds a Project that no desktop Window shows. The search text is shorter than
+    // the name, so only the Project's row has the whole name.
     private fun openProject() {
         val name = project.substringAfterLast('\\')
-        rule.waitUntil(20_000) { rule.onAllNodesWithContentDescription("Projects").fetchSemanticsNodes().isNotEmpty() }
-        rule.onNodeWithContentDescription("Projects").performClick()
-        rule.waitUntil(20_000) { rule.onAllNodesWithContentDescription("Open files in $name").fetchSemanticsNodes().isNotEmpty() }
-        rule.onNodeWithContentDescription("Open files in $name").performClick()
+        rule.waitUntil(20_000) { rule.onAllNodesWithContentDescription("Search").fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithContentDescription("Search").performClick()
+        rule.onNodeWithTag("home search").performTextReplacement(name.dropLast(1))
+        waitForText(name)
+        rule.onNodeWithText(name).performTouchInput { longClick() }
+        rule.onNodeWithText("Files").performClick()
     }
 
     private fun keep(name: String, base: String, text: String) = RecoveryStore(context)
@@ -58,8 +63,8 @@ class NotesTest {
             openProject()
             waitForText("Notas")
             rule.onNodeWithText("Notas").performClick()
-            waitForText("Dia")
-            rule.onNodeWithText("Dia").performClick()
+            waitForText("Dia.md")
+            rule.onNodeWithText("Dia.md").performClick()
             rule.waitUntil(20_000) { rule.onAllNodes(hasTestTag("note")).fetchSemanticsNodes().isNotEmpty() }
             rule.onNodeWithTag("note").performTextReplacement("# Día\n\nUn **niño** y [[Año]]. Más\n")
             waitForDisk(path("Notas\\Dia.md"), "# Día\r\n\r\nUn **niño** y [[Año]]. Más\r\n")
@@ -72,8 +77,8 @@ class NotesTest {
         keep("conflict.md", "antes\n", "mío\n")
         ActivityScenario.launch(MainActivity::class.java).use {
             openProject()
-            waitForText("conflict")
-            rule.onNodeWithText("conflict").performClick()
+            waitForText("conflict.md")
+            rule.onNodeWithText("conflict.md").performClick()
             waitForText("Changed on the Machine")
             rule.onNodeWithText("Keep mine").performClick()
             waitForDisk(path("conflict.md"), "mío\n")

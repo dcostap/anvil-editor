@@ -7,7 +7,9 @@ import org.json.JSONObject
 // assistant text as one line, `→ name {json arguments}`, and lists the call IDs in `tool_call_ids`. Each result is a
 // separate `toolResult` entry with the `tool_call_id` of its call, and shows in the row of its call. A Pi from before
 // `tool_call_ids` sends no IDs; its results then show on their own, because a match by name or order can be wrong for parallel calls.
-// Nothing here knows a tool by its name. Extensions add tools, and every tool shows the same way.
+// Every tool shows the same way, by its name and its first text argument. One tailored exception: the owner's
+// Antigravity bridge reports each of agy's own actions as an `agy_action` call, which shows as the Pi tool that does
+// the same job (`agyView`). Without that bridge, nothing changes.
 
 sealed interface Block { val key: String }
 
@@ -26,6 +28,9 @@ data class Call(override val key: String, val id: String, val name: String, val 
     // The arguments as written, or null when the Machine cut them and they are no longer JSON.
     val parsed: JSONObject? get() = try { JSONObject(arguments) } catch (_: Exception) { null }
 
+    // The name and summary that the folded row shows.
+    val view: ToolView get() = (if (name == "agy_action") parsed?.let(::agyView) else null) ?: ToolView(name, summary)
+
     // The first text argument on one line, for the folded row.
     val summary: String get() {
         val values = parsed ?: return arguments.oneLine()
@@ -35,6 +40,38 @@ data class Call(override val key: String, val id: String, val name: String, val 
         }
         return if (values.length() == 0) "" else arguments.oneLine()
     }
+}
+
+// How a call shows in its folded row. `hidden` marks a call that shows only when it fails.
+data class ToolView(val name: String, val summary: String, val hidden: Boolean = false)
+
+// An Antigravity action as the Pi tool that does the same job, from its kind and input, as the desktop's `tool-rows`
+// extension shows it. agy's status checks of its own background tasks are hidden.
+private fun agyView(args: JSONObject): ToolView {
+    val input = args.optJSONObject("input") ?: JSONObject()
+    fun text(vararg keys: String) = keys.firstNotNullOfOrNull { key -> (input.opt(key) as? String)?.takeIf { it.isNotEmpty() } }
+    val tool = args.optString("tool").ifEmpty { "agy" }
+    val title = args.optString("title")
+    val path = (args.optJSONArray("paths")?.opt(0) as? String)?.takeIf { it.isNotEmpty() }
+        ?: text("Path", "AbsolutePath", "TargetFile", "FilePath", "DirectoryPath", "path", "file_path")
+    if (tool == "manage_task" && text("Action").equals("status", ignoreCase = true)) return ToolView(tool, "status", hidden = true)
+    when (args.optString("kind")) {
+        "execute" -> return ToolView("run", (text("CommandLine", "Command", "command") ?: title).oneLine())
+        "read" -> if (path != null) return ToolView("read", path)
+        "edit" -> if (path != null) {
+            val writes = listOf("CodeContent", "Content", "content").any { input.opt(it) is String }
+            return ToolView(if (writes) "write" else "edit", path)
+        }
+        "search" -> {
+            val pattern = text("Query", "Pattern", "query", "pattern")
+            if (tool == "search_web") return ToolView(tool, (pattern ?: title).oneLine())
+            if (pattern != null) return ToolView("grep", pattern.oneLine())
+        }
+        "fetch" -> text("Url", "url")?.let { return ToolView("fetch", it) }
+    }
+    // Other actions keep agy's tool name. A title like "Run manage_task" says nothing more.
+    val first = input.keys().asSequence().mapNotNull { input.opt(it) as? String }.firstOrNull()
+    return ToolView(tool, (if (title.isNotEmpty() && title != "Run $tool") title else first ?: "").oneLine())
 }
 
 data class Output(override val key: String, val message: JSONObject) : Step {
@@ -60,6 +97,31 @@ val PASTE = Regex("""^"?(?:[A-Za-z]:)?[\\/].*[\\/]anvil-pastes[\\/][^\\/]+[\\/](
 fun comparable(text: String): String = text.replace("\r\n", "\n").lines()
     .filterNot { it.trim() == "[image]" || PASTE.matches(it.trim()) }.joinToString("\n").replace(Regex("\n{3,}"), "\n\n").trim()
 
+// Pi's summary of earlier turns as Markdown. Pi lists the files that the turns read and changed in `<read-files>` and
+// `<modified-files>`; they show as lists. Other tags, such as the `<previous-summary>` around an older summary, go.
+private val SUMMARY_TAG = Regex("""^<(/?)([a-z][a-z-]*)>(.*)$""")
+private val FILE_LISTS = mapOf("read-files" to "Read files", "modified-files" to "Changed files")
+fun summaryMarkdown(text: String): String {
+    val out = StringBuilder()
+    var listing = false
+    for (line in text.replace("\r\n", "\n").lines()) {
+        val tag = SUMMARY_TAG.matchEntire(line.trim())
+        val rest = if (tag == null) line else tag.groupValues[3]
+        if (tag != null) {
+            val title = FILE_LISTS[tag.groupValues[2]]
+            listing = tag.groupValues[1].isEmpty() && title != null
+            if (listing) out.append("\n### ").append(title).append("\n\n")
+            if (rest.isBlank()) continue
+        }
+        out.append(if (listing && rest.isNotBlank()) "- " + rest.trim() else rest).append('\n')
+    }
+    return out.toString().replace(Regex("\n{3,}"), "\n\n").trim()
+}
+
+// The first line of a summary that is not a heading, such as its first goal, for a closed summary.
+fun summaryPreview(text: String): String = summaryMarkdown(text).lineSequence().map { it.trim() }
+    .firstOrNull { it.isNotEmpty() && !it.startsWith("#") }?.replace(Regex("""^(\d+\.|[-*])\s+"""), "").orEmpty()
+
 // Image files that a text names, as written, such as "out/chart.png" or "C:\shots\a.jpg". Web addresses do not count.
 private val IMAGE_PATH = Regex("""(?:[A-Za-z]:[\\/])?[\w.\-\\/]*[\w\-]\.(?:png|jpe?g|gif|webp)\b""", RegexOption.IGNORE_CASE)
 fun imagePaths(text: String): List<String> =
@@ -68,6 +130,12 @@ fun imagePaths(text: String): List<String> =
 private val callLine = Regex("""^→ (\S+) (\{.*)$""")
 
 fun String.oneLine(): String = trim().replace(Regex("""\s+"""), " ")
+
+// A path in the Project `root` as a path from the root, such as "src\main.c". Other text stays.
+fun String.inside(root: String): String {
+    val prefix = root.replace('\\', '/').trimEnd('/') + "/"
+    return if (prefix.length > 1 && replace('\\', '/').startsWith(prefix, ignoreCase = true)) substring(prefix.length) else this
+}
 
 // A diff shows its added and removed lines in colour. Other multi-line text shows as written.
 fun String.looksLikeDiff(): Boolean = lineSequence().any { it.startsWith("@@") || it.startsWith("+++ ") || it.startsWith("--- ") }
@@ -113,6 +181,7 @@ fun blocks(messages: List<JSONObject>): List<Block> {
             else -> blocks += Prose(id, role, message.optString("text"), message)
         }
     }
+    blocks.removeAll { it is Call && it.view.hidden && it.output?.failed != true }
     // Mark the text that ends each turn: the last user or assistant text before the user speaks again.
     var turnEnd = true
     for (index in blocks.indices.reversed()) {

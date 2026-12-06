@@ -79,16 +79,17 @@ private const val LONG_SIDE = 2048
 class AttachmentError(message: String) : Exception(message)
 
 // Reads a picked or shared file. An image that Android can decode becomes a scaled JPEG, or a PNG for a PNG, such as
-// a screenshot with text.
+// a screenshot with text. Another image goes as it is.
 suspend fun Context.attachment(uri: Uri): Attachment = withContext(Dispatchers.IO) {
     val mime = contentResolver.getType(uri) ?: "application/octet-stream"
     val name = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
         if (cursor.moveToFirst()) cursor.getString(0) else null
     } ?: uri.lastPathSegment?.substringAfterLast('/') ?: "file"
     if (mime.startsWith("image/") && mime != "image/gif" && mime != "image/svg+xml") {
-        val bitmap = decode(uri) ?: throw AttachmentError("$name is not an image that Android can read")
+        val bitmap = decode(uri)
         val png = mime == "image/png"
-        return@withContext Attachment(UUID.randomUUID().toString(), imageName(name, png), if (png) "image/png" else "image/jpeg", encode(bitmap, png))
+        if (bitmap != null) return@withContext Attachment(UUID.randomUUID().toString(), imageName(name, png),
+            if (png) "image/png" else "image/jpeg", encode(bitmap, png))
     }
     val bytes = contentResolver.openInputStream(uri)?.use { input ->
         val out = ByteArrayOutputStream()
@@ -131,7 +132,7 @@ fun Context.decode(uri: Uri): Bitmap? = try {
         } ?: 0f
         bitmap?.let { scaled(rotated(it, degrees)) }
     }
-} catch (e: Exception) { null }
+} catch (e: Exception) { android.util.Log.d("AnvilAttachment", "Cannot decode $uri: $e"); null }
 
 fun decode(bytes: ByteArray): Bitmap? = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
 

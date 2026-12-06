@@ -87,6 +87,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.filterNotNull
 import org.json.JSONObject
 import java.time.Instant
 import java.time.LocalDate
@@ -95,29 +96,29 @@ import java.time.format.DateTimeFormatter
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, back: () -> Unit, files: () -> Unit,
-    incoming: Shared? = null, took: () -> Unit = {}) {
+fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, back: () -> Unit,
+    incoming: Shared? = null, took: () -> Unit = {}, tabs: @Composable () -> Unit = {}) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
-    var instance by remember { mutableStateOf("") }
-    val messages = remember { mutableStateListOf<JSONObject>() }
-    var loaded by remember { mutableStateOf(false) }
-    var partial by remember { mutableStateOf("") }
-    var working by remember { mutableStateOf(false) }
-    var older by remember { mutableStateOf("") }
+    val chat = remember(link, terminal.id) { link.chat(terminal.id) }
+    var instance by chat::instance
+    val messages = chat.messages
+    var loaded by chat::loaded
+    var partial by chat::partial
+    var working by chat::working
+    var older by chat::older
     var loading by remember { mutableStateOf(false) }
     var readError by remember { mutableStateOf<String?>(null) }
     var actionError by remember { mutableStateOf<String?>(null) }
     var stopping by remember { mutableStateOf(false) }
-    // Pi's context use from the newest page. A compaction that fails after the first page shows its reason once.
-    var piContext by remember { mutableStateOf<PiContext?>(null) }
+    var piContext by chat::piContext
     var contextOpen by remember { mutableStateOf(false) }
-    var failureSeen by remember { mutableStateOf<Long?>(null) }
+    var failureSeen by chat::failureSeen
     val conversation = terminal.id to instance
     val outbox = link.outbox(conversation)
     var revision by remember { mutableIntStateOf(0) }
-    val list = rememberLazyListState()
+    val list = chat.list
     val online = link.state == LinkState.Online
     // A Pi that this phone just started needs a few seconds to connect. Until then, a failed read is no error yet.
     // Another session shows the loading skeleton until its first page arrives.
@@ -155,19 +156,45 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { actionError = problem(e) }
     }
+    // Sent messages that these entries show leave the outbox.
+    fun settle(added: List<JSONObject>) = link.seen(terminal.id to instance,
+        added.filter { it.optString("role") == "user" }.map { it.optString("text") to entrySeconds(it) })
+    // A sent message can be older than the first page, for example after Pi wrote many entries while the user was
+    // away. A search of the transcript finds it.
+    suspend fun findSent() {
+        for (message in link.outbox(terminal.id to instance)) {
+            if (message.state != Delivery.Sent && message.state != Delivery.Unconfirmed) continue
+            val words = comparable(message.sent).lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }?.take(200) ?: continue
+            try {
+                val found = link.call("agent_transcript", reading().put("query", words).put("limit", 1).put("max_chars", 32000))
+                settle(entries(JSONObject(found.bytes.toString(Charsets.UTF_8))))
+            } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+        }
+    }
     suspend fun loadOlder() {
         if (older.isEmpty() || loading) return
         loading = true
         try {
             val result = page("before", older)
-            messages.addAll(0, entries(result)); older = result.optString("next_before")
+            val added = entries(result)
+            messages.addAll(0, added); older = result.optString("next_before")
+            settle(added)
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { actionError = problem(e) }
         finally { loading = false }
     }
     val shown by remember { derivedStateOf { blocks(messages.toList()) } }
     // An entry with tool calls shows as several blocks. "Read more" goes under its last text.
-    val lastParts by remember { derivedStateOf { shown.filterIsInstance<Prose>().associate { it.message.optString("id") to it.key } } }
+    // The last block of each entry, a text or a tool call. Only a text that ends its entry loads the rest by itself.
+    val lastParts by remember { derivedStateOf {
+        val last = HashMap<String, String>()
+        for (block in shown) when (block) {
+            is Prose -> last[block.message.optString("id")] = block.key
+            is Call -> last[block.entry.optString("id")] = block.key
+            else -> {}
+        }
+        last
+    } }
     // While Pi works, its newest text does not end the turn yet.
     val unfinished by remember { derivedStateOf {
         shown.lastOrNull { it is Prose && (it.role == "assistant" || it.role == "user") }?.takeIf { (it as Prose).role == "assistant" }?.key
@@ -183,7 +210,8 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
                 val known = messages.mapTo(HashSet()) { it.optString("id") }
                 val added = entries(result).filter { known.add(it.optString("id")) }
                 messages.addAll(added)
-                link.seen(terminal.id to instance, added.filter { it.optString("role") == "user" }.map { it.optString("text") to entrySeconds(it) })
+                settle(added)
+                if (last == null && older.isNotEmpty()) findSent()
                 partial = result.optJSONObject("partial_message")?.optString("text").orEmpty()
                 working = result.optBoolean("active_turn")
                 PiContext.from(result.optJSONObject("context"))?.let { now ->
@@ -196,6 +224,11 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
                 readError = null
                 if (result.has("next_after")) continue
             } catch (e: CancellationException) { throw e }
+            catch (e: MachineError) {
+                // Pi started another conversation in this Terminal. Show the new one.
+                if (e.code != "replaced") readError = problem(e)
+                else { messages.clear(); older = ""; partial = ""; loaded = false; readError = null; instance = ""; continue }
+            }
             catch (e: Exception) { readError = problem(e) }
             delay(1500)
         }
@@ -214,7 +247,9 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
         val info = list.layoutInfo
         info.totalItemsCount > 0 && (info.visibleItemsInfo.lastOrNull()?.index ?: 0) >= info.totalItemsCount - 2
     } }
-    LaunchedEffect(atTop, older) { if (atTop) loadOlder() }
+    // A load runs to its end. The Machine cannot cancel a read, so a load that restarted each time the list moved would
+    // leave many reads open there.
+    LaunchedEffect(Unit) { snapshotFlow { older.takeIf { atTop } }.filterNotNull().collect { loadOlder() } }
     val atBottom by remember { derivedStateOf { list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset < 200 } }
     fun toBottom() { follow = true; scope.launch { list.animateScrollToItem(0) } }
     // Text and files that another app shared go into the draft once Pi's conversation is known.
@@ -262,7 +297,7 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
     }
     var viewing by remember { mutableStateOf<ImageBitmap?>(null) }
     // Pi's model and thinking level. The newest change in the transcript, from here or the desktop, reads them again.
-    var setup by remember { mutableStateOf<PiSetup?>(null) }
+    var setup by chat::setup
     var choosing by remember { mutableStateOf(false) }
     val changed by remember { derivedStateOf { messages.lastOrNull { it.optString("role") == "model" || it.optString("role") == "thinking_level" }?.optString("id") } }
     LaunchedEffect(instance, changed, online) {
@@ -307,8 +342,6 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
         val first = text.trim().split(Regex("""\s"""), 2)[0]
         return first.startsWith("/") && setup?.commands?.any { "/" + it.name == first } == true
     }
-    val clipboard = LocalClipboard.current
-    var menuOpen by remember { mutableStateOf(false) }
     // The draft as a text field state, so the keyboard can paste images into it. The link keeps the draft.
     val field = remember(conversation) { TextFieldState(link.draft(conversation)) }
     // The field takes only drafts that it did not publish, such as a cleared draft after a send. A draft that the
@@ -347,7 +380,7 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
             }
         }
     }
-    Scaffold(containerColor = colors.background, topBar = { TopAppBar(title = { Column {
+    Scaffold(containerColor = colors.background, topBar = { Column { TopAppBar(title = { Column {
         Text(terminal.displayTitle, fontSize = 17.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.2).sp,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -356,24 +389,9 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
             LinkNote(link.state)
         }
     } }, navigationIcon = { IconButton(onClick = back) { Icon(painterResource(R.drawable.ic_back), "Back") } },
-        colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.background),
-        actions = {
-            IconButton(onClick = files) { Icon(painterResource(R.drawable.ic_folder), "Files") }
-            val name = setup?.name?.ifEmpty { null } ?: terminal.agentName.ifEmpty { null }
-            if (name != null) Box {
-                IconButton(onClick = { menuOpen = true }) { Icon(painterResource(R.drawable.ic_more), "More") }
-                DropdownMenu(menuOpen, { menuOpen = false }) {
-                    DropdownMenuItem({ Text("Copy Agent Address") }, leadingIcon = { Icon(painterResource(R.drawable.ic_copy), null) },
-                        onClick = {
-                            menuOpen = false
-                            val address = JSONObject().put("type", "anvil-agent-address")
-                                .put("project", "anvil-machine://${link.record.machine}/${project.path}")
-                                .put("terminal", terminal.id).put("name", name).toString()
-                            scope.launch { clipboard.setClipEntry(ClipEntry(android.content.ClipData.newPlainText("Anvil", address))) }
-                        })
-                }
-            }
-        }) }) { padding ->
+        colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.background))
+        tabs()
+    } }) { padding ->
         Column(Modifier.padding(padding).consumeWindowInsets(padding).fillMaxSize().imePadding()
             .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)).background(colors.surface)) {
             Box(Modifier.fillMaxWidth().weight(1f)) {
@@ -398,15 +416,18 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
                         val inRun = block is Step && reversed.getOrNull(index + 1) is Step
                         Column(listMotion().padding(top = if (inRun) 0.dp else if (block is Step) 8.dp else 14.dp)) {
                             when (block) {
-                                is Step -> StepRow(block, live = index == 0 && working, images = { EntryImages(it) }) { readMore(it) }
+                                is Step -> StepRow(block, project.path, live = index == 0 && working, images = { EntryImages(it) }) { readMore(it) }
                                 is Prose -> {
                                     val id = block.message.optString("id")
-                                    // A cut tool call has its own "Read more".
-                                    val cut = block.message.optBoolean("truncated") && !block.message.optBoolean("capped")
-                                    val more: (suspend () -> Unit)? = if (cut && lastParts[id] == block.key) {
-                                        { readMore(block.message) }
-                                    } else null
-                                    ProseRow(block, more, images = { EntryImages(it) }, files = { FileImages(it) })
+                                    // Text never folds behind a button: when the cut is in the entry's text, the entry
+                                    // loads its next part by itself, until it is whole, and again after a reconnect. A
+                                    // capped entry has no offsets, so it reads again from the start. When a cut tool
+                                    // call ends the entry, its row has "Read more".
+                                    val cut = block.message.optBoolean("truncated")
+                                    if (cut && lastParts[id] == block.key) LaunchedEffect(id, block.message.optInt("next_offset"), online) {
+                                        if (online) readMore(block.message)
+                                    }
+                                    ProseRow(block, null, images = { EntryImages(it) }, files = { FileImages(it) })
                                     if (block.last && !(working && block.key == unfinished)) Footer(block)
                                 }
                             }
@@ -779,10 +800,14 @@ private fun ProseRow(block: Prose, more: (suspend () -> Unit)?, images: @Composa
                     Chevron(!open, Modifier.size(15.dp))
                 }
                 val small = LocalTextStyle.current.copy(fontSize = 14.sp, lineHeight = 20.sp)
+                val summary = block.role == "compaction_summary" || block.role == "branch_summary"
                 CompositionLocalProvider(LocalTextStyle provides small) {
-                    if (open) { SelectionContainer { MessageText(block.text.trim()) }; more?.let { ReadMore(it) } }
-                    else Text(remember(block.text, colors) { renderMarkdown(block.text.take(400), colors).text.oneLine() },
-                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    if (open) {
+                        SelectionContainer { MessageText(if (summary) summaryMarkdown(block.text) else block.text.trim()) }
+                        more?.let { ReadMore(it) }
+                    } else Text(remember(block.text, colors) {
+                        renderMarkdown(if (summary) summaryPreview(block.text) else block.text.take(400), colors).text.oneLine()
+                    }, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -830,14 +855,14 @@ fun rememberAnchor(): Anchor {
 // argument. The mark is a check, a cross for an error, or a small spinner while the call runs. A tap shows the
 // arguments and the result. Images in the result show under the row at once.
 @Composable
-private fun StepRow(step: Step, live: Boolean, images: @Composable (JSONObject) -> Unit, more: suspend (JSONObject) -> Unit) {
+private fun StepRow(step: Step, root: String, live: Boolean, images: @Composable (JSONObject) -> Unit, more: suspend (JSONObject) -> Unit) {
     val colors = MaterialTheme.colorScheme
     var open by remember { mutableStateOf(false) }
     val anchor = rememberAnchor()
     val output = when (step) { is Call -> step.output; is Output -> step }
     val failed = output?.failed == true
-    val name = when (step) { is Call -> step.name; is Output -> step.name.ifEmpty { "Result" } }
-    val summary = when (step) { is Call -> step.summary; is Output -> step.summary.withoutImageMarks() }
+    val name = when (step) { is Call -> step.view.name; is Output -> step.name.ifEmpty { "Result" } }
+    val summary = when (step) { is Call -> step.view.summary.inside(root); is Output -> step.summary.withoutImageMarks() }
     Column(Modifier.fillMaxWidth().then(anchor.modifier).animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))) {
         Row(Modifier.fillMaxWidth().press(RoundedCornerShape(8.dp)) { anchor.toggle(); open = !open }
             .padding(vertical = 5.dp, horizontal = 2.dp),

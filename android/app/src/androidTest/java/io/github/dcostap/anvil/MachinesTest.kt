@@ -12,6 +12,9 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -47,6 +50,8 @@ class MachinesTest {
         // reply bytes in `repeatedBytes`.
         val repeated = java.util.concurrent.ConcurrentHashMap<String, String>(mapOf("ping" to "{}"))
         val repeatedBytes = java.util.concurrent.ConcurrentHashMap<String, String>()
+        // Reply bytes that depend on the request's parameters. They take the place of `repeatedBytes`.
+        val pages = java.util.concurrent.ConcurrentHashMap<String, (JSONObject) -> String>()
         private val queue = java.util.concurrent.LinkedBlockingQueue<Request>()
         var params = JSONObject()
 
@@ -63,7 +68,9 @@ class MachinesTest {
                         val body = JSONObject(String(json))
                         val method = body.getString("method")
                         val answer = repeated[method]
-                        if (answer != null && queue.none { it.method == method }) reply(id, answer, repeatedBytes[method].orEmpty())
+                        val params = body.optJSONObject("params") ?: JSONObject()
+                        if (answer != null && queue.none { it.method == method })
+                            reply(id, answer, pages[method]?.invoke(params) ?: repeatedBytes[method].orEmpty())
                         else queue.put(Request(id, method, body.optJSONObject("params") ?: JSONObject()))
                     }
                 } catch (_: java.io.IOException) {}
@@ -135,8 +142,6 @@ class MachinesTest {
         reply(request("hello"), "{}")
         val list = request("projects.list")
         rule.onNodeWithContentDescription("Loading projects").assertExists()
-        rule.onNodeWithContentDescription("Projects").performClick()
-        rule.onNodeWithContentDescription("Loading project folders").assertExists()
         reply(list, "{\"projects\":[{\"path\":\"Garden\",\"loaded\":true}]}")
         rule.waitUntil(20_000) { rule.onAllNodes(hasText("Garden")).fetchSemanticsNodes().isNotEmpty() }
         rule.onNodeWithContentDescription("Loading projects").assertDoesNotExist()
@@ -152,6 +157,102 @@ class MachinesTest {
         rule.waitUntil(20_000) { rule.onAllNodes(hasText("π - Plant roses")).fetchSemanticsNodes().isNotEmpty() }
         rule.onNodeWithText("π - Plant roses").performClick()
         rule.onNodeWithText("Full control", substring = true).assertExists()
+    }
+
+    // A Machine gives every Project's sessions with its Projects, in one reply: nothing answers `terminal.list` here.
+    // Home keeps the list, so it shows at once after a conversation, before the Machine answers again.
+    @Test
+    fun listsSessionsInOneReplyAndKeepsThemAfterAConversation() = fakeMachine {
+        repeated["projects.list"] = "{\"projects\":[{\"path\":\"Garden\",\"sessions\":[{\"id\":\"t1\"," +
+            "\"title\":\"π - Plant roses\",\"agent_app\":\"pi\",\"agent_state\":\"idle\"}]}]}"
+        repeated["agent_transcript"] = "{}"
+        repeatedBytes["agent_transcript"] = "{\"instance\":\"i1\",\"messages\":[]}"
+        reply(request("hello"), "{\"level\":\"full\",\"features\":[\"terminal.list\"]}")
+        rule.waitUntil(20_000) { rule.onAllNodes(hasText("π - Plant roses")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("π - Plant roses").performClick()
+        rule.waitUntil(20_000) { rule.onAllNodes(hasText("Message Pi")).fetchSemanticsNodes().isNotEmpty() }
+        // The Machine stops answering the list. Home still shows the last one.
+        repeated.remove("projects.list")
+        rule.onNodeWithContentDescription("Back").performClick()
+        rule.waitUntil(5_000) { rule.onAllNodes(hasText("π - Plant roses")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithContentDescription("Loading projects").assertDoesNotExist()
+    }
+
+    // Sessions that work at the same time keep their places on home and in the tabs, while their activity times trade
+    // and their steps change. The Machine lists the most recent first.
+    @Test
+    fun keepsTheOrderOfSessionsThatWorkTogether() = fakeMachine {
+        val now = System.currentTimeMillis() / 1000
+        fun list(step: String, roses: Long, tulips: Long) = "{\"projects\":[{\"path\":\"Garden\",\"loaded\":true,\"sessions\":[" +
+            listOf("roses" to roses, "tulips" to tulips).sortedByDescending { it.second }.joinToString(",") { (name, time) ->
+                "{\"id\":\"$name\",\"title\":\"π - $name\",\"agent_app\":\"pi\",\"agent_state\":\"working\"," +
+                    "\"agent_step\":\"$step $name\",\"activity\":$time}"
+            } + "]}]}"
+        repeated["projects.list"] = list("Reading", now - 20, now - 10)
+        repeated["agent_transcript"] = "{}"
+        repeatedBytes["agent_transcript"] = "{\"instance\":\"i1\",\"messages\":[]}"
+        reply(request("hello"), "{\"level\":\"full\",\"features\":[\"terminal.list\"]}")
+        rule.waitUntil(20_000) { rule.onAllNodes(hasText("Reading roses")).fetchSemanticsNodes().isNotEmpty() }
+        fun top(text: String) = rule.onNodeWithText(text).fetchSemanticsNode().boundsInRoot.top
+        assertEquals(true, top("Reading tulips") < top("Reading roses"))
+        repeated["projects.list"] = list("Editing", now, now - 10)
+        rule.waitUntil(20_000) { rule.onAllNodes(hasText("Editing roses")).fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(true, top("Editing tulips") < top("Editing roses"))
+        rule.onNodeWithText("Editing roses").performClick()
+        rule.waitUntil(20_000) { rule.onAllNodes(hasText("Message Pi")).fetchSemanticsNodes().isNotEmpty() }
+        fun left(name: String) = rule.onNode(hasText(name) and hasAnyAncestor(hasTestTag("session tab")), useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot.left
+        assertEquals(true, left("tulips") < left("roses"))
+    }
+
+    // Pi's text never folds behind a button. A long message loads its cut parts by itself, past two parts.
+    @Test
+    fun showsAllOfALongReplyWithoutATap() = fakeMachine {
+        pages["agent_transcript"] = { params ->
+            when (params.optInt("offset", 0)) {
+                0 -> "{\"instance\":\"i1\",\"messages\":[{\"id\":\"m1\",\"role\":\"assistant\",\"text\":\"First part. \"," +
+                    "\"truncated\":true,\"next_offset\":12}]}"
+                12 -> "{\"instance\":\"i1\",\"messages\":[{\"id\":\"m1\",\"role\":\"assistant\",\"text\":\"Second part. \"," +
+                    "\"truncated\":true,\"next_offset\":25}]}"
+                else -> "{\"instance\":\"i1\",\"messages\":[{\"id\":\"m1\",\"role\":\"assistant\",\"text\":\"The last sentence.\"}]}"
+            }
+        }
+        openPi()
+        rule.waitUntil(20_000) { rule.onAllNodes(hasText("The last sentence.", substring = true)).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("First part. Second part. The last sentence.", substring = true).assertExists()
+        rule.onNodeWithText("Read more").assertDoesNotExist()
+    }
+
+    // A page caps an entry with a large tool call and gives it no offsets. When the page cuts its text before the call,
+    // the text reads the whole entry again by itself.
+    @Test
+    fun showsTheTextOfACappedEntry() = fakeMachine {
+        pages["agent_transcript"] = { params ->
+            if (params.has("entry_id")) "{\"instance\":\"i1\",\"messages\":[{\"id\":\"m1\",\"role\":\"assistant\"," +
+                "\"text\":\"First part. The last sentence.\"}]}"
+            else "{\"instance\":\"i1\",\"messages\":[{\"id\":\"m1\",\"role\":\"assistant\",\"text\":\"First part. \"," +
+                "\"truncated\":true,\"capped\":true}]}"
+        }
+        openPi()
+        rule.waitUntil(20_000) { rule.onAllNodes(hasText("The last sentence.", substring = true)).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("Read more").assertDoesNotExist()
+    }
+
+    // When a cut tool call ends a capped entry, its text is whole. The phone does not read the large call unasked.
+    @Test
+    fun leavesACutToolCallToItsRow() = fakeMachine {
+        val reads = java.util.concurrent.atomic.AtomicInteger()
+        pages["agent_transcript"] = { params ->
+            if (params.has("entry_id")) reads.incrementAndGet()
+            "{\"instance\":\"i1\",\"messages\":[{\"id\":\"a1\",\"role\":\"assistant\",\"text\":\"Writing it.\\n" +
+                "→ write {\\\"path\\\":\\\"big.txt\\\",\\\"content\\\":\\\"aaaa…\",\"truncated\":true,\"capped\":true," +
+                "\"tool_call_ids\":[\"c1\"]}]}"
+        }
+        openPi()
+        rule.waitUntil(20_000) { rule.onAllNodes(hasText("Writing it.", substring = true)).fetchSemanticsNodes().isNotEmpty() }
+        Thread.sleep(2000)
+        rule.waitForIdle()
+        assertEquals(0, reads.get())
     }
 
     // Each Pi session shows the mark of its model's maker.
@@ -256,6 +357,53 @@ class MachinesTest {
             "\"text\":\"Water the roses\",\"timestamp\":\"${java.time.Instant.now()}\"}]}"
         rule.waitUntil(10_000) { rule.onAllNodes(hasText("Sent")).fetchSemanticsNodes().isEmpty() }
         assertEquals(1, rule.onAllNodes(hasText("Water the roses")).fetchSemanticsNodes().size)
+    }
+
+    // While the user was away, Pi wrote more than a page after the sent message. A search finds the message, so it
+    // leaves the outbox.
+    @Test
+    fun findsASentMessageOlderThanTheFirstPage() = fakeMachine {
+        openPi()
+        rule.onNode(hasSetTextAction()).performTextReplacement("Water the roses")
+        rule.onNodeWithContentDescription("Send").performClick()
+        reply(request("chat.send"), "{}")
+        rule.waitUntil(10_000) { rule.onAllNodes(hasText("Sent")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithContentDescription("Back").performClick()
+        val now = java.time.Instant.now()
+        pages["agent_transcript"] = { params ->
+            when {
+                params.has("query") -> "{\"instance\":\"i1\",\"messages\":[{\"id\":\"m1\",\"role\":\"user\"," +
+                    "\"text\":\"Water the roses\",\"timestamp\":\"$now\"}]}"
+                params.has("before") -> "{\"instance\":\"i1\",\"messages\":[]}"
+                else -> "{\"instance\":\"i1\",\"next_before\":\"m2\",\"messages\":[{\"id\":\"m2\",\"role\":\"assistant\"," +
+                    "\"text\":\"The roses have water\",\"timestamp\":\"$now\"}]}"
+            }
+        }
+        rule.waitUntil(20_000) { rule.onAllNodes(hasText("π - Plant roses")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("π - Plant roses").performClick()
+        rule.waitUntil(10_000) { rule.onAllNodes(hasText("The roses have water")).fetchSemanticsNodes().isNotEmpty() }
+        rule.waitUntil(10_000) { rule.onAllNodes(hasText("Sent")).fetchSemanticsNodes().isEmpty() }
+        rule.onNodeWithText("Water the roses").assertDoesNotExist()
+    }
+
+    // Pi started a new conversation in the Terminal. The screen follows it, without an error.
+    @Test
+    fun followsPiToItsNewConversation() = fakeMachine {
+        repeated["projects.list"] = "{\"projects\":[{\"path\":\"Garden\"}]}"
+        repeated["terminal.list"] = "{\"sessions\":[{\"id\":\"t1\",\"title\":\"π - Plant roses\",\"agent_app\":\"pi\",\"agent_state\":\"idle\"}]}"
+        reply(request("hello"), "{\"level\":\"full\",\"features\":[\"terminal.list\"]}")
+        rule.waitUntil(20_000) { rule.onAllNodes(hasText("π - Plant roses")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("π - Plant roses").performClick()
+        reply(request("agent_transcript"), "{}", "{\"instance\":\"i1\",\"messages\":[{\"id\":\"m1\",\"role\":\"assistant\",\"text\":\"Old plan\"}]}")
+        rule.waitUntil(10_000) { rule.onAllNodes(hasText("Old plan")).fetchSemanticsNodes().isNotEmpty() }
+        val stale = request("agent_transcript")
+        assertEquals("i1", params.optString("instance"))
+        fail(stale, "replaced", "Instance i1 is not this Terminal's current Pi conversation (i2)")
+        reply(request("agent_transcript"), "{}", "{\"instance\":\"i2\",\"messages\":[{\"id\":\"n1\",\"role\":\"assistant\",\"text\":\"New plan\"}]}")
+        assertEquals(false, params.has("instance"))
+        rule.waitUntil(10_000) { rule.onAllNodes(hasText("New plan")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("Old plan").assertDoesNotExist()
+        rule.onNodeWithText("current Pi conversation", substring = true).assertDoesNotExist()
     }
 
     // Another app shares a note and a photo. The user picks the Pi session, edits the photo and sends. Each file goes to
@@ -407,7 +555,8 @@ class MachinesTest {
         rule.waitUntil(10_000) { rule.onAllNodes(hasText("/hello roses")).fetchSemanticsNodes().isEmpty() }
         rule.onNodeWithText("Sent").assertDoesNotExist()
 
-        rule.onNodeWithContentDescription("More").performClick()
+        // The tab of a session opens the menu of home's session row.
+        rule.onAllNodesWithTag("session tab")[0].performTouchInput { longClick() }
         rule.onNodeWithText("Copy Agent Address").performClick()
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         var copied = ""
@@ -438,20 +587,23 @@ class MachinesTest {
         rule.waitUntil(10_000) { rule.onAllNodesWithContentDescription("pasted.png").fetchSemanticsNodes().isNotEmpty() }
     }
 
-    // Projects that no desktop Window shows and that run no Terminals fold by their last activity.
+    // Projects that no desktop Window shows and that run no Terminals fold by their last activity. The search shows
+    // the Projects that match, also in a folded group.
     @Test
-    fun foldsIdleProjectsAndSearchesThePicker() = fakeMachine {
+    fun foldsIdleProjectsAndSearchesHome() = fakeMachine {
         val old = System.currentTimeMillis() / 1000 - 90 * 86400
         repeated["projects.list"] = "{\"projects\":[{\"path\":\"Garden\",\"loaded\":true},{\"path\":\"Orchard\",\"activity\":$old}]}"
         reply(request("hello"), "{\"level\":\"full\"}")
         rule.waitUntil(20_000) { rule.onAllNodes(hasText("Garden")).fetchSemanticsNodes().isNotEmpty() }
         rule.onNodeWithText("Orchard").assertDoesNotExist()
+        rule.onNodeWithContentDescription("Search").performClick()
+        rule.onNodeWithTag("home search").performTextReplacement("orc")
+        rule.waitUntil(5_000) { rule.onAllNodes(hasText("Orchard")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("Garden").assertDoesNotExist()
+        rule.onNodeWithContentDescription("Search").performClick()
+        rule.onNodeWithText("Orchard").assertDoesNotExist()
         rule.onNodeWithText("OLDER").performClick()
         rule.waitUntil(5_000) { rule.onAllNodes(hasText("Orchard")).fetchSemanticsNodes().isNotEmpty() }
-        rule.onNodeWithContentDescription("Projects").performClick()
-        rule.onNodeWithTag("project search").performTextReplacement("orc")
-        rule.waitUntil(5_000) { rule.onAllNodesWithContentDescription("Open files in Garden").fetchSemanticsNodes().isEmpty() }
-        rule.onNodeWithContentDescription("Open files in Orchard").assertExists()
     }
 
     // A dropped connection keeps the last list and says that the link connects again, not a raw error.
@@ -464,6 +616,17 @@ class MachinesTest {
         rule.waitUntil(10_000) { rule.onAllNodes(hasText("Reconnecting")).fetchSemanticsNodes().isNotEmpty() }
         rule.onNodeWithText("Garden").assertExists()
         rule.onNodeWithText("connection ended", substring = true).assertDoesNotExist()
+    }
+
+    // Open With and Share give another app a file from the cache's `open` folder through the FileProvider.
+    @Test
+    fun givesAFileFromTheOpenCacheToOtherApps() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val file = java.io.File(java.io.File(context.cacheDir, "open/test").apply { mkdirs() }, "notes.txt")
+        file.writeText("garden")
+        val uri = androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".files", file)
+        assertEquals("garden", context.contentResolver.openInputStream(uri)!!.use { it.readBytes().decodeToString() })
+        file.parentFile!!.deleteRecursively()
     }
 
     @Test
@@ -495,9 +658,9 @@ class MachinesTest {
         rule.onNodeWithText("Approve the edit", substring = true).assertDoesNotExist()
         rule.onNode(header).performClick()
         rule.onNodeWithText("Approve the edit", substring = true).assertExists()
-        rule.onNodeWithContentDescription("Projects").performClick()
-        rule.onNodeWithContentDescription("Open files in ${arguments.getString("project")}").performClick()
-        rule.onNodeWithText("Back").assertExists()
+        rule.onNode(header).performTouchInput { longClick() }
+        rule.onNodeWithText("Files").performClick()
+        rule.onNodeWithContentDescription("Filter").assertExists()
     }
 
     @Test

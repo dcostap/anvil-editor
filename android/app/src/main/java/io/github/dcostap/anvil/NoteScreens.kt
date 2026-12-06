@@ -41,57 +41,7 @@ import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 
-private class Entry(val name: String, val folder: Boolean)
-
-private fun isNote(name: String) = name.endsWith(".md", ignoreCase = true) || name.endsWith(".markdown", ignoreCase = true)
-
 private fun noteName(path: String) = path.substringAfterLast('/').substringAfterLast('\\').substringBeforeLast('.')
-
-// One folder of a Project: its folders, then its notes. Hidden entries, such as `.git`, do not show.
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun FolderScreen(
-    link: MachineLink, path: String, name: String, back: () -> Unit,
-    openFolder: (path: String, name: String) -> Unit, openNote: (path: String) -> Unit,
-) {
-    var entries by remember(path) { mutableStateOf<List<Entry>?>(null) }
-    var error by remember(path) { mutableStateOf<String?>(null) }
-    LaunchedEffect(path, link.state) {
-        if (link.state != LinkState.Online) return@LaunchedEffect
-        try {
-            val reply = link.call("files.list_dir", JSONObject().put("path", path))
-            // A Machine from before the fix sends an empty folder as an empty object.
-            val list = String(reply.bytes).let { if (it.trim() == "{}") JSONArray() else JSONArray(it) }
-            entries = (0 until list.length()).map { list.getJSONObject(it) }
-                .map { Entry(it.getString("name"), it.optString("type") == "dir") }
-                .filter { !it.name.startsWith(".") && (it.folder || isNote(it.name)) }
-                .sortedWith(compareBy<Entry> { !it.folder }.thenBy { it.name.lowercase() })
-            error = null
-        } catch (e: MachineError) {
-            error = e.message
-        }
-    }
-    Scaffold(
-        topBar = {
-            TopAppBar(title = { Text(name) }, navigationIcon = { TextButton(onClick = back) { Text("Back") } })
-        },
-    ) { padding ->
-        LazyColumn(Modifier.padding(padding)) {
-            if (link.state != LinkState.Online && entries == null) {
-                item { ListItem(headlineContent = { Text("Connecting") }) }
-            }
-            error?.let { item { ListItem(headlineContent = { Text(it, color = MaterialTheme.colorScheme.error) }) } }
-            items(entries.orEmpty(), key = { it.name }) { entry ->
-                val child = path.trimEnd('/', '\\') + link.separator + entry.name
-                ListItem(
-                    headlineContent = { Text(if (entry.folder) entry.name else noteName(entry.name)) },
-                    trailingContent = if (entry.folder) ({ Text("›") }) else null,
-                    modifier = Modifier.clickable { if (entry.folder) openFolder(child, entry.name) else openNote(child) },
-                )
-            }
-        }
-    }
-}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

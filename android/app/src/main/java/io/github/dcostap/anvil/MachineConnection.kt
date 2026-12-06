@@ -116,7 +116,8 @@ class MachineConnection private constructor(private val socket: Socket) : AutoCl
     companion object {
         const val PROTOCOL = 1
         private const val TAG = "AnvilMachine"
-        private const val CONNECT_TIMEOUT_MS = 10_000
+        // Over Tailscale, a direct or relayed connection opens in a second or two.
+        private const val CONNECT_TIMEOUT_MS = 5_000
         private const val MAX_JSON = 1 shl 20
         private const val MAX_BYTES = 16 shl 20
 

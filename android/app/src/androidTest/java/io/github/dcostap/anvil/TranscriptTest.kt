@@ -105,4 +105,42 @@ class TranscriptTest {
         assertEquals(listOf("Call", "Prose"), shown.map { it::class.simpleName })
         assertEquals("files", (shown[0] as Call).output?.text)
     }
+
+    // Antigravity's actions show as the Pi tool that does the same job, as on the desktop. Its status checks of its own
+    // tasks show only when they fail. Other tools keep their own name.
+    @Test
+    fun showsAntigravityActionsAsThePiToolThatDoesTheSameJob() {
+        val calls = listOf(
+            """{"tool":"run_command","title":"cargo","kind":"execute","input":{"CommandLine":"cargo build --release"}}""",
+            """{"tool":"read_file","title":"File a.ts","kind":"read","input":{"Path":"C:/repo/a.ts"},"paths":["C:/repo/a.ts"]}""",
+            """{"tool":"replace_file_content","kind":"edit","input":{"TargetFile":"C:/repo/b.ts","ReplacementChunks":[]}}""",
+            """{"tool":"write_to_file","kind":"edit","input":{"TargetFile":"C:/repo/c.ts","CodeContent":"x"}}""",
+            """{"tool":"grep_search","kind":"search","input":{"Query":"TODO"}}""",
+            """{"tool":"manage_task","title":"Run manage_task","kind":"other","input":{"Action":"status","TaskId":"t-1"}}""",
+            """{"tool":"manage_task","title":"Run manage_task","kind":"other","input":{"Action":"status","TaskId":"t-2"}}""",
+            """{"tool":"manage_task","title":"Run manage_task","kind":"other","input":{"Action":"kill","TaskId":"t-1"}}""",
+        )
+        val text = calls.joinToString("\n") { "→ agy_action $it" } + "\n→ read {\"path\":\"notes.md\"}"
+        val ids = org.json.JSONArray(List(calls.size + 1) { "c$it" })
+        val shown = blocks(listOf(entry("a1", "assistant", text, null, "tool_call_ids" to ids),
+            entry("r6", "toolResult", "No such task", null, "tool_call_id" to "c6", "is_error" to true)))
+        assertEquals(listOf("run" to "cargo build --release", "read" to "C:/repo/a.ts", "edit" to "C:/repo/b.ts",
+            "write" to "C:/repo/c.ts", "grep" to "TODO", "manage_task" to "status", "manage_task" to "kill", "read" to "notes.md"),
+            shown.filterIsInstance<Call>().map { it.view.name to it.view.summary })
+        // A row shows a path in the Project from the Project's folder.
+        assertEquals("src\\main.c", "C:\\Projects\\Garden\\src\\main.c".inside("C:\\Projects\\Garden"))
+        assertEquals("src/a.ts", "c:/projects/garden/src/a.ts".inside("C:\\Projects\\Garden\\"))
+        assertEquals("cargo build", "cargo build".inside("C:\\Projects\\Garden"))
+    }
+
+    // A summary shows its first goal while closed. Open, it shows its Markdown and its files as lists, without tags.
+    @Test
+    fun showsSummariesWithoutTheirTags() {
+        val text = "<previous-summary>\n## Goal\n1. Make the **roses** grow.\n</previous-summary>\n\n<read-files>\nC:\\garden\\plan.md\n" +
+            "</read-files>\n<modified-files>\nC:\\garden\\roses.txt\n</modified-files>"
+        assertEquals("## Goal\n1. Make the **roses** grow.\n\n### Read files\n\n- C:\\garden\\plan.md\n\n### Changed files\n\n" +
+            "- C:\\garden\\roses.txt", summaryMarkdown(text))
+        assertEquals("Make the **roses** grow.", summaryPreview(text))
+        assertEquals("Plain words", summaryPreview("Plain words"))
+    }
 }
