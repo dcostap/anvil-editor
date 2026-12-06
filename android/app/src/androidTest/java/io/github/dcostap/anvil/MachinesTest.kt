@@ -154,6 +154,20 @@ class MachinesTest {
         rule.onNodeWithText("Full control", substring = true).assertExists()
     }
 
+    // Each Pi session shows the mark of its model's maker.
+    @Test
+    fun showsTheMarkOfEachModel() = fakeMachine {
+        reply(request("hello"), "{\"level\":\"view\",\"features\":[\"terminal.list\"]}")
+        reply(request("projects.list"), "{\"projects\":[{\"path\":\"Garden\"}]}")
+        val models = listOf("gpt-5", "claude-opus-5-5", "deepseek-v4", "gemini-3-pro", "local")
+        reply(request("terminal.list"), models.mapIndexed { i, model ->
+            "{\"id\":\"t$i\",\"title\":\"π - $model\",\"agent_app\":\"pi\",\"agent_model\":\"$model\"}"
+        }.joinToString(",", "{\"sessions\":[", "]}"))
+        for (model in models) {
+            rule.waitUntil(20_000) { rule.onAllNodesWithContentDescription(model).fetchSemanticsNodes().isNotEmpty() }
+        }
+    }
+
     // A Machine that the network cannot reach shows its short name and keeps trying, not a raw socket error.
     @Test
     fun showsAnUnreachableMachineCalmly() {
