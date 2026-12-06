@@ -426,6 +426,25 @@ function SidebarView:set_snooze_until(target, time)
   return true
 end
 
+-- A request from a Project process: a Snooze, or a fold of a Project's row. A device folds a row through it.
+function SidebarView:on_request(text)
+  local ok, request = pcall(require("core.json").decode, text)
+  if ok and type(request) == "table" and request.action == "fold" then
+    if type(request.path) ~= "string" or request.path == "" or type(request.collapsed) ~= "boolean" then
+      core.log_quiet("Sidebar fold request rejected")
+      return false
+    end
+    local key = "project:" .. request.path
+    if self.collapsed[key] ~= request.collapsed then
+      self.collapsed[key] = request.collapsed
+      self.action("collapsed", key, request.collapsed)
+      self:rebuild_rows()
+    end
+    return true
+  end
+  return self:on_snooze_request(text)
+end
+
 -- Agent control requests use absolute times, so delivery does not extend the requested Snooze.
 function SidebarView:on_snooze_request(text)
   local ok, request = pcall(require("core.json").decode, text)

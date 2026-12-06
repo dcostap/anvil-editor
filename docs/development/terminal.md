@@ -306,7 +306,7 @@ The `snooze` control tool sets or removes a Terminal's Snooze. Without a target,
 
 Requests use the shell's Sidebar route, then normal Project Snooze requests. A reply reports acceptance, not completed delivery. Run `ui/agent_control.lua` and the `terminal-focus` shell probe after changes.
 
-The `project` tool opens or unloads a Project in the caller's Window. Open sends `system.load_project`: the shell starts the Project and the Window keeps its Selected Project. `focus: true` selects the Project instead.
+The `project` tool opens or unloads a Project in the caller's Window. `fold` and `unfold` send the Project's Sidebar fold to the Sidebar, which applies it in each Window and saves it. Open sends `system.load_project`: the shell starts the Project and the Window keeps its Selected Project. `focus: true` selects the Project instead.
 
 Unload keeps the normal close questions. It refuses Scratch and the Project that serves the call. `pane` move with `target_project` exports the Pane through `core.pane_transfer`.
 

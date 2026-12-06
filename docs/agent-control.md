@@ -149,7 +149,7 @@ An active turn can answer a steering request without ending its other work. If t
 | `workspace_state` | Inspect Panes, retained Terminal Views, agent identities, and Projects. |
 | `memory_report` | Read process counters and Terminal allocations. Explicit `collect: true` adds a collection comparison and Lua owner census. |
 | `pane` | Create, split, move, focus, or close a Pane. Move it to another loaded Project. |
-| `project` | Open or unload a Project in the caller's Window. |
+| `project` | Open or unload a Project in the caller's Window, or fold or unfold its Sidebar row. |
 | `snooze` | Set or remove Snooze for a Terminal's Pane; default to the caller's Terminal. |
 | `open_file` | Open a file at a line in a new Pane or split. |
 | `diff_open` | Open a Git diff in a new Pane or split, with Diff Notes on its lines. |

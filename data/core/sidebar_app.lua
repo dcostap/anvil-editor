@@ -601,7 +601,14 @@ function core.on_event(name, ...)
   if name == "quit" or name == "shelllost" then core.quit_request = true; return end
   if not current then return end
   if name == "panerequest" then
-    current.view:on_snooze_request(...)
+    -- Each Window keeps its own folds, so a fold reaches every Sidebar surface. A Snooze is shared.
+    local text = ...
+    local ok, request = pcall(require("core.json").decode, text)
+    if ok and type(request) == "table" and request.action == "fold" then
+      for _, surface in pairs(surfaces) do surface.view:on_request(text) end
+    else
+      current.view:on_request(text)
+    end
     core.redraw = true
     return
   end

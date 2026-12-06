@@ -148,6 +148,18 @@ class MachineLink(
         }
     }
     private val seenWork = HashSet<String>()
+
+    // Folds that this phone sent to the desktop Sidebar, by Project path, until a list shows them.
+    val folding = mutableStateMapOf<String, Boolean>()
+    suspend fun fold(project: Project, collapsed: Boolean) {
+        folding[project.path] = collapsed
+        try {
+            request("projects.fold", JSONObject().put("project", project.path).put("collapsed", collapsed))
+        } catch (e: Exception) {
+            folding.remove(project.path)
+            throw e
+        }
+    }
     fun rank(terminal: Terminal): Long = starts[terminal.id] ?: terminal.activity
     fun rank(project: Project): Long = project.terminals.maxOfOrNull(::rank) ?: project.activity
     // The sessions of a Project, the most recently started first. The ID breaks ties, so the Machine's order does not.
@@ -373,7 +385,13 @@ class MachineLink(
                 } catch (e: java.io.IOException) { Log.d("AnvilMachine", "Cannot save the Project list: $e") }
             }
         }
-        projectsOf(JSONArray(items)).also(::noteWork)
+        projectsOf(JSONArray(items)).also(::noteWork).also { list ->
+            // A fold waits until the desktop's list shows it.
+            for ((path, collapsed) in folding.toList()) {
+                val listed = list.firstOrNull { it.path == path }
+                if (listed == null || listed.collapsed == collapsed) folding.remove(path)
+            }
+        }
     }
 
     private suspend fun terminals(project: String): JSONArray? {

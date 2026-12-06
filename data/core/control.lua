@@ -127,8 +127,8 @@ for _, definition in ipairs(M.tools) do
   definition.inputSchema.properties.project = string_schema(32768)
 end
 -- The caller's own Project serves this tool. `path` names the Project that it opens or unloads.
-tool("project", "Open or unload a Project in this Window. Open loads a folder without selecting it; focus=true selects it. Unload keeps the normal close questions. You cannot unload Scratch or the Project that serves this call. Returns accepted; inspect workspace_state for the loaded Projects.",
-  {action = choice("open", "unload"), path = string_schema(32768), focus = {type = "boolean"}, request_id = id},
+tool("project", "Open or unload a Project in this Window, or fold or unfold its Sidebar row. Open loads a folder without selecting it; focus=true selects it. Unload keeps the normal close questions. You cannot unload Scratch or the Project that serves this call. Returns accepted; inspect workspace_state for the loaded Projects.",
+  {action = choice("open", "unload", "fold", "unfold"), path = string_schema(32768), focus = {type = "boolean"}, request_id = id},
   {"action", "path", "request_id"}, false)
 
 local function canonical(value)
@@ -716,6 +716,14 @@ function M:memory_report(args)
 end
 
 function M:project(args)
+  -- The Sidebar owns the folds of its rows. Never replace its file from a Project process.
+  if args.action == "fold" or args.action == "unfold" then
+    assert(not args.focus, "A fold takes no focus")
+    local request = {action = "fold", path = args.path, collapsed = args.action == "fold"}
+    assert(system.pane_request("sidebar", self.project, json.encode(request)), "Anvil's Project Sidebar is unavailable")
+    core.log_quiet("Control: Project %s path=%s", args.action, args.path)
+    return {status = "accepted", path = args.path}
+  end
   assert(system.is_hosted_surface(), "Opening and unloading Projects needs Anvil's shell")
   assert(args.action == "open" or not args.focus, "Unload takes no focus")
   local machine_project = require "core.machine_project"

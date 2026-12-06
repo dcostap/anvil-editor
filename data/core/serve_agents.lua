@@ -272,6 +272,22 @@ function M.new(server, live_record)
       server.reply(client, id, {result = {until_time = value.until_time}})
     end, function() return client.dead end)
   end
+  -- `projects.fold {project, collapsed}` folds or unfolds the Project's row in the desktop Sidebar. The Project's
+  -- process sends the fold to the Sidebar, so the Project must be open on the desktop. `projects.list` reports it.
+  methods["projects.fold"] = function(client, id, params)
+    local root = server.project_root(params.project)
+    if not root then return server.fail(client, id, "outside_project", "This Machine has no such Project") end
+    if type(params.collapsed) ~= "boolean" then
+      return server.fail(client, id, "invalid_request", "collapsed must be true or false")
+    end
+    if not hub then return server.fail(client, id, "disabled", "Agent control is disabled") end
+    hub:editor_call(root, "project", {action = params.collapsed and "fold" or "unfold", path = root,
+      request_id = net.random_token()}, function(ok, value)
+      if client.dead then return end
+      if not ok then return server.fail(client, id, "not_loaded", tostring(value)) end
+      server.reply(client, id, {result = {}})
+    end, function() return client.dead end)
+  end
   -- `terminal.close {project, terminal}` closes the Terminal's View in the loaded Project, as the Sidebar's Close
   -- does. A busy session keeps the desktop's normal confirmation, and the reply says so.
   methods["terminal.close"] = function(client, id, params)

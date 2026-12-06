@@ -391,10 +391,21 @@ private fun MachinesScreen(swarm: Swarm, folds: List<String>, toggle: (String) -
                     }
                     for (project in members) {
                         val id = "${link.record.machine}/${project.path}"
-                        // A Project starts with the desktop Sidebar's fold. A fold on this phone reverses it.
-                        val collapsed = (project.collapsed != (id in folds)) && !searching
+                        // A Project that the desktop shows has the desktop Sidebar's fold, and a tap folds it there.
+                        // Another Project, or a Machine before `projects.fold`, folds on this phone only.
+                        val shared = project.loaded && "projects.fold" in link.features
+                        val folded = if (shared) link.folding[project.path] ?: project.collapsed else project.collapsed != (id in folds)
+                        val collapsed = folded && !searching
                         item(key = "project:$id") { ProjectHeader(project, collapsed, listMotion(), { menu = Menu(link, project) }) {
-                            if (project.terminals.isEmpty()) files(link, project) else toggle(id)
+                            when {
+                                project.terminals.isEmpty() -> files(link, project)
+                                shared -> scope.launch {
+                                    try { link.fold(project, !folded) }
+                                    catch (e: CancellationException) { throw e }
+                                    catch (e: Exception) { tell(e.message ?: "The fold did not reach the desktop") }
+                                }
+                                else -> toggle(id)
+                            }
                         } }
                         if (collapsed) continue
                         // Snoozed sessions fold at the end of the Project, as on the desktop.

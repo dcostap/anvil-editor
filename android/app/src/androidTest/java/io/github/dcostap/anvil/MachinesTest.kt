@@ -255,6 +255,24 @@ class MachinesTest {
         assertEquals(0, reads.get())
     }
 
+    // A fold of a Project that the desktop shows goes to the desktop Sidebar, and the next list keeps it.
+    @Test
+    fun foldsAProjectOnTheDesktop() = fakeMachine {
+        fun list(collapsed: Boolean) = "{\"projects\":[{\"path\":\"Garden\",\"loaded\":true,\"collapsed\":$collapsed," +
+            "\"sessions\":[{\"id\":\"t1\",\"title\":\"π - Plant roses\",\"agent_app\":\"pi\",\"agent_state\":\"idle\"}]}]}"
+        repeated["projects.list"] = list(false)
+        reply(request("hello"), "{\"level\":\"full\",\"features\":[\"terminal.list\",\"projects.fold\"]}")
+        rule.waitUntil(20_000) { rule.onAllNodes(hasText("π - Plant roses")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("Garden").performClick()
+        val fold = request("projects.fold")
+        assertEquals(listOf("Garden", "true"), listOf(params.getString("project"), params.getBoolean("collapsed").toString()))
+        rule.waitUntil(5_000) { rule.onAllNodes(hasText("π - Plant roses")).fetchSemanticsNodes().isEmpty() }
+        repeated["projects.list"] = list(true)
+        reply(fold, "{}")
+        Thread.sleep(3000)
+        rule.onNodeWithText("π - Plant roses").assertDoesNotExist()
+    }
+
     // Each Pi session shows the mark of its model's maker.
     @Test
     fun showsTheMarkOfEachModel() = fakeMachine {

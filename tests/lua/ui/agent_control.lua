@@ -191,13 +191,13 @@ test.describe("Agent editor control", function()
         test.equal(path, control.project)
         core.on_event("panerequest", require("core.common").serialize(value, {escape = true}), -1, -1, 0)
       end
-    end, {}, {}, false, snoozes)
+    end, {}, {}, snoozes)
     local send = system.pane_request
     system.pane_request = function(route, path, text)
       test.equal(route, "sidebar")
       test.equal(path, control.project)
       requests = requests + 1
-      return sidebar:on_snooze_request(text)
+      return sidebar:on_request(text)
     end
     local ok, err = pcall(function()
       local before = os.time()
@@ -226,6 +226,28 @@ test.describe("Agent editor control", function()
     end)
     system.pane_request = send
     storage.clear("sidebar", "snoozes")
+    assert(ok, err)
+  end)
+
+  -- A device folds a Project's Sidebar row through the control tool. The Sidebar keeps and saves the fold.
+  test.it("folds and unfolds a Project's Sidebar row through the Sidebar", function()
+    local SidebarView = require "core.sidebar_view"
+    local folds, saves = {}, 0
+    local sidebar = SidebarView(function(action) if action == "collapsed" then saves = saves + 1 end end, folds)
+    local send = system.pane_request
+    system.pane_request = function(route, _, text)
+      test.equal(route, "sidebar")
+      return sidebar:on_request(text)
+    end
+    local ok, err = pcall(function()
+      local key = "project:" .. control.project
+      test.equal(control:call("project", {action = "fold", path = control.project, request_id = "fold"}, "local").status, "accepted")
+      test.equal(folds[key], true)
+      control:call("project", {action = "unfold", path = control.project, request_id = "unfold"}, "local")
+      test.equal(folds[key], false)
+      test.equal(saves, 2)
+    end)
+    system.pane_request = send
     assert(ok, err)
   end)
 

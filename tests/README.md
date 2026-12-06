@@ -116,6 +116,12 @@ Meson prints only the last 100 lines of a failure. Read `build-windows-x86_64/me
 
 ## Known failures
 
+### Companion command suggestion tap: cause unknown
+
+**Status: open; accept this failure for now.** Keep the test enabled.
+
+`MachinesTest.runsPiCommandsAndCopiesTheAgentAddress` fails in about one run of four on the emulator `anvil-test-36`. After the test types `/he`, the click on the "Say hello" suggestion does not change the draft, so the draft stays `/he`. The draft, the click handler and the suggestion list keep stable state across a recomposition. Measured on 2026-12-06: 1 failure in 2 runs, then 1 in 5.
+
 ### Terminal input after a width change: PSReadLine 2.4.5
 
 **Status: known external defect; accept this failure for now.** Keep the test enabled. Anvil has no workaround for this defect.
