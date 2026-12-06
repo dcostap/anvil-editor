@@ -16,6 +16,12 @@ const levelsOf = model => !model.reasoning ? ["off"] : LEVELS.filter(level => {
   const value = model.thinkingLevelMap?.[level];
   return value === undefined ? level !== "xhigh" && level !== "max" : value !== null;
 });
+// Pi's own commands that need its Terminal, such as a screen or a session switch. The phone gets an error for them.
+const TERMINAL_COMMANDS = new Set(["settings", "model", "tree", "thinking", "scoped-models", "export", "import", "share",
+  "bug", "copy", "name", "session", "changelog", "hotkeys", "fork", "clone", "trust", "login", "logout", "new", "resume",
+  "reload", "quit"]);
+// An extension that compacts with a chosen model listens for this on Pi's event bus. See docs/agent-control.md.
+const COMPACT_WITH_MODEL = "compaction:with-model";
 // The phone uploads files to the Machine's paste folder (`files.put_temp`) and names each one on its own line.
 const PASTES = path.join(process.env.TEMP || process.env.TMP || process.env.TMPDIR || "/tmp", "anvil-pastes");
 const IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp"};
@@ -230,14 +236,61 @@ module.exports = function (pi) {
   const reports = new Map();
   // The models that /model offers: the scoped models, or else every model with credentials.
   const choices = () => ctx.scopedModels?.length ? ctx.scopedModels.map(scoped => scoped.model) : ctx.modelRegistry?.getAvailable?.() || [];
-  let models, modelsTime = 0;
-  function modelList() {
-    if (Date.now() - modelsTime > 10000) {
-      modelsTime = Date.now();
-      models = JSON.stringify(choices().slice(0, 256).map(model => ({provider: model.provider, id: model.id,
-        name: model.name || model.id, levels: levelsOf(model)})));
+  // The models and the commands that the phone offers, as JSON text. They go to the Machine when they change.
+  let lists, listsTime = 0;
+  function phoneLists() {
+    if (Date.now() - listsTime > 10000) {
+      listsTime = Date.now();
+      const commands = [{name: "compact", description: "Compact the session context"}, ...(pi.getCommands?.() || [])];
+      lists = {models: JSON.stringify(choices().slice(0, 256).map(model => ({provider: model.provider, id: model.id,
+        name: model.name || model.id, levels: levelsOf(model)}))),
+        commands: JSON.stringify(commands.slice(0, 256).map(({name, description}) =>
+          ({name, ...(description ? {description: String(description).slice(0, 1024)} : {})})))};
     }
-    return models;
+    return lists;
+  }
+  // True when an extension answers the probe. Its handler runs during `emit`.
+  function compactsWithModel() {
+    const probe = {probe: true, accepted: false};
+    pi.events?.emit?.(COMPACT_WITH_MODEL, probe);
+    return probe.accepted === true;
+  }
+  // The last failed compaction, until the next one starts: {text, time}.
+  let compactionError;
+  const compactionFailed = error => {
+    compactionError = {text: clean(String(error?.message || error)).slice(0, 512), time: Date.now()};
+  };
+  // Pi's compact() stops a running turn, so the phone compacts only while Pi is idle. Without a model, Pi compacts
+  // with its current model.
+  function compact(provider, model, instructions) {
+    if (!ctx.isIdle()) throw new Error("Pi compacts only while idle. Try again when Pi finishes.");
+    compactionError = undefined;
+    if (model === undefined) return ctx.compact({customInstructions: instructions || undefined, onError: compactionFailed});
+    const request = {provider, model, instructions: instructions || undefined, accepted: false,
+      done: error => { if (error) compactionFailed(error); }};
+    pi.events?.emit?.(COMPACT_WITH_MODEL, request);
+    if (!request.accepted) throw new Error("No Pi extension compacts with a chosen model");
+  }
+  // Context use as in Pi's footer, for the phone's transcript reads.
+  function contextStatus() {
+    const usage = ctx.getContextUsage?.();
+    return {tokens: usage?.tokens ?? null, window: usage?.contextWindow ?? ctx.model?.contextWindow ?? 0,
+      percent: usage?.percent ?? null, auto: pi.getSettings?.()?.compaction?.enabled !== false,
+      compacting: inspect.compacting(), ...(compactionError ? {error: compactionError} : {})};
+  }
+  // A message that names a command runs it, as in Pi's editor. Returns false for other text, such as "/etc/hosts".
+  function runCommand(text) {
+    const match = /^\/([\w:.-]+)(?:\s+([\s\S]*))?$/.exec(text.trim());
+    if (!match) return false;
+    const [, name, args = ""] = match;
+    if (name === "compact") { compact(undefined, undefined, args.trim()); return true; }
+    if ((pi.getCommands?.() || []).some(command => command.name === name)) {
+      if (!ctx.isIdle()) throw new Error(`Pi runs /${name} only while idle. Send it again when Pi finishes.`);
+      pi.sendUserMessage(text.trim(), {expandPromptTemplates: true});
+      return true;
+    }
+    if (TERMINAL_COMMANDS.has(name)) throw new Error(`Pi runs /${name} only in its Terminal`);
+    return false;
   }
 
   function updateFooter() {
@@ -291,8 +344,16 @@ module.exports = function (pi) {
         if (typeof command.text !== "string" || !command.text.trim() || Buffer.byteLength(command.text) > 32768) throw new Error("Invalid reply");
         save();
         const context = command.answer_time ? `In reply to your answer at ${new Date(command.answer_time * 1000).toISOString()}:\n\n` : "";
-        pi.sendUserMessage(withPastedImages(context + command.text, ctx.model), {deliverAs: "steer"});
-        request = command.id; // Project Chat posted this message itself.
+        if (context || !runCommand(command.text)) {
+          pi.sendUserMessage(withPastedImages(context + command.text, ctx.model), {deliverAs: "steer"});
+          request = command.id; // Project Chat posted this message itself.
+        }
+      } else if (command.action === "compact") {
+        if (command.instance !== instance || endpoint !== hostDiscovery) throw new Error("Conversation changed");
+        if (command.model !== undefined && (typeof command.model !== "string" || typeof command.provider !== "string")) {
+          throw new Error("Invalid model");
+        }
+        compact(command.provider, command.model, typeof command.instructions === "string" ? command.instructions : undefined);
       } else if (command.action === "configure") {
         if (command.instance !== instance || endpoint !== hostDiscovery) throw new Error("Conversation changed");
         if (command.thinking !== undefined && !LEVELS.includes(command.thinking)) throw new Error("Invalid thinking level");
@@ -416,9 +477,11 @@ module.exports = function (pi) {
       // The Machine keeps Project Chat. It gets the oldest unacknowledged messages that fit in one batch.
       let room = CHAT_BATCH;
       const posts = file !== hostDiscovery ? undefined : chat.filter(m => (room -= Buffer.byteLength(m.text) + 512) >= 0);
-      // The model list goes to the Machine once, and again when it changes.
-      const list = file === hostDiscovery ? modelList() : undefined;
-      if (list !== undefined && reported.get("models") !== list) changes.push(["models", list]);
+      // The model and command lists go to the Machine once, and again when they change.
+      const phone = file === hostDiscovery ? phoneLists() : {};
+      const fresh = key => phone[key] !== undefined && reported.get(key) !== phone[key];
+      const sent = {models: fresh("models"), commands: fresh("commands")};
+      for (const key of ["models", "commands"]) if (sent[key]) changes.push([key, phone[key]]);
       const response = await fetch(next.url + "/agent", { method: "POST", redirect: "error",
         headers: { Authorization: "Bearer " + next.token, "Content-Type": "application/json" },
         body: JSON.stringify({ instance, reply_channel: replyChannel, session: ctx.sessionManager.getSessionFile(), chat: posts?.slice(0, 16),
@@ -428,7 +491,9 @@ module.exports = function (pi) {
           transcripts: [...transcripts.values()].slice(0, 1).map(({created, ...reply}) => reply),
           capacity: LIMIT - receipts.size, receipts: changed("receipt", [...receipts.values()].filter(r => !r.endpoint || r.endpoint === file)
             .map(({endpoint, canReply, sender, ...receipt}) => receipt), 8),
-          tasks: changed("task", currentTasks), models: reported.get("models") !== list && list ? JSON.parse(list) : undefined }),
+          tasks: changed("task", currentTasks), models: sent.models ? JSON.parse(phone.models) : undefined,
+          commands: sent.commands ? JSON.parse(phone.commands) : undefined,
+          compact_with_model: file === hostDiscovery ? compactsWithModel() : undefined }),
         signal: controller.signal });
       if (!response.ok) throw new Error("Anvil connection unavailable");
       const data = await response.json();
@@ -446,6 +511,7 @@ module.exports = function (pi) {
           let result, error;
           try {
             result = inspect.transcript(ctx, request.options);
+            if (request.options?.format === "json" && !request.options.overview) result.context = contextStatus();
             // Match Anvil's reply limit, including metadata and JSON escaping.
             if (Buffer.byteLength(JSON.stringify({id: request.id, result})) > 256 * 1024) {
               throw new Error("Transcript reply is too large");
@@ -486,6 +552,7 @@ module.exports = function (pi) {
       entry.type === "custom" && entry.customType === MCP_USED && entry.data === ctx.sessionManager.getSessionId());
     chat.length = 0; request = null;
     receipts.clear(); tasks.clear(); persisted.clear(); reports.clear(); active = null; lastMessage = null;
+    listsTime = 0; compactionError = undefined;
     const entries = ctx.sessionManager.getBranch();
     for (const entry of entries) {
       if (entry.type !== "custom" || entry.customType !== ENTRY || !entry.data?.value) continue;
@@ -502,6 +569,9 @@ module.exports = function (pi) {
     stopped = false;
     tick();
   });
+  // A compaction that fails shows on the phone, also an automatic one.
+  pi.on("session_before_compact", () => { compactionError = undefined; });
+  pi.on("session_compact_failed", event => { if (event.errorMessage) compactionFailed(event.errorMessage); });
   pi.on("tool_execution_end", event => {
     if (stopped || !connection || usedMcp || event.isError || !event.toolName.startsWith("mcp__anvil__")
         || typeof ctx.ui?.setFooterLabel !== "function") return;

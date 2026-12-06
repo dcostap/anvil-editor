@@ -574,6 +574,120 @@ test("Pi lists its models, switches model and thinking for Anvil, and shares ima
   }
 });
 
+test("Pi runs commands and compactions for the phone, and reports its context and cache misses", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "anvil-pi-commands-"));
+  const old = process.env.ANVIL_TERMINAL_AGENT_REPORT;
+  process.env.ANVIL_TERMINAL_AGENT_REPORT = path.join(dir, "terminal-sessions", "phone.agent");
+  const handlers = new Map(), bodies = [], delivered = [], compactions = [], listeners = new Map();
+  let commands = [], requests = [], latest, idle = true;
+  const replies = new Map();
+  const cost = (input, cacheWrite, cacheRead) => ({input, cacheWrite, cacheRead, output: 0, total: input + cacheWrite + cacheRead});
+  const assistant = (id, minute, usage, model = "opus") => ({id, type: "message",
+    timestamp: new Date(Date.UTC(2026, 0, 1, 0, minute)).toISOString(), message: {role: "assistant", provider: "claude",
+      model, content: [{type: "text", text: id}], stopReason: "stop", timestamp: Date.UTC(2026, 0, 1, 0, minute), usage}});
+  const entries = [
+    assistant("warm", 0, {input: 10, output: 5, cacheRead: 0, cacheWrite: 40000, cost: cost(0, 0.25, 0)}),
+    assistant("hit", 1, {input: 10, output: 5, cacheRead: 40000, cacheWrite: 500, cost: cost(0, 0.003, 0.02)}),
+    // Twelve minutes later the cache is cold: Pi pays for the whole prompt again.
+    assistant("cold", 13, {input: 10, output: 5, cacheRead: 0, cacheWrite: 41000, cost: cost(0, 0.25, 0)}),
+    assistant("small", 14, {input: 2000, output: 5, cacheRead: 39500, cacheWrite: 0, cost: cost(0.01, 0, 0.02)}),
+  ];
+  const ctx = {mode: "tui", isIdle: () => idle, abort() {}, model: {provider: "claude", id: "opus"}, scopedModels: [],
+    modelRegistry: {getAvailable: () => [], find: () => undefined},
+    getContextUsage: () => ({tokens: 56400, contextWindow: 400000, percent: 14.1}),
+    compact(options) { compactions.push(options); },
+    sessionManager: {getSessionId: () => "session-1", getSessionFile: () => "phone.jsonl", getBranch: () => entries}};
+  const pi = {on(name, fn) {
+      const previous = handlers.get(name);
+      handlers.set(name, async (...args) => { await previous?.(...args); return fn(...args); });
+    }, registerTool() {}, registerMcpServer() {}, unregisterMcpServer() {},
+    events: {emit(name, data) { listeners.get(name)?.(data); }, on(name, fn) { listeners.set(name, fn); }},
+    getThinkingLevel: () => "high", appendEntry() {}, sendMessage() {}, getSettings: () => ({compaction: {enabled: true}}),
+    getCommands: () => [{name: "hello", description: "Say hello", source: "extension"},
+      {name: "skill:review", description: "Review code", source: "skill"}],
+    sendUserMessage(content, options) { delivered.push([content, options]); }};
+  const server = http.createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    latest = JSON.parse(body);
+    bodies.push(latest);
+    for (const reply of latest.transcripts || []) {
+      replies.set(reply.id, reply);
+      requests = requests.filter(request => request.id !== reply.id);
+    }
+    res.writeHead(200, {"content-type": "application/json"});
+    res.end(JSON.stringify({commands, transcript_requests: requests,
+      transcript_acks: (latest.transcripts || []).map(reply => reply.id)}));
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  const receipt = async id => {
+    await until(() => latest.receipts?.some(r => r.id === id));
+    return latest.receipts.find(r => r.id === id);
+  };
+  const human = (id, text) => { commands = [{id, action: "human", instance: latest.instance, text}]; return receipt(id); };
+  try {
+    await fs.mkdir(path.join(dir, "machine", "agents"), {recursive: true});
+    await fs.writeFile(path.join(dir, "machine", "agents", "phone.json"), JSON.stringify({
+      version: 1, url: `http://127.0.0.1:${server.address().port}`, token: "test-secret"}));
+    require("../data/tools/agent-sessions/pi-control.cjs")(pi);
+    await handlers.get("session_start")({reason: "startup"}, ctx);
+    await until(() => bodies.length >= 2);
+    // The phone completes commands from this list. Pi's own /compact works from the phone too.
+    assert.deepEqual(bodies[0].commands, [{name: "compact", description: "Compact the session context"},
+      {name: "hello", description: "Say hello"}, {name: "skill:review", description: "Review code"}]);
+    assert.equal(latest.compact_with_model, false, "Without an extension, Pi cannot compact with another model");
+
+    // A known command runs as a command. Text that only looks like one goes to the model.
+    assert.equal((await human("cmd-a", "/hello world")).status, "accepted");
+    assert.deepEqual(delivered.at(-1), ["/hello world", {expandPromptTemplates: true}]);
+    assert.equal((await human("cmd-b", "/etc/hosts is wrong")).status, "accepted");
+    assert.deepEqual(delivered.at(-1), ["/etc/hosts is wrong", {deliverAs: "steer"}]);
+    assert.match((await human("cmd-c", "/tree")).error, /Terminal/, "Pi's screens stay in its Terminal");
+    idle = false;
+    assert.match((await human("cmd-d", "/hello")).error, /idle/, "A command waits until Pi is idle");
+    assert.match((await human("cmd-e", "/compact")).error, /idle/, "A compaction never stops Pi's work");
+    idle = true;
+    assert.equal((await human("cmd-f", "/compact keep the test names")).status, "accepted");
+    assert.equal(compactions.at(-1).customInstructions, "keep the test names");
+    assert.equal(delivered.length, 2, "Commands that Pi refused or ran itself reach no model");
+
+    // An extension that compacts with a chosen model answers on Pi's event bus. Its errors reach the phone.
+    let asked;
+    pi.events.on("compaction:with-model", request => {
+      request.accepted = true;
+      if (request.probe) return;
+      asked = request;
+      request.done(new Error("The model is too small"));
+    });
+    await until(() => latest.compact_with_model === true);
+    commands = [{id: "compact-a", action: "compact", instance: latest.instance, provider: "local", model: "fast"}];
+    assert.equal((await receipt("compact-a")).status, "accepted");
+    assert.deepEqual([asked.provider, asked.model, asked.instructions], ["local", "fast", undefined]);
+    commands = [{id: "compact-b", action: "compact", instance: latest.instance}];
+    assert.equal((await receipt("compact-b")).status, "accepted");
+    compactions.at(-1).onError(new Error("Nothing to compact (session too small)"));
+
+    // The phone's transcript reads show the context like Pi's footer, and each cache miss that Pi's notices show.
+    requests = [{id: "read-a", options: {format: "json", include_tools: true}}];
+    await until(() => replies.has("read-a"));
+    const page = replies.get("read-a").result;
+    assert.deepEqual(page.context, {tokens: 56400, window: 400000, percent: 14.1, auto: true, compacting: false,
+      error: {text: "Nothing to compact (session too small)", time: page.context.error.time}});
+    const misses = Object.fromEntries(page.messages.filter(m => m.cache_miss).map(m => [m.id, m.cache_miss]));
+    assert.deepEqual(Object.keys(misses), ["cold"], "A first request and a small miss show nothing");
+    assert.equal(misses.cold.tokens, 40510);
+    assert.equal(misses.cold.idle_ms, 12 * 60000);
+    assert.equal(misses.cold.model_changed, false);
+    assert.ok(misses.cold.cost > 0.2);
+  } finally {
+    await handlers.get("session_shutdown")?.({reason: "quit"}, ctx);
+    await new Promise(resolve => server.close(resolve));
+    if (old === undefined) delete process.env.ANVIL_TERMINAL_AGENT_REPORT;
+    else process.env.ANVIL_TERMINAL_AGENT_REPORT = old;
+    await fs.rm(dir, {recursive: true, force: true});
+  }
+});
+
 // Seam: Pi's tool renderer. Anvil's agent tools show names and summaries, not IDs and JSON.
 test("Pi draws Anvil agent tools for the user", () => {
   const old = process.env.ANVIL_TERMINAL_AGENT_REPORT;

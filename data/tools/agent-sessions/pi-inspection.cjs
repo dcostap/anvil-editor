@@ -91,6 +91,40 @@ function messageText(message) {
   return contentText(message?.content, {}).trim();
 }
 
+// The cache misses that Pi's terminal notices show, by assistant entry ID. This is Pi's rule (core/cache-stats.js):
+// a request pays again for the part of the previous prompt that it does not read from the cache. A compaction or a
+// branch summary starts over, and a cache warming counts as a request.
+function cacheMisses(branch, registry) {
+  const misses = new Map();
+  let previous;
+  for (const entry of branch) {
+    if (entry.type === "compaction" || entry.type === "branch_summary") { previous = undefined; continue; }
+    const warm = entry.type === "usage" && entry.kind === "cache_warm";
+    const message = warm ? {usage: entry.usage, provider: entry.provider, model: entry.model, timestamp: Date.parse(entry.timestamp)}
+      : entry.type === "message" && entry.message?.role === "assistant" ? entry.message : undefined;
+    const u = message?.usage;
+    if (!u) continue;
+    const read = u.cacheRead || 0, prompt = (u.input || 0) + read + (u.cacheWrite || 0);
+    const cached = read + (u.cacheWrite || 0) > 0, model = `${message.provider}/${message.model}`;
+    // A provider that never reported cache use has no misses.
+    if (!warm && previous && prompt > 0 && (cached || previous.cached)) {
+      const tokens = Math.min(previous.prompt, prompt) - read;
+      const paid = (u.input || 0) + (u.cacheWrite || 0);
+      const paidRate = paid > 0 ? ((u.cost?.input || 0) + (u.cost?.cacheWrite || 0)) / paid : 0;
+      const readRate = read > 0 ? (u.cost?.cacheRead || 0) / read
+        : (registry?.find?.(message.provider, message.model)?.cost?.cacheRead || 0) / 1e6;
+      const cost = tokens * Math.max(0, paidRate - readRate);
+      // Pi's notices skip small misses.
+      if (tokens > 1024 && (tokens >= 20000 || cost >= 0.1)) {
+        misses.set(entry.id, {tokens, cost, idle_ms: Math.max(0, message.timestamp - previous.time),
+          model_changed: model !== previous.model});
+      }
+    }
+    if (prompt > 0) previous = {prompt, model, time: message.timestamp, cached: warm || cached || previous?.cached === true};
+  }
+  return misses;
+}
+
 // Whole-branch facts for one cheap "what did this agent do" read.
 function overview(branch) {
   const counts = {user: 0, assistant: 0, agent_tasks: 0, tool_results: 0, tool_errors: 0, compactions: 0, branch_summaries: 0};
@@ -260,6 +294,10 @@ function readTranscript(ctx, options = {}, partial, save) {
     Object.assign(message, chunk);
     if (message.capped) { message.truncated = true; delete message.next_offset; }
   }
+  if (messages.some(message => message.role === "assistant")) {
+    const misses = cacheMisses(branch, ctx.modelRegistry);
+    for (const message of messages) if (misses.has(message.id)) message.cache_miss = misses.get(message.id);
+  }
   const result = {...base, messages, next_before: nextBefore, next_after: nextAfter,
     truncated: messages.some(message => message.truncated)};
   if (options.include_partial && partial) {
@@ -318,5 +356,6 @@ module.exports = function inspection(pi, save) {
         tools_truncated: tools.size > 32, prompt};
     },
     transcript: (ctx, options) => readTranscript(ctx, options, partial, save),
+    compacting: () => compacting,
   };
 };

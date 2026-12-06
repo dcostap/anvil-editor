@@ -405,7 +405,7 @@ test.describe("Remote Terminal Session", function()
     test.equal(call(context.owner, "chat.send", direct).code, "not_connected")
   end)
 
-  test.it("lets a device switch Pi's model and read the images of its conversation", function(context)
+  test.it("lets a device switch Pi's model, compact it and read the images of its conversation", function(context)
     local json = require "core.lsp.json"
     local ep
     wait_until(function()
@@ -424,16 +424,40 @@ test.describe("Remote Terminal Session", function()
     local report = {instance = "phone-pi", receipts = json.array(), tasks = json.array(), capabilities = {transcript = true},
       model = {provider = "local", id = "fast"}, thinking = "off", models = {
         {provider = "local", id = "fast", name = "Fast", levels = {"off"}},
-        {provider = "local", id = "deep", name = "Deep", levels = {"off", "high"}}}}
+        {provider = "local", id = "deep", name = "Deep", levels = {"off", "high"}}},
+      commands = {{name = "compact", description = "Compact the session context"}, {name = "hello"}}, compact_with_model = true}
     post(report)
     local target = {project = context.project, terminal = context.id}
     local err, listed = call(context.owner, "pi.models", target)
     test.is_nil(err)
     test.same({listed.instance, listed.model.id, listed.thinking, #listed.models}, {"phone-pi", "fast", "off", 2})
-    -- Pi sends its list only when it changes. The Machine keeps the last one.
-    report.models = nil
+    test.same({#listed.commands, listed.commands[2].name, listed.compact_with_model}, {2, "hello", true})
+    test.equal(listed.name, require("core.agent_name").for_terminal(context.id))
+    -- Pi sends its lists only when they change. The Machine keeps the last ones.
+    report.models, report.commands, report.compact_with_model = nil, nil, nil
     post(report)
-    test.equal(#select(2, call(context.owner, "pi.models", target)).models, 2)
+    listed = select(2, call(context.owner, "pi.models", target))
+    test.same({#listed.models, #listed.commands, listed.compact_with_model}, {2, 2, false})
+
+    local compact_error, compacted
+    require("core").add_thread(function()
+      compact_error, compacted = call(context.owner, "pi.compact", {project = context.project, terminal = context.id,
+        instance = "phone-pi", provider = "local", model = "deep", instructions = "Keep the plan"})
+    end)
+    local compaction
+    wait_until(function()
+      for _, c in ipairs(post(report).commands) do if c.action == "compact" then compaction = c end end
+      return compaction
+    end, "Pi did not receive the compaction")
+    test.same({compaction.instance, compaction.provider, compaction.model, compaction.instructions},
+      {"phone-pi", "local", "deep", "Keep the plan"})
+    report.receipts = {{id = compaction.id, status = "failed", error = "Pi compacts only while idle"}}
+    post(report)
+    wait_until(function() return compact_error or compacted end, "No receipt for the compaction")
+    test.equal(compact_error and compact_error.message, "Pi compacts only while idle")
+    test.equal(call(context.owner, "pi.compact", {project = context.project, terminal = context.id, instance = "phone-pi",
+      model = "deep"}).code, "invalid_request", "A model needs its provider")
+    report.receipts = json.array()
 
     local failure, switched
     require("core").add_thread(function()

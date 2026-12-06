@@ -267,13 +267,36 @@ function M.new(server, live_record)
     end
     return peer, item.control
   end
-  -- `pi.models {project, terminal}` gives Pi's conversation, model and thinking level, and the models of its /model.
+  -- `pi.models {project, terminal}` gives Pi's conversation, model and thinking level, the models of its /model, the
+  -- commands that it runs for a device, whether an extension compacts with a chosen model, and the Agent Name.
   methods["pi.models"] = function(client, id, params)
     local peer, code, message = conversation(params)
     if not peer then return server.fail(client, id, code, message) end
     if not peer.models then return server.fail(client, id, "not_supported", "Reload Pi to choose its model here") end
     server.reply(client, id, {result = {instance = peer.instance, model = peer.model, thinking = peer.thinking,
-      models = json.array(peer.models)}})
+      models = json.array(peer.models), commands = json.array(peer.slash_commands or {}),
+      compact_with_model = peer.compact_with_model == true, name = agent_name.for_terminal(params.terminal)}})
+  end
+  -- `pi.compact {project, terminal, instance, provider, model, instructions}` compacts Pi's context while Pi is idle.
+  -- With a model, a Pi extension compacts with that model. The reply comes when Pi starts the compaction; the
+  -- transcript's `context` reports its progress and its error.
+  methods["pi.compact"] = function(client, id, params)
+    if type(params.instance) ~= "string"
+        or params.model ~= nil and (type(params.model) ~= "string" or type(params.provider) ~= "string")
+        or params.instructions ~= nil and (type(params.instructions) ~= "string" or #params.instructions > 8192) then
+      return server.fail(client, id, "invalid_request", "Name the conversation, and optionally a model and instructions")
+    end
+    local peer, control, message = conversation(params)
+    if not peer then return server.fail(client, id, control, message) end
+    local request = net.random_token()
+    local ok, err = pcall(control.queue_agent_command, control, params, {action = "compact", id = request,
+      instance = params.instance, provider = params.provider, model = params.model, instructions = params.instructions})
+    if not ok then return server.fail(client, id, "failed", tostring(err)) end
+    pending[request] = {terminal = params.terminal, instance = params.instance, control = control,
+      deadline = system.get_time() + 10, late = "Pi did not start the compaction", finish = function(accepted, why)
+        if client.dead then return end
+        if accepted then server.reply(client, id, {result = {}}) else server.fail(client, id, "failed", why) end
+      end}
   end
   -- `pi.configure {project, terminal, instance, provider, model, thinking}` switches the model, the thinking level, or
   -- both. The reply comes when Pi accepts the change.

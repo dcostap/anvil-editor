@@ -430,6 +430,9 @@ local activity_schema = object({
 local models_schema = {type = "array", maxItems = 256, items = object({provider = string_schema(), id = string_schema(),
   name = string_schema(), levels = {type = "array", maxItems = 7,
     items = choice("off", "minimal", "low", "medium", "high", "xhigh", "max")}}, {"provider", "id", "name", "levels"})}
+-- The slash commands that Pi runs for the phone.
+local commands_schema = {type = "array", maxItems = 256, items = object({name = string_schema(),
+  description = {type = "string", maxLength = 1024}}, {"name"})}
 
 function M:exchange(terminal, report)
   check(id, report.instance, "Pi instance")
@@ -442,6 +445,7 @@ function M:exchange(terminal, report)
   end
   assert(report.transcripts == nil or type(report.transcripts) == "table" and #report.transcripts <= 1, "Invalid transcripts")
   if report.models ~= nil then check(models_schema, report.models, "models") end
+  if report.commands ~= nil then check(commands_schema, report.commands, "commands") end
   local peer = self.peers[terminal]
   if not peer or peer.instance ~= report.instance then
     local previous = peer
@@ -461,6 +465,9 @@ function M:exchange(terminal, report)
   peer.activity, peer.capabilities = report.activity, report.capabilities
   -- Pi sends its models only when they change.
   if report.models ~= nil then peer.models = report.models end
+  if report.commands ~= nil then peer.slash_commands = report.commands end
+  -- True when a Pi extension compacts with a chosen model.
+  peer.compact_with_model = report.compact_with_model == true
   -- False until Pi has registered Anvil's MCP server. A Pi before this report does not send it.
   peer.mcp = report.mcp ~= false
   peer.capacity = type(report.capacity) == "number" and math.max(0, math.min(256, report.capacity)) or 256
