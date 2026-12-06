@@ -487,10 +487,7 @@ function M:exchange(terminal, report)
     local previous = peer.tasks[task.id]
     if not previous or not terminal_status[previous.status] then peer.tasks[task.id] = task end
   end
-  local commands = {}
-  for _, command in pairs(peer.commands) do commands[#commands + 1] = command end
-  table.sort(commands, function(a, b) return a.order < b.order end)
-  local acks, requests = protocol_json.array(), protocol_json.array()
+  local acks = protocol_json.array()
   for _, reply in ipairs(report.transcripts or {}) do
     check(id, reply.id, "transcript ID")
     local query = peer.transcripts[reply.id]
@@ -506,9 +503,7 @@ function M:exchange(terminal, report)
     end
     acks[#acks + 1] = reply.id
   end
-  for token, query in pairs(peer.transcripts) do
-    if system.get_time() < query.deadline then requests[#requests + 1] = {id = token, options = query.options} end
-  end
+  local commands, requests = self:work(terminal)
   local ack
   -- A Pi that still runs an extension from before `chat` sends one answer as `chat_result`.
   local posts = report.chat or report.chat_result and {report.chat_result}
@@ -521,8 +516,21 @@ function M:exchange(terminal, report)
       ack = message.id
     end
   end
-  return {chat_ack = ack, name = agent_name.for_terminal(terminal), commands = protocol_json.array(commands),
+  return {chat_ack = ack, name = agent_name.for_terminal(terminal), commands = commands,
     transcript_requests = requests, transcript_acks = acks}
+end
+
+-- The commands and transcript reads that wait for the Terminal's Pi, in order.
+function M:work(terminal)
+  local peer = self.peers[terminal]
+  local commands, requests = protocol_json.array(), protocol_json.array()
+  if not peer then return commands, requests end
+  for _, command in pairs(peer.commands) do commands[#commands + 1] = command end
+  table.sort(commands, function(a, b) return a.order < b.order end)
+  for token, query in pairs(peer.transcripts) do
+    if system.get_time() < query.deadline then requests[#requests + 1] = {id = token, options = query.options} end
+  end
+  return commands, requests
 end
 
 local function peer_status(peer)

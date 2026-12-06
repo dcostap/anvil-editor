@@ -412,12 +412,15 @@ test.describe("Remote Terminal Session", function()
       local f = io.open(USERDIR .. "/machine/agents/" .. context.id .. ".json", "rb")
       if f then ep = json.decode(f:read("*a")); f:close(); return true end
     end, "No host agent endpoint")
-    local function post(message)
-      local done, value
+    local function send(message, finish)
       require("core.http").post(ep.url .. "/agent", "application/json", nil, {body = json.encode(message), decode_json = false,
         headers = {Authorization = "Bearer " .. ep.token, ["Content-Type"] = "application/json"}, on_done = function(ok, _, body)
-          done, value = true, ok and json.decode(body)
+          finish(ok and json.decode(body))
         end})
+    end
+    local function post(message)
+      local done, value
+      send(message, function(reply) done, value = true, reply end)
       wait_until(function() return done end, "Host agent request timed out")
       return test.not_nil(value)
     end
@@ -438,6 +441,26 @@ test.describe("Remote Terminal Session", function()
     post(report)
     listed = select(2, call(context.owner, "pi.models", target))
     test.same({#listed.models, #listed.commands, listed.compact_with_model}, {2, 2, false})
+
+    -- A Pi that asks to wait gets its reply when work arrives, or after half a second.
+    report.wait = true
+    local started = system.get_time()
+    post(report)
+    test.ok(system.get_time() - started >= 0.4, "An exchange without work waits")
+    local held
+    started = system.get_time()
+    send(report, function(reply) held = reply end)
+    require("core").add_thread(function()
+      coroutine.yield(0.1)
+      call(context.owner, "pi.configure", {project = context.project, terminal = context.id, instance = "phone-pi",
+        thinking = "off"})
+    end)
+    wait_until(function() return held end, "The held exchange did not end")
+    test.equal(held.commands[1] and held.commands[1].action, "configure")
+    test.ok(system.get_time() - started < 0.45, "Work ends the wait at once")
+    report.receipts = {{id = held.commands[1].id, status = "accepted"}}
+    post(report)
+    report.wait, report.receipts = nil, json.array()
 
     local compact_error, compacted
     require("core").add_thread(function()

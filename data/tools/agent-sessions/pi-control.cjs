@@ -484,7 +484,8 @@ module.exports = function (pi) {
       for (const key of ["models", "commands"]) if (sent[key]) changes.push([key, phone[key]]);
       const response = await fetch(next.url + "/agent", { method: "POST", redirect: "error",
         headers: { Authorization: "Bearer " + next.token, "Content-Type": "application/json" },
-        body: JSON.stringify({ instance, reply_channel: replyChannel, session: ctx.sessionManager.getSessionFile(), chat: posts?.slice(0, 16),
+        // The Machine holds this report until a device's work arrives, or for half a second.
+        body: JSON.stringify({ instance, reply_channel: replyChannel, wait: file === hostDiscovery || undefined, session: ctx.sessionManager.getSessionFile(), chat: posts?.slice(0, 16),
           model: ctx.model && { provider: ctx.model.provider, id: ctx.model.id },
           thinking: pi.getThinkingLevel(), busy: !ctx.isIdle(), mcp: Boolean(connection),
           capabilities: {transcript: true, activity: true}, activity: inspect.activity(ctx),
@@ -500,12 +501,14 @@ module.exports = function (pi) {
       const acked = file === hostDiscovery ? chat.findIndex(m => m.id === data.chat_ack) : -1;
       if (acked >= 0) chat.splice(0, acked + 1);
       for (const [key, text] of changes) reported.set(key, text);
+      let answered = Infinity;
       if (!stopped) {
         if (typeof data.name === "string") {
           agentName = data.name.replace(/[^a-z-]/g, "").slice(0, 64);
           updateFooter();
         }
         for (const id of data.transcript_acks || []) transcripts.delete(id);
+        answered = receipts.size + transcripts.size;
         for (const request of data.transcript_requests || []) {
           if (transcripts.has(request.id) || transcripts.size >= 16) continue;
           let result, error;
@@ -524,18 +527,25 @@ module.exports = function (pi) {
         }
         if (Array.isArray(data.commands)) for (const command of data.commands) receive(command, file);
       }
+      // True when Pi has new answers for the Machine: receipts or transcript reads. Work that Pi ignores, such as a
+      // repeated command, does not count, so it cannot start a fast loop.
+      return receipts.size + transcripts.size > answered;
     } finally { clearTimeout(deadline); controller = null; }
   }
 
   async function exchange() {
     if (stopped || !ctx) return;
+    let pause = 500;
     try {
       // Anvil's MCP server runs in the Machine server, so Pi registers it there. The Project process that shows this
       // Terminal also reports on it, for its Panes and for pi_start.
       try { await exchangeAt(discovery, false); } catch {}
-      if (!stopped) try { await exchangeAt(hostDiscovery, true); } catch {}
+      const start = Date.now();
+      // Pi reports at once after work, or after the Machine held the report. An older Machine answers at once, so Pi
+      // waits the rest of the half second.
+      if (!stopped) try { pause = await exchangeAt(hostDiscovery, true) ? 0 : Math.max(0, 500 - (Date.now() - start)); } catch {}
     } finally {
-      if (!stopped) { timer = setTimeout(tick, 500); timer.unref?.(); }
+      if (!stopped) { timer = setTimeout(tick, pause); timer.unref?.(); }
     }
   }
   function tick() { inFlight = exchange(); }

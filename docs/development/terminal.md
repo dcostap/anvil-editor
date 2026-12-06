@@ -286,6 +286,8 @@ Steering reports delivery and names the active Anvil task when one exists.
 
 The sender's control server follows the original task result. It puts an explicit reply in the original Pi's command queue unless a matching `agent_wait` receives it. The reply uses the same Pi message path as `agent_send`, but creates no task and cannot receive a reply. Forwarded requests follow the result through the original Project or Machine route.
 
+Pi's report to the Machine server asks it to wait (`wait: true`). The server holds the report until a command or a transcript read for that Pi arrives, or for half a second. Pi reports again at once after a held report or after new answers, so a device's read takes one round trip, not two half-second polls. An older server answers at once, and Pi then waits the rest of the half second.
+
 `agent_transcript` reads the current Pi branch through bounded, read-only exchange requests. `pi-inspection.cjs` extracts text and tracks live activity without starting model turns or writing session entries. History pages use entry IDs; truncated messages use UTF-16 offsets.
 
 Reads give compact text by default, which the MCP reply sends without JSON escaping; `format: "json"` gives fields. Thinking text appears only with `include_thinking`. System prompts stay excluded.

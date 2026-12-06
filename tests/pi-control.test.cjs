@@ -612,14 +612,17 @@ test("Pi runs commands and compactions for the phone, and reports its context an
     latest = JSON.parse(body);
     bodies.push(latest);
     for (const reply of latest.transcripts || []) {
+      if (reply.id === "read-fast") readAnswered ??= Date.now();
       replies.set(reply.id, reply);
       requests = requests.filter(request => request.id !== reply.id);
     }
+    if (requests.some(request => request.id === "read-fast")) readAsked ??= Date.now();
     res.writeHead(200, {"content-type": "application/json"});
     res.end(JSON.stringify({commands, transcript_requests: requests,
       transcript_acks: (latest.transcripts || []).map(reply => reply.id)}));
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  let readAsked, readAnswered;
   const receipt = async id => {
     await until(() => latest.receipts?.some(r => r.id === id));
     return latest.receipts.find(r => r.id === id);
@@ -636,6 +639,16 @@ test("Pi runs commands and compactions for the phone, and reports its context an
     assert.deepEqual(bodies[0].commands, [{name: "compact", description: "Compact the session context"},
       {name: "hello", description: "Say hello"}, {name: "skill:review", description: "Review code"}]);
     assert.equal(latest.compact_with_model, false, "Without an extension, Pi cannot compact with another model");
+    // Pi asks the Machine to hold its report until work arrives. A server that answers at once still gets a report
+    // only every half second.
+    assert.equal(bodies[0].wait, true);
+    const counted = bodies.length;
+    await new Promise(resolve => setTimeout(resolve, 1200));
+    assert.ok(bodies.length - counted <= 4, `${bodies.length - counted} reports in 1.2 seconds`);
+    // Work goes back at once: a read gets its answer in the next report, without the half-second wait.
+    requests = [{id: "read-fast", options: {format: "json"}}];
+    await until(() => replies.has("read-fast"));
+    assert.ok(readAnswered - readAsked < 300, `The answer took ${readAnswered - readAsked} ms after Pi got the read`);
 
     // A known command runs as a command. Text that only looks like one goes to the model.
     assert.equal((await human("cmd-a", "/hello world")).status, "accepted");
