@@ -503,7 +503,7 @@ function M:exchange(terminal, report)
     end
     acks[#acks + 1] = reply.id
   end
-  local commands, requests = self:work(terminal)
+  local commands, requests = self:work(terminal, report.instance)
   local ack
   -- A Pi that still runs an extension from before `chat` sends one answer as `chat_result`.
   local posts = report.chat or report.chat_result and {report.chat_result}
@@ -521,10 +521,11 @@ function M:exchange(terminal, report)
 end
 
 -- The commands and transcript reads that wait for the Terminal's Pi, in order.
-function M:work(terminal)
+-- The work for the Pi conversation `instance` in `terminal`. A replacement conversation's work never reaches an older one.
+function M:work(terminal, instance)
   local peer = self.peers[terminal]
   local commands, requests = protocol_json.array(), protocol_json.array()
-  if not peer then return commands, requests end
+  if not peer or peer.instance ~= instance then return commands, requests end
   for _, command in pairs(peer.commands) do commands[#commands + 1] = command end
   table.sort(commands, function(a, b) return a.order < b.order end)
   for token, query in pairs(peer.transcripts) do

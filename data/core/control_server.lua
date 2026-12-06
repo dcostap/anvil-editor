@@ -283,7 +283,8 @@ function M:dispatch(client, body)
     -- A Pi that asks to wait gets its reply when work arrives, or after half a second. It then reports again at
     -- once, so a device's read or message reaches Pi without the wait of a fixed poll.
     if request.wait == true and #response.commands == 0 and #response.transcript_requests == 0 then
-      client.forwarding, client.holding = true, {control = control, response = response, until_time = system.get_time() + 0.5}
+      client.forwarding, client.holding = true, {control = control, response = response, instance = request.instance,
+        until_time = system.get_time() + 0.5}
       return
     end
     return reply(client, "200 OK", response)
@@ -600,7 +601,7 @@ function M:poll()
       end
     elseif client.holding and not client.dead then
       local hold = client.holding
-      local commands, requests = hold.control:work(client.caller)
+      local commands, requests = hold.control:work(client.caller, hold.instance)
       if #commands > 0 or #requests > 0 or system.get_time() >= hold.until_time then
         hold.response.commands, hold.response.transcript_requests = commands, requests
         client.holding = nil

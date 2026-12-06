@@ -478,7 +478,32 @@ test.describe("Remote Terminal Session", function()
     test.ok(system.get_time() - started < 0.45, "Work ends the wait at once")
     report.receipts = {{id = held.commands[1].id, status = "accepted"}}
     post(report)
-    report.wait, report.receipts = nil, json.array()
+    report.receipts = json.array()
+
+    -- A held exchange belongs to its conversation. Work for a replacement conversation never reaches it.
+    local old, configured
+    local replacement = {instance = "phone-pi-2", receipts = json.array(), tasks = json.array(),
+      capabilities = {transcript = true}, model = {provider = "local", id = "fast"}, thinking = "off",
+      models = {{provider = "local", id = "fast", name = "Fast", levels = {"off"}}}}
+    send(report, function(reply) old = reply end)
+    require("core").add_thread(function()
+      coroutine.yield(0.1)
+      send(replacement, function() end)
+      coroutine.yield(0.1)
+      local err = call(context.owner, "pi.configure", {project = context.project, terminal = context.id,
+        instance = "phone-pi-2", thinking = "off"})
+      configured = err and tostring(err.message) or true
+    end)
+    wait_until(function() return old end, "The old held exchange did not end")
+    test.equal(#old.commands, 0)
+    local work = post(replacement)
+    test.equal(work.commands[1] and work.commands[1].action, "configure")
+    replacement.receipts = {{id = work.commands[1].id, status = "accepted"}}
+    post(replacement)
+    wait_until(function() return configured end, "The replacement's change did not finish")
+    test.equal(configured, true)
+    report.wait = nil
+    post(report)
 
     local compact_error, compacted
     require("core").add_thread(function()

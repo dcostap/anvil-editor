@@ -212,8 +212,14 @@ function M.new(server, live_record)
         while not done do coroutine.yield(.05) end
         return ok, value
       end
-      local function start() return editor("terminal_start", {cwd = root, request_id = net.random_token()}) end
+      -- One request ID for every try, so a try whose reply was lost does not open a second Pane.
+      local request = net.random_token()
+      local function start() return editor("terminal_start", {cwd = root, request_id = request}) end
       local ok, result = start()
+      -- Only a Project without a desktop Window loads. Another failure is the answer.
+      if not ok and not client.dead and not tostring(result):find("not loaded", 1, true) then
+        return server.fail(client, id, "failed", tostring(result))
+      end
       if not ok and not client.dead then
         local done, endpoints
         hub:discover({}, function(found) done, endpoints = true, found end)
