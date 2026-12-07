@@ -645,7 +645,9 @@ class MachinesTest {
         rule.onNodeWithText("Sent").assertDoesNotExist()
 
         // The conversation's More button opens the menu of home's session row.
+        // It opens after the keyboard has closed.
         rule.onNodeWithContentDescription("More").performClick()
+        rule.waitUntil(5_000) { rule.onAllNodes(hasText("Copy Agent Address")).fetchSemanticsNodes().isNotEmpty() }
         rule.onNodeWithText("Copy Agent Address").performClick()
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         var copied = ""

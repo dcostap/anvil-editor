@@ -14,6 +14,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.delay
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.first
@@ -73,6 +77,11 @@ fun Modifier.press(shape: Shape = RectangleShape, onLongClick: (() -> Unit)? = n
         onLongClick = onLongClick?.let { long -> { haptics.performHapticFeedback(HapticFeedbackType.LongPress); long() } },
         onClick = onClick)
 }
+
+// Top bars are lower on a short window, such as a phone in landscape, so the content keeps more of the height.
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun barHeight(): Dp = if (LocalConfiguration.current.screenHeightDp < 480) 52.dp else TopAppBarDefaults.TopAppBarExpandedHeight
 
 // The handle at the top of a bottom sheet. The whole sheet drags, so the handle is only a mark, without the press
 // square of Material's clickable handle.

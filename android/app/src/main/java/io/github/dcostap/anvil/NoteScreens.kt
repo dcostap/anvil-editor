@@ -66,7 +66,7 @@ fun NoteScreen(note: Note, back: () -> Unit) {
     }
     Scaffold(
         topBar = {
-            TopAppBar(
+            TopAppBar(expandedHeight = barHeight(),
                 title = { Text(noteName(note.path)) },
                 navigationIcon = { TextButton(onClick = back) { Text("Back") } },
                 actions = {

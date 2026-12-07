@@ -355,7 +355,7 @@ A long press opens a menu, as a right click does in the desktop Sidebar. A Proje
 
 The device token is encrypted with an AES/GCM key in Android Keystore. Pairing the same Machine again replaces its record. The home screen uses the desktop Sidebar's Agent Status, such as "Needs you: Approve the edit".
 
-A new screen comes in from the right. Back, and Android's predictive back swipe, move it out to the right, and the screen before it shows behind it during the swipe.
+On a short window, such as a phone in landscape, top bars are lower. A new screen comes in from the right. Back, and Android's predictive back swipe, move it out to the right, and the screen before it shows behind it during the swipe.
 
 With Full control, tap a Pi session to open its conversation. With View access, the tap tells you to pair again with Full control, because the Machine refuses agent methods from View devices. A tap on another Terminal Session says that the Companion opens Pi sessions only. Wide screens keep the session list beside the conversation. The Companion reads the current branch with `agent_transcript`, including tool calls, older pages, and long entries. A message that the Machine cuts loads its next parts by itself, so Pi's text never folds behind a button. A cut tool row has Read more.
 
@@ -373,7 +373,7 @@ The plus button adds photos from the camera or the photo picker, and files from 
 
 Images show in the conversation: the images of your messages, images in tool results such as a `read` of a PNG, and image files that Pi's text names, such as `out/chart.png`. A path without a drive is in the Project, and `files.read` reads only Project files, so other paths show nothing. A tap opens an image over the whole screen; pinch or double tap to zoom.
 
-The composer shows Pi's model and thinking level. A tap opens a picker with the thinking levels of the model and the models of Pi's `/model`, with a search for long lists. A choice applies at once, as `/model` in Pi does, and the session keeps it.
+The composer floats over the end of the conversation as a raised pill, and the list scrolls under it. The composer shows Pi's model and thinking level. A tap opens a picker with the thinking levels of the model and the models of Pi's `/model`, with a search for long lists. A choice applies at once, as `/model` in Pi does, and the session keeps it.
 
 Beside the model, the composer shows the context use as Pi's footer does, such as `14.1%/400k`, in the warning colour above 70% and the error colour above 90%. A tap shows the tokens, automatic compaction, the session's tokens and cost as in Pi's footer, and Compact. Compact with model shows when a Pi extension offers it (`compact_with_model`), and lists the models of Pi's `/model`. Both buttons work only while Pi is idle. A compaction that fails shows its reason above the composer.
 

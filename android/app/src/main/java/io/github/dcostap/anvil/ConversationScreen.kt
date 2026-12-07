@@ -27,6 +27,8 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.draw.clipToBounds
 import kotlin.math.roundToInt
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.draw.shadow
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -385,7 +387,7 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
             }
         }
     }
-    Scaffold(containerColor = colors.background, topBar = { TopAppBar(title = { Column {
+    Scaffold(containerColor = colors.background, topBar = { TopAppBar(expandedHeight = barHeight(), title = { Column {
         Text(terminal.displayTitle, fontSize = 17.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.2).sp,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -395,9 +397,12 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
         }
     } }, navigationIcon = { IconButton(onClick = back) { Icon(painterResource(R.drawable.ic_back), "Back") } },
         colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.background), actions = actions) }) { padding ->
-        Column(Modifier.padding(padding).consumeWindowInsets(padding).fillMaxSize().imePadding()
+        // The composer floats over the end of the list, which scrolls under it and shows around it.
+        var dock by remember { mutableStateOf(0.dp) }
+        val density = LocalDensity.current
+        Box(Modifier.padding(padding).consumeWindowInsets(padding).fillMaxSize().imePadding()
             .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)).background(colors.surface)) {
-            Box(Modifier.fillMaxWidth().weight(1f)) {
+            Box(Modifier.fillMaxSize()) {
                 // Each row keeps 14 dp above it. Tool rows in a run sit close together.
                 val gap = Modifier.padding(top = 14.dp)
                 val reversed = shown.asReversed()
@@ -405,7 +410,7 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
                 CompositionLocalProvider(LocalConversationList provides conversationList) {
                 LazyColumn(Modifier.fillMaxSize().fadeTop(), list, reverseLayout = true,
                     verticalArrangement = Arrangement.Bottom,
-                    contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 12.dp)) {
+                    contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 12.dp + dock)) {
                     items(outbox.asReversed(), key = { "out:" + it.id }) { message ->
                         OutgoingRow(message, working, starting = instance.isEmpty(), listMotion().then(gap), retry = { link.retry(conversation, message.id); toBottom() },
                             takeBack = { link.takeBack(conversation, message.id) })
@@ -444,13 +449,14 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
                     }
                 }
                 }
-                androidx.compose.animation.AnimatedVisibility(!atBottom, Modifier.align(Alignment.BottomEnd).padding(12.dp),
+                androidx.compose.animation.AnimatedVisibility(!atBottom, Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 12.dp + dock),
                     enter = fadeIn() + scaleIn(initialScale = 0.8f), exit = fadeOut() + scaleOut(targetScale = 0.8f)) {
                     FilledTonalIconButton(onClick = ::toBottom, Modifier.size(40.dp)) {
                         Icon(painterResource(R.drawable.ic_send), "Newest messages", Modifier.rotate(180f))
                     }
                 }
             }
+            Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().onSizeChanged { dock = with(density) { it.height.toDp() } }) {
             val notice = actionError ?: readError?.takeUnless { connecting }
             AnimatedVisibility(notice != null, enter = expandVertically(tween(200)) + fadeIn(tween(200)),
                 exit = shrinkVertically(tween(160)) + fadeOut(tween(120))) {
@@ -475,6 +481,7 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
                         catch (e: Exception) { stopping = false; actionError = problem(e) ?: "Pi did not stop" }
                     }
                 })
+            }
         }
     }
     if (attaching) AttachSheet({ attaching = false }, camera = ::takePhoto,
@@ -612,8 +619,13 @@ private fun Composer(field: TextFieldState, attachments: List<Attachment>, conne
     val colors = MaterialTheme.colorScheme
     val canSend = field.text.isNotBlank() || attachments.isNotEmpty()
     val stops = working && !canSend && canStop
+    // A raised pill: white with a soft shadow in the light theme, a lighter grey with an edge in the dark theme.
+    val shape = RoundedCornerShape(26.dp)
+    val light = colors.background.luminance() > 0.5f
     Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 10.dp)
-        .background(colors.surfaceContainer, RoundedCornerShape(26.dp)).animateContentSize(tween(180))) {
+        .shadow(if (light) 8.dp else 0.dp, shape, ambientColor = Color.Black.copy(alpha = 0.1f), spotColor = Color.Black.copy(alpha = 0.18f))
+        .background(if (light) colors.surfaceContainerLowest else colors.surfaceContainerHigh, shape)
+        .border(1.dp, colors.outlineVariant.copy(alpha = if (light) 0.7f else 1f), shape).animateContentSize(tween(180))) {
         val typed = field.text.toString()
         val word = typed.removePrefix("/")
         val offered = if (!typed.startsWith("/") || typed.any { it.isWhitespace() }) emptyList()

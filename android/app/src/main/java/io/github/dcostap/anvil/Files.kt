@@ -300,7 +300,7 @@ internal fun FolderScreen(link: MachineLink, root: String, path: String, name: S
     }
     Box(Modifier.fillMaxSize()) {
         Scaffold(containerColor = colors.background, topBar = { Column {
-            TopAppBar(title = { PathTitle(name, tools.relative(path)) },
+            TopAppBar(expandedHeight = barHeight(), title = { PathTitle(name, tools.relative(path)) },
                 navigationIcon = { IconButton(onClick = back) { Icon(painterResource(R.drawable.ic_back), "Back") } },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.background),
                 actions = {
@@ -450,7 +450,7 @@ internal fun TextFileScreen(link: MachineLink, root: String, path: String, back:
         } catch (e: MachineError) { problem = e.message }
     }
     Scaffold(containerColor = colors.background, topBar = {
-        TopAppBar(title = { PathTitle(fileName(path), tools.relative(path)) },
+        TopAppBar(expandedHeight = barHeight(), title = { PathTitle(fileName(path), tools.relative(path)) },
             navigationIcon = { IconButton(onClick = back) { Icon(painterResource(R.drawable.ic_back), "Back") } },
             colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.background),
             actions = {

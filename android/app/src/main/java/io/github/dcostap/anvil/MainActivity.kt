@@ -344,7 +344,7 @@ private fun MachinesScreen(swarm: Swarm, folds: List<String>, toggle: (String) -
     Scaffold(
         containerColor = colors.background,
         snackbarHost = { SnackbarHost(snackbar) },
-        topBar = { Column { TopAppBar(title = { MachineSwitcher(sections.map { it.first }, current?.first, { pick(it.record.machine) }, pair) }, actions = {
+        topBar = { Column { TopAppBar(expandedHeight = barHeight(), title = { MachineSwitcher(sections.map { it.first }, current?.first, { pick(it.record.machine) }, pair) }, actions = {
             if (sections.isNotEmpty()) IconButton(onClick = { search(if (query == null) "" else null) }) {
                 Icon(painterResource(R.drawable.ic_search), "Search")
             }
@@ -690,7 +690,7 @@ private fun PairScreen(swarm: Swarm, paired: (MachineLink) -> Unit, back: () -> 
     val portNumber = port.toIntOrNull()?.takeIf { it in 1..65535 }
     Scaffold(
         topBar = {
-            TopAppBar(title = { Text("Pair a Machine") }, navigationIcon = { TextButton(onClick = back) { Text("Back") } })
+            TopAppBar(expandedHeight = barHeight(), title = { Text("Pair a Machine") }, navigationIcon = { TextButton(onClick = back) { Text("Back") } })
         },
     ) { padding ->
         Column(
