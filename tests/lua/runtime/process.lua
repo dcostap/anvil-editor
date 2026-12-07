@@ -77,6 +77,17 @@ test.describe("process", function()
     test.type(options.env, "table")
   end)
 
+  test.test("a second command cannot keep the first command's input pipe open", function()
+    local command = {EXEFILE, "run", "-e", "io.read('*a'); os.exit(12)"}
+    local first = assert(process.start(command, {stdin = process.REDIRECT_PIPE, kill_tree = true}))
+    local second = assert(process.start(command, {stdin = process.REDIRECT_PIPE, kill_tree = true}))
+    first:close_stream(process.STREAM_STDIN)
+    local code = first:wait(5000)
+    second:close_stream(process.STREAM_STDIN)
+    test.equal(second:wait(5000), 12)
+    test.equal(code, 12)
+  end)
+
   test.test("supports environment callback options", function()
     local command = PLATFORM == "Windows"
       and "echo %ANVIL_PROCESS_TEST_ENV%"

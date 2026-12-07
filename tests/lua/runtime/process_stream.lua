@@ -159,7 +159,7 @@ test.describe("process stream", function()
     -- The child writes a new count to `beat` until it stops.
     local child = ("local n = 0 while n < 400 do n = n + 1 local f = io.open(%q, 'wb') if f then f:write(n) f:close() end "
       .. "system.sleep(0.05) end"):format(beat)
-    local parent = ("process.start({%q, 'run', '-e', %q}, {detach = true, stdin = process.REDIRECT_DISCARD, "
+    local parent = ("process.start({%q, 'run', '-e', %q}, {detach = true, background = false, stdin = process.REDIRECT_DISCARD, "
       .. "stdout = process.REDIRECT_PARENT, stderr = process.REDIRECT_DISCARD}) io.stdout:write('started\\n') "
       .. "io.stdout:flush()"):format(EXEFILE, child)
     local command = PLATFORM == "Windows" and lua_command(parent) or {"sh", "-c", '"$@" & echo started', "sh", EXEFILE, "run", "-e", child}

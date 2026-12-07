@@ -1,3 +1,6 @@
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
 #include "api.h"
 
 #include <stdbool.h>
@@ -969,16 +972,23 @@ static bool set_fd_nonblocking(int fd) {
   return flags >= 0 && fcntl(fd, F_SETFL, flags | O_NONBLOCK) >= 0;
 }
 
+#if !defined(__linux__) && !defined(__FreeBSD__) && !defined(__OpenBSD__) && !defined(__NetBSD__)
+#define ANVIL_SERIAL_PIPE 1
+#include <pthread.h>
+static pthread_mutex_t spawn_lock = PTHREAD_MUTEX_INITIALIZER;
 static bool set_fd_cloexec(int fd) {
   int flags = fcntl(fd, F_GETFD, 0);
   return flags >= 0 && fcntl(fd, F_SETFD, flags | FD_CLOEXEC) >= 0;
 }
+#endif
 
 static bool create_pipe_pair(int pipefd[2]) {
   pipefd[0] = pipefd[1] = -1;
-  if (pipe(pipefd) < 0)
-    return false;
-  return true;
+#ifdef ANVIL_SERIAL_PIPE
+  return pipe(pipefd) == 0 && set_fd_cloexec(pipefd[0]) && set_fd_cloexec(pipefd[1]);
+#else
+  return pipe2(pipefd, O_CLOEXEC) == 0;
+#endif
 }
 
 static bool apply_child_redirect(int stream, int redirect, int pipefd[3][2]) {
@@ -1062,6 +1072,11 @@ static bool process_start_posix(
   pid_t child = -1;
   int exec_error = 0;
   ssize_t amount = 0;
+#ifdef ANVIL_SERIAL_PIPE
+  /* Do not fork another Anvil command between pipe() and F_SETFD. */
+  bool locked = true;
+  pthread_mutex_lock(&spawn_lock);
+#endif
 
   if (env && !envp) {
     SDL_SetError("cannot get process environment");
@@ -1082,12 +1097,18 @@ static bool process_start_posix(
     }
   }
 
-  if (!create_pipe_pair(control_pipe) || !set_fd_cloexec(control_pipe[1])) {
+  if (!create_pipe_pair(control_pipe)) {
     SDL_SetError("cannot create control pipe: %s", strerror(errno));
     goto fail;
   }
 
   child = fork();
+#ifdef ANVIL_SERIAL_PIPE
+  if (child != 0) {
+    pthread_mutex_unlock(&spawn_lock);
+    locked = false;
+  }
+#endif
   if (child < 0) {
     SDL_SetError("cannot create child process: %s", strerror(errno));
     goto fail;
@@ -1158,6 +1179,9 @@ child_fail:
   return true;
 
 fail:
+#ifdef ANVIL_SERIAL_PIPE
+  if (locked) pthread_mutex_unlock(&spawn_lock);
+#endif
   for (int stream = STDIN_FD; stream <= STDERR_FD; ++stream) {
     close_fd(&parent_fd[stream]);
     if (streams[stream]) {
