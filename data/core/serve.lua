@@ -163,8 +163,10 @@ local function load_devices(path)
   return found.devices, found.reserved or {}
 end
 
-local function save_devices()
-  write_file(server.devices_path, json.encode {version = 1, devices = server.devices, reserved = server.reserved})
+local function save_devices(devices, reserved)
+  devices, reserved = devices or server.devices, reserved or server.reserved
+  write_file(server.devices_path, json.encode {version = 1, devices = devices, reserved = reserved})
+  server.devices, server.reserved = devices, reserved
 end
 
 local function find_device(id)
@@ -192,12 +194,13 @@ local function pair_device(params)
   local device = {id = net.random_token():sub(1, 16), level = pairing.level, paired = os.time(),
     name = type(params.name) == "string" and params.name ~= "" and params.name:sub(1, MAX_NAME) or "Device",
     token = machine.content_version(token)}
-  server.devices[#server.devices + 1] = device
+  local devices, reserved = common.merge(server.devices), common.merge(server.reserved)
+  devices[#devices + 1] = device
   if pairing.replace then
     device.machine = pairing.replace
-    server.reserved[pairing.replace] = nil
+    reserved[pairing.replace] = nil
   end
-  save_devices()
+  if not pcall(save_devices, devices, reserved) then return nil, "save_failed" end
   log("Machine server paired device %s with %s access", device.id, device.level)
   return device, token
 end
@@ -673,9 +676,10 @@ end
 local function revoke_device(client, id, params)
   local device, index = find_device(params.device)
   if not index then return fail(client, id, "unknown_device", "This Machine has no such device") end
-  table.remove(server.devices, index)
-  if device.machine then server.reserved[device.machine] = true end
-  save_devices()
+  local devices, reserved = common.merge(server.devices), common.merge(server.reserved)
+  table.remove(devices, index)
+  if device.machine then reserved[device.machine] = true end
+  if not pcall(save_devices, devices, reserved) then return fail(client, id, "save_failed", "Cannot save device registry") end
   for _, other in ipairs(server.clients) do
     if other.device == params.device and other ~= client then other.dead = true end
   end
@@ -722,6 +726,7 @@ local function handle(client, id, body, bytes)
     if reverse.check_hello(client, params) then level, device, token = log_in(params) end
     if not level then
       client.closing = true
+      if device == "save_failed" then return fail(client, id, device, "Cannot save device registry") end
       if device == "pairing_ended" then
         log("Machine server refused a pairing code: no code is active")
         return fail(client, id, "pairing_ended",

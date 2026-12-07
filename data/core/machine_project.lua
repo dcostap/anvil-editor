@@ -6,6 +6,10 @@ local machine_project = {}
 
 local PREFIX = "anvil-machine://"
 
+function machine_project.valid_id(id)
+  return type(id) == "string" and #id >= 8 and #id <= 64 and id:match("^[0-9a-f]+$") ~= nil
+end
+
 -- The key of this process's Project when it is on another Machine, or nil.
 machine_project.current = nil
 

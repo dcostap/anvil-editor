@@ -83,7 +83,7 @@ test.describe("Terminal on a Machine", function()
     context.projects, context.shell = core.projects, config.plugins.terminal.shell
     config.plugins.terminal.shell = ECHO_SHELL
     core.projects = { Project(context.project) }
-    context.server = machine_server.start(context.user, { context.project })
+    context.server, context.discovery = machine_server.start(context.user, { context.project })
     fs.use_machine(machine_server.discovery_path(context.user), { context.project })
     context.views = {}
   end)
@@ -678,6 +678,32 @@ test.describe("Terminal on a Machine", function()
     test.equal(view:get_state().host, host)
     test.is_nil(view.session)
     test.not_ok(view:restart())
+  end)
+
+  test.it("opens a saved capture's first localhost link after its host connects", function(context)
+    local client, projects = require "core.machine_client", require "core.machine_project"
+    local pair, done, record
+    fs.machine:request("pairing.start", {level = "full"}, nil, function(_, reply) pair = reply end)
+    wait_until({}, function() return pair end, "No pairing code")
+    local host = fs.machine.machine
+    client.pair("127.0.0.1", context.discovery.port, pair.code, "Laptop", function(err, path)
+      done, record = true, not err and path
+    end)
+    wait_until({}, function() return done end, "Pairing did not finish")
+    test.not_nil(record)
+    fs.use_local()
+    local own, browser, opened = projects.own_id, common.open_in_system
+    projects.own_id = function() return "feedbeef" end
+    common.open_in_system = function(url) opened = url; return true end
+    local capture = terminal.TerminalTextCaptureView(nil, {text = "link", host = host})
+    local ok, err = pcall(function()
+      capture:activate_point_of_interest({uri = "http://localhost:7532/notes"})
+      wait_until({}, function() return opened and opened:match("/notes$") end, "First link never opened")
+    end)
+    capture:on_close()
+    projects.own_id, common.open_in_system = own, browser
+    os.remove(record)
+    assert(ok, err)
   end)
   test.it("runs a shell on this PC for the Project on another Machine, with the Project key", function(context)
     local machine_project = require "core.machine_project"

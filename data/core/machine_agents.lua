@@ -8,8 +8,8 @@ M.editor_methods = {workspace_state = true, pane = true, open_file = true}
 -- a disconnect. `done(ok, value)` gets the decoded reply bytes, or else the result. The reply can take `timeout`
 -- seconds, 36 by default.
 function M.request(id, method, params, done, cancelled, timeout)
-  if type(id) ~= "string" or #id ~= 32 or not id:match("^%x+$") then return done(false, "Invalid Machine ID") end
   local project = require "core.machine_project"
+  if not project.valid_id(id) then return done(false, "Invalid Machine ID") end
   local file = method == "editor.call" and (USERDIR .. PATHSEP .. "machine" .. PATHSEP .. "reverse" .. PATHSEP .. id .. ".json")
     or project.machine_file(id)
   local client = require("core.machine_client").new(file)

@@ -198,7 +198,7 @@ end
 -- works on the Project's Machine through Device Tools. See docs/pi-from-another-machine.md. Two hosts are possible:
 -- this PC for a Project on another Machine, and another Machine for a Project on this PC. Returns the host or nil.
 local function valid_host(host)
-  if type(host) ~= "string" or #host ~= 32 or not host:match("^[0-9a-f]+$") then return nil end
+  if not machine_project.valid_id(host) then return nil end
   local own = machine_project.own_id()
   if fs.machine then return host == own and host or nil end
   return own and host ~= own and host or nil
@@ -2307,6 +2307,20 @@ local function open_terminal_uri(view, uri)
     client = view.link_client
   end
   if not client then return false end
+  if client == view.link_client and client.state ~= "ready" then
+    local request = {}
+    view.pending_uri = request
+    core.add_thread(function()
+      local deadline = system.get_time() + 10
+      while view.link_client == client and view.pending_uri == request and client.state == "connecting"
+          and system.get_time() < deadline do coroutine.yield(.05) end
+      if view.link_client == client and view.pending_uri == request then
+        view.pending_uri = nil
+        system_link.open(uri, nil, client)
+      end
+    end)
+    return true
+  end
   return system_link.open(uri, nil, client)
 end
 

@@ -218,7 +218,7 @@ function MachineDialog:new()
   core.add_thread(function()
     local next_devices = 0
     while self.owner do
-      if self.owner.state == "ready" and self.page == "this" and system.get_time() >= next_devices then
+      if self.owner.state == "ready" and (self.page == "this" or self.page == "others") and system.get_time() >= next_devices then
         next_devices = system.get_time() + DEVICES_INTERVAL
         self:refresh_devices()
       end

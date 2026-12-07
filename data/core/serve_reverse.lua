@@ -32,9 +32,7 @@ local function from_hex(text)
 end
 
 -- A Machine ID names files on a file system that ignores case, so it must be a short lowercase ID.
-local function valid_id(id)
-  return type(id) == "string" and #id >= 8 and #id <= 64 and id:match("^[0-9a-f]+$") ~= nil
-end
+local valid_id = require("core.machine_project").valid_id
 
 local function valid_pin(pin)
   return type(pin) == "string" and #pin == 64 and pin:match("^%x+$") ~= nil
@@ -180,19 +178,21 @@ function M.new(ctx)
     if type(params.on) ~= "boolean" then return fail(client, id, "invalid_request", "on must be true or false") end
     local record = find_record(params.machine)
     if params.on == false then
-      local removed = false
-      for i = #server.devices, 1, -1 do
-        local device = server.devices[i]
+      local devices, removed = {}, {}
+      for _, device in ipairs(server.devices) do
         if device.work and (device.work.machine == params.machine or record and device.work.machine == record.machine) then
-          table.remove(server.devices, i)
-          dialers[device.id] = nil
-          for _, other in ipairs(server.clients) do
-            if other.device == device.id or other.reverse == device.id then other.dead = true end
-          end
-          removed = true
+          removed[device.id] = true
+        else
+          devices[#devices + 1] = device
         end
       end
-      if removed then ctx.save_devices() end
+      if next(removed) then
+        if not pcall(ctx.save_devices, devices) then return fail(client, id, "save_failed", "Cannot save Work Permission") end
+        for key in pairs(removed) do dialers[key] = nil end
+        for _, other in ipairs(server.clients) do
+          if removed[other.device] or removed[other.reverse] then other.dead = true end
+        end
+      end
       log("Machine server removed the Work Permission for %s", params.machine)
       return reply(client, id, {result = {on = false}})
     end
@@ -211,8 +211,9 @@ function M.new(ctx)
     if not protected then return fail(client, id, "protect_failed", tostring(err)) end
     local device = {id = net.random_token():sub(1, 16), level = "full", paired = os.time(), name = record.host,
       token = machine.content_version(token), work = {machine = record.machine, token = to_hex(protected)}}
-    server.devices[#server.devices + 1] = device
-    ctx.save_devices()
+    local devices = require("core.common").merge(server.devices)
+    devices[#devices + 1] = device
+    if not pcall(ctx.save_devices, devices) then return fail(client, id, "save_failed", "Cannot save Work Permission") end
     log("Machine server gave a Work Permission to Machine %s", record.machine)
     dial(device.id)
     reply(client, id, {result = {on = true, machine = record.machine, device = device.id, name = device.name}})
