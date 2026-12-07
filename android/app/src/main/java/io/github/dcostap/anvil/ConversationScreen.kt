@@ -699,7 +699,7 @@ fun FileChip(name: String, modifier: Modifier = Modifier) {
 private fun AttachSheet(dismiss: () -> Unit, camera: () -> Unit, photos: () -> Unit, files: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     ModalBottomSheet(onDismissRequest = dismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        dragHandle = { SheetHandle() }, containerColor = colors.surface) {
+        dragHandle = { SheetHandle() }, contentWindowInsets = { WindowInsets.navigationBars }, containerColor = colors.surface) {
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 28.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             for ((label, icon, act) in listOf(Triple("Camera", R.drawable.ic_camera, camera), Triple("Photos", R.drawable.ic_image, photos),
                 Triple("Files", R.drawable.ic_file, files))) {

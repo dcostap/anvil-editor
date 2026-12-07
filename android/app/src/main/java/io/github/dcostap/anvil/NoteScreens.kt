@@ -33,6 +33,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
@@ -105,7 +106,10 @@ fun NoteScreen(note: Note, back: () -> Unit) {
                     state = note.text,
                     readOnly = !note.editable,
                     outputTransformation = preview,
-                    textStyle = TextStyle(fontSize = 17.sp, lineHeight = 1.5.em, color = colors.onSurface),
+                    // Compose's default trims the space above the first line, and code backgrounds then sit too high.
+                    // Material's text uses this style, which keeps them on their text.
+                    textStyle = TextStyle(fontSize = 17.sp, lineHeight = 1.5.em, color = colors.onSurface,
+                        lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None)),
                     cursorBrush = SolidColor(colors.primary),
                     modifier = Modifier.fillMaxWidth().testTag("note").onFocusChanged { preview.focused = it.isFocused },
                 )

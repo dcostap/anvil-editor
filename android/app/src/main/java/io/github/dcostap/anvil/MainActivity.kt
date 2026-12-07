@@ -26,10 +26,6 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.compositeOver
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -41,6 +37,8 @@ import androidx.compose.foundation.background
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.LocalTextStyle
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
@@ -293,17 +291,22 @@ private fun Companion(swarm: Swarm) {
         val moved = shift.value
         val below = stack.getOrNull(stack.lastIndex - 1)
         // The screen behind composes only while the top screen moves, so it does not read its Machine all the time.
-        if (below != null && moved > 0f) key(keyOf(below)) {
-            Box(Modifier.fillMaxSize().graphicsLayer { translationX = -(1f - moved) * width * 0.08f }) { Show(below) }
-            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.2f * (1f - moved))))
-        }
-        key(keyOf(shown)) {
+        // Both layers come from one keyed loop, so a screen that goes behind or comes back to the top keeps its state,
+        // and its animations, such as home's selected row, run instead of starting at their end.
+        val layers = if (below != null && moved > 0f) listOf(below, shown) else listOf(shown)
+        for ((index, screen) in layers.withIndex()) key(keyOf(screen)) {
+            val top = index == layers.lastIndex
             Box(Modifier.fillMaxSize().graphicsLayer {
-                translationX = moved * width
-                val scale = 1f - 0.24f * moved.coerceAtMost(0.25f)
-                scaleX = scale; scaleY = scale
-                if (moved > 0f) { shape = RoundedCornerShape(24.dp); clip = true }
-            }) { Show(shown) }
+                if (top) {
+                    translationX = moved * width
+                    val scale = 1f - 0.24f * moved.coerceAtMost(0.25f)
+                    scaleX = scale; scaleY = scale
+                    if (moved > 0f) { shape = RoundedCornerShape(24.dp); clip = true }
+                } else translationX = -(1f - moved) * width * 0.08f
+            }) {
+                Show(screen)
+                if (!top) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.2f * (1f - moved))))
+            }
         }
     }
 }
@@ -783,23 +786,16 @@ private fun ProjectBadge(project: Project, size: androidx.compose.ui.unit.Dp) {
 private fun TerminalRow(terminal: Terminal, now: Long, selected: Boolean, modifier: Modifier, longClick: () -> Unit, open: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val mark = terminal.mark
-    // The open session's fill, title colour and edge bar grow in and out together.
-    val shown by animateFloatAsState(if (selected) 1f else 0f, tween(220, easing = Emphasized), label = "selected")
-    val accent = colors.primary
-    Row(modifier.padding(start = 24.dp, end = 8.dp).fillMaxWidth().press(RoundedCornerShape(10.dp), longClick, open)
-        .drawBehind {
-            if (shown == 0f) return@drawBehind
-            drawRect(accent.copy(alpha = 0.1f * shown))
-            val bar = size.height * 0.6f * shown
-            drawRoundRect(accent.copy(alpha = shown), Offset(0f, (size.height - bar) / 2), Size(3.dp.toPx(), bar),
-                CornerRadius(1.5.dp.toPx()))
-        }
+    // The open session's fill fades in and out.
+    val fill by animateColorAsState(if (selected) colors.primary.copy(alpha = 0.1f) else colors.primary.copy(alpha = 0f),
+        tween(250, easing = Emphasized), label = "selected")
+    Row(modifier.padding(start = 24.dp, end = 8.dp).fillMaxWidth().press(RoundedCornerShape(10.dp), longClick, open).background(fill)
         .padding(horizontal = 8.dp, vertical = 7.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
         if (mark == null) Text("›_", Modifier.size(18.dp), fontSize = 12.sp, color = colors.onSurfaceVariant)
         else Icon(painterResource(mark), terminal.agentModel.ifBlank { "Pi" }, Modifier.padding(top = 2.dp).size(18.dp),
             tint = if (mark == R.drawable.agent_openai || mark == R.drawable.agent_pi) colors.onSurface else Color.Unspecified)
         Column(Modifier.weight(1f)) {
-            RowTitle(terminal.title.ifBlank { if (terminal.isPi) "Pi" else "Terminal" }, lerp(colors.onSurface, accent, shown))
+            RowTitle(terminal.title.ifBlank { if (terminal.isPi) "Pi" else "Terminal" }, colors.onSurface)
             val status = terminal.status()
             val timestamp = terminal.timeNote(now)
             if (status != null || timestamp != null) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -871,7 +867,7 @@ internal class MenuItem(val label: String, val icon: Int, val keep: Boolean = fa
 internal fun MenuSheet(title: String, dismiss: () -> Unit, items: List<MenuItem>) {
     val colors = MaterialTheme.colorScheme
     ModalBottomSheet(onDismissRequest = dismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        dragHandle = { SheetHandle() }, containerColor = colors.surface) {
+        dragHandle = { SheetHandle() }, contentWindowInsets = { WindowInsets.navigationBars }, containerColor = colors.surface) {
         Text(title, Modifier.padding(horizontal = 24.dp).padding(bottom = 8.dp), fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
             color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         for (item in items) Row(Modifier.fillMaxWidth().press { if (!item.keep) dismiss(); item.action() }.padding(horizontal = 24.dp, vertical = 15.dp),

@@ -1,5 +1,7 @@
 package io.github.dcostap.anvil
 
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -110,7 +112,7 @@ fun ContextSheet(context: PiContext, setup: PiSetup?, idle: Boolean, usage: susp
     var picking by remember { mutableStateOf(false) }
     var totals by remember { mutableStateOf<JSONObject?>(null) }
     LaunchedEffect(Unit) { totals = usage() }
-    ModalBottomSheet(onDismissRequest = dismiss, dragHandle = { SheetHandle() }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    ModalBottomSheet(onDismissRequest = dismiss, dragHandle = { SheetHandle() }, contentWindowInsets = { WindowInsets.navigationBars }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = colors.surface) {
         if (picking && setup != null) {
             Text("Compact with model", Modifier.padding(start = 20.dp, bottom = 8.dp), color = colors.onSurfaceVariant, fontSize = 13.sp)

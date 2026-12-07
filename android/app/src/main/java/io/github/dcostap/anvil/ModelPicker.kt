@@ -1,6 +1,8 @@
 package io.github.dcostap.anvil
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -101,7 +103,7 @@ fun ModelChip(setup: PiSetup, modifier: Modifier = Modifier, open: () -> Unit) {
 @Composable
 fun ModelSheet(setup: PiSetup, dismiss: () -> Unit, choose: (PiModel?, String?) -> Unit) {
     val colors = MaterialTheme.colorScheme
-    ModalBottomSheet(onDismissRequest = dismiss, dragHandle = { SheetHandle() }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    ModalBottomSheet(onDismissRequest = dismiss, dragHandle = { SheetHandle() }, contentWindowInsets = { WindowInsets.navigationBars }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = colors.surface) {
         val levels = setup.current?.levels.orEmpty()
         if (levels.size > 1) {
