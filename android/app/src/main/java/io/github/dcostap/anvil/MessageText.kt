@@ -178,7 +178,7 @@ fun renderMarkdown(text: String, colors: ColorScheme): AnnotatedString {
     }
     at[text.length] = shown.length
     val headings = listOf(1.3.em, 1.18.em, 1.08.em, 1.0.em, 1.0.em, 1.0.em)
-    val code = SpanStyle(fontFamily = FontFamily.Monospace, fontSize = 0.86.em, background = colors.surfaceContainerHigh)
+    val code = SpanStyle(fontFamily = FontFamily.Monospace, fontSize = 0.86.em, background = codeBackground(colors.onSurface))
     val styles = mapOf(
         MarkdownSpan.BOLD to SpanStyle(fontWeight = FontWeight.SemiBold),
         MarkdownSpan.ITALIC to SpanStyle(fontStyle = FontStyle.Italic),
@@ -188,7 +188,7 @@ fun renderMarkdown(text: String, colors: ColorScheme): AnnotatedString {
         MarkdownSpan.LINK to SpanStyle(color = colors.primary),
         MarkdownSpan.WIKILINK to SpanStyle(color = colors.primary),
         MarkdownSpan.TAG to SpanStyle(color = colors.primary),
-        MarkdownSpan.HIGHLIGHT to SpanStyle(background = colors.tertiaryContainer),
+        MarkdownSpan.HIGHLIGHT to SpanStyle(background = HighlightBackground),
         MarkdownSpan.QUOTE to SpanStyle(color = colors.onSurfaceVariant, fontStyle = FontStyle.Italic),
         MarkdownSpan.LIST_MARKER to SpanStyle(color = colors.onSurfaceVariant),
         MarkdownSpan.TASK_DONE to SpanStyle(color = colors.onSurfaceVariant),

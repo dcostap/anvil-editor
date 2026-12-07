@@ -168,7 +168,8 @@ class MachineLink(
     var features: Set<String> = emptySet()
         private set
     // Drafts, their attachments and sent messages belong to one conversation: a Terminal Session ID and a Pi
-    // instance. They stay when the user leaves the conversation.
+    // instance. They stay when the user leaves the conversation. While Pi starts, the instance is empty: the user can
+    // write and send, and `adopt` gives all of it to the instance when Pi reports it.
     private val drafts = mutableStateMapOf<Pair<String, String>, String>()
     private val staged = mutableStateMapOf<Pair<String, String>, List<Attachment>>()
     private val outboxes = mutableStateMapOf<Pair<String, String>, List<Outgoing>>()
@@ -176,14 +177,24 @@ class MachineLink(
     fun draft(key: Pair<String, String>) = drafts[key].orEmpty()
 
     fun edit(key: Pair<String, String>, text: String) {
-        if (key.second.isEmpty()) return
         if (text.isEmpty()) drafts.remove(key) else drafts[key] = text
     }
 
     fun attachments(key: Pair<String, String>) = staged[key].orEmpty()
 
     fun attach(key: Pair<String, String>, attachment: Attachment) {
-        if (key.second.isNotEmpty()) staged[key] = attachments(key) + attachment
+        staged[key] = attachments(key) + attachment
+    }
+
+    // Gives the draft, attachments and waiting messages of a starting Pi to its conversation `instance`.
+    fun adopt(terminal: String, instance: String) {
+        val from = terminal to ""
+        val to = terminal to instance
+        drafts.remove(from)?.let { edit(to, listOf(draft(to), it).filter { text -> text.isNotBlank() }.joinToString("\n\n")) }
+        staged.remove(from)?.let { staged[to] = attachments(to) + it }
+        val waiting = outboxes.remove(from) ?: return
+        outboxes[to] = outbox(to) + waiting
+        for (message in waiting) deliver(to, message.id)
     }
 
     // Puts `attachment` in place of the attachment with its ID, such as after an edit, or removes it without one.
@@ -204,7 +215,7 @@ class MachineLink(
     fun send(project: String, key: Pair<String, String>, command: Boolean = false) {
         val text = draft(key).trim()
         val files = attachments(key)
-        if (text.isEmpty() && files.isEmpty() || key.second.isEmpty()) return
+        if (text.isEmpty() && files.isEmpty()) return
         drafts.remove(key)
         staged.remove(key)
         val message = Outgoing(UUID.randomUUID().toString(), project, text, System.currentTimeMillis() / 1000, Delivery.Waiting,
@@ -227,7 +238,7 @@ class MachineLink(
     }
 
     private fun deliver(key: Pair<String, String>, id: String) {
-        if (outbox(key).none { it.id == id && it.state == Delivery.Waiting } || state != LinkState.Online) return
+        if (key.second.isEmpty() || outbox(key).none { it.id == id && it.state == Delivery.Waiting } || state != LinkState.Online) return
         update(key, id) { it.copy(state = Delivery.Sending) }
         scope.launch {
             val (next, error) = try {

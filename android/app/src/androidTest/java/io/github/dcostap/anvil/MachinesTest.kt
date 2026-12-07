@@ -356,7 +356,8 @@ class MachinesTest {
         rule.waitUntil(10_000) { rule.onAllNodes(hasText("Confirm the Close", substring = true)).fetchSemanticsNodes().isNotEmpty() }
     }
 
-    // New Pi asks the Machine to open Pi on the desktop, then opens the new conversation while Pi connects.
+    // New Pi asks the Machine to open Pi on the desktop, then opens the new conversation while Pi connects. The user can
+    // write and send while Pi starts. The message and the draft go to Pi's conversation when Pi reports it.
     @Test
     fun startsPiFromAProjectMenu() = fakeMachine {
         repeated["projects.list"] = "{\"projects\":[{\"path\":\"Garden\"}]}"
@@ -369,6 +370,19 @@ class MachinesTest {
         assertEquals("Garden", params.getString("project"))
         reply(start, "{\"terminal\":\"t9\"}")
         rule.waitUntil(10_000) { rule.onAllNodes(hasText("Connecting to Pi")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNode(hasSetTextAction()).performTextReplacement("Plant tulips")
+        rule.onNodeWithContentDescription("Send").performClick()
+        rule.waitUntil(10_000) { rule.onAllNodes(hasText("Waiting for Pi")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNode(hasSetTextAction()).performTextReplacement("And daisies")
+        repeated["agent_transcript"] = "{}"
+        repeatedBytes["agent_transcript"] = "{\"instance\":\"i9\",\"messages\":[]}"
+        reply(request("agent_transcript"), "{}", "{\"instance\":\"i9\",\"messages\":[]}")
+        val send = request("chat.send")
+        assertEquals("Plant tulips", params.getString("text"))
+        assertEquals("i9", params.getJSONObject("recipient").getString("instance"))
+        reply(send, "{}")
+        rule.waitUntil(10_000) { rule.onAllNodes(hasText("Sent")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNode(hasSetTextAction()).assert(hasText("And daisies"))
     }
 
     // A sent message shows at the bottom at once. A refusal keeps it with Retry, and Pi's transcript replaces it.
@@ -509,6 +523,34 @@ class MachinesTest {
         rule.onNodeWithContentDescription("Close").performClick()
         rule.onNodeWithText("ls").performClick()
         rule.onNodeWithText("roses.txt").assertExists()
+    }
+
+    // A tool row that opens or closes keeps its top in place in each frame, and the rows above it do not move.
+    @Test
+    fun opensAToolRowWithoutMovingItsTop() = fakeMachine {
+        val earlier = (1..12).joinToString(",") { "{\"id\":\"u$it\",\"role\":\"user\",\"text\":\"Question $it\"}," +
+            "{\"id\":\"a$it\",\"role\":\"assistant\",\"text\":\"Answer $it\"}" }
+        val lines = (1..40).joinToString("\\n") { "rose $it" }
+        openPi("[$earlier,{\"id\":\"t1\",\"role\":\"assistant\",\"text\":\"→ bash {\\\"command\\\":\\\"ls\\\"}\",\"tool_call_ids\":[\"c1\"]}," +
+            "{\"id\":\"r1\",\"role\":\"toolResult\",\"tool_name\":\"bash\",\"tool_call_id\":\"c1\",\"text\":\"$lines\"}," +
+            "{\"id\":\"z1\",\"role\":\"assistant\",\"text\":\"Done.\"}]")
+        rule.waitUntil(10_000) { rule.onAllNodes(hasText("ls")).fetchSemanticsNodes().isNotEmpty() }
+        rule.waitForIdle()
+        fun top(text: String) = rule.onNodeWithText(text).fetchSemanticsNode().boundsInRoot.top
+        val row = top("bash")
+        val above = top("Answer 12")
+        for (step in 0..1) {
+            rule.mainClock.autoAdvance = false
+            rule.onNodeWithText("bash").performClick()
+            repeat(30) {
+                rule.mainClock.advanceTimeByFrame()
+                assertEquals("Row top in frame $it", row, top("bash"), 1.5f)
+                assertEquals("Row above in frame $it", above, top("Answer 12"), 1.5f)
+            }
+            rule.mainClock.autoAdvance = true
+            rule.waitForIdle()
+            if (step == 0) rule.onNodeWithText("rose 1", substring = true).assertExists() else rule.onNodeWithText("rose 1", substring = true).assertDoesNotExist()
+        }
     }
 
     // The composer shows Pi's model. The picker switches the model, then the thinking level.

@@ -24,6 +24,10 @@ import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.draw.clipToBounds
+import kotlin.math.roundToInt
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -204,7 +208,7 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
             try {
                 val last = messages.lastOrNull()?.getString("id")
                 val result = if (last == null) page() else page("after", last)
-                if (instance.isEmpty()) instance = result.getString("instance")
+                if (instance.isEmpty()) result.getString("instance").let { link.adopt(terminal.id, it); instance = it }
                 if (last == null) older = result.optString("next_before")
                 // A page can repeat an entry that the list has, for example after a retry.
                 val known = messages.mapTo(HashSet()) { it.optString("id") }
@@ -396,12 +400,13 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
                 // Each row keeps 14 dp above it. Tool rows in a run sit close together.
                 val gap = Modifier.padding(top = 14.dp)
                 val reversed = shown.asReversed()
-                CompositionLocalProvider(LocalConversationList provides list) {
+                val conversationList = remember(list) { ConversationList(list) }
+                CompositionLocalProvider(LocalConversationList provides conversationList) {
                 LazyColumn(Modifier.fillMaxSize().fadeTop(), list, reverseLayout = true,
                     verticalArrangement = Arrangement.Bottom,
                     contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 12.dp)) {
                     items(outbox.asReversed(), key = { "out:" + it.id }) { message ->
-                        OutgoingRow(message, working, listMotion().then(gap), retry = { link.retry(conversation, message.id); toBottom() },
+                        OutgoingRow(message, working, starting = instance.isEmpty(), listMotion().then(gap), retry = { link.retry(conversation, message.id); toBottom() },
                             takeBack = { link.takeBack(conversation, message.id) })
                     }
                     if (connecting && messages.isEmpty()) item(key = "connecting") { Shimmering("Connecting to Pi", listMotion().then(gap)) }
@@ -455,7 +460,7 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
                         messages.clear(); older = ""; partial = ""; loaded = false; readError = null; revision++
                     } else "Dismiss" to { actionError = null })
             }
-            Composer(field, link.attachments(conversation), ready = instance.isNotEmpty(), connecting = connecting,
+            Composer(field, link.attachments(conversation), connecting = connecting,
                 working = working, stopping = stopping, canStop = link.level == "full" && online,
                 canAttach = "files.put_temp" in link.features || link.features.isEmpty(), setup = setup, choose = { choosing = true },
                 context = piContext, openContext = { contextOpen = true },
@@ -545,7 +550,7 @@ fun Notice(text: String, modifier: Modifier = Modifier, action: Pair<String, () 
 // A message that this phone sent and Pi's transcript does not show yet. It shows where it will appear, at the
 // bottom, with its delivery under it.
 @Composable
-private fun OutgoingRow(message: Outgoing, working: Boolean, modifier: Modifier, retry: () -> Unit, takeBack: () -> Unit) {
+private fun OutgoingRow(message: Outgoing, working: Boolean, starting: Boolean, modifier: Modifier, retry: () -> Unit, takeBack: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val problem = message.state == Delivery.Failed || message.state == Delivery.Unconfirmed
     val pending = message.state == Delivery.Waiting || message.state == Delivery.Sending
@@ -570,7 +575,7 @@ private fun OutgoingRow(message: Outgoing, working: Boolean, modifier: Modifier,
             Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
                 val note = Modifier.padding(end = 4.dp)
                 when (state) {
-                    Delivery.Waiting -> Text("Waiting for the connection", note, style = LocalTextStyle.current.copy(
+                    Delivery.Waiting -> Text(if (starting) "Waiting for Pi" else "Waiting for the connection", note, style = LocalTextStyle.current.copy(
                         brush = shimmer(colors.onSurfaceVariant)), fontSize = 12.sp)
                     Delivery.Sending -> Text("Sending", note, style = LocalTextStyle.current.copy(brush = shimmer(colors.onSurfaceVariant)), fontSize = 12.sp)
                     Delivery.Sent -> Text(if (working) "Queued for Pi" else "Sent", note, color = colors.onSurfaceVariant, fontSize = 12.sp)
@@ -596,15 +601,15 @@ private fun Modifier.fadeTop() = graphicsLayer { compositingStrategy = Compositi
 // The draft and its attachments, then a row with the plus button, Pi's model, its context use and one round button.
 // With text or files, the button sends; the message steers Pi when Pi works. Without them, while Pi works, the button
 // stops Pi. The plus button adds photos and files, and the keyboard can paste images. A draft that starts with "/"
-// offers Pi's commands.
+// offers Pi's commands. While Pi starts, the user can write and send; the message goes when Pi is ready.
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun Composer(field: TextFieldState, attachments: List<Attachment>, ready: Boolean, connecting: Boolean, working: Boolean,
+private fun Composer(field: TextFieldState, attachments: List<Attachment>, connecting: Boolean, working: Boolean,
     stopping: Boolean, canStop: Boolean, canAttach: Boolean, setup: PiSetup?, choose: () -> Unit, context: PiContext?,
     openContext: () -> Unit, paste: (List<Uri>) -> Unit, attach: () -> Unit, open: (Attachment) -> Unit, remove: (Attachment) -> Unit,
     send: () -> Unit, stop: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val canSend = ready && (field.text.isNotBlank() || attachments.isNotEmpty())
+    val canSend = field.text.isNotBlank() || attachments.isNotEmpty()
     val stops = working && !canSend && canStop
     Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 10.dp)
         .background(colors.surfaceContainer, RoundedCornerShape(26.dp)).animateContentSize(tween(180))) {
@@ -633,14 +638,14 @@ private fun Composer(field: TextFieldState, attachments: List<Attachment>, ready
                 if (!canAttach || !content.hasMediaType(MediaType.Image)) return@contentReceiver content
                 val uris = mutableListOf<Uri>()
                 content.consume { item -> item.uri?.let { uris += it } != null }.also { paste(uris) }
-            }, readOnly = !ready, lineLimits = TextFieldLineLimits.MultiLine(1, 6),
+            }, lineLimits = TextFieldLineLimits.MultiLine(1, 6),
             placeholder = { Text(if (connecting) "Pi is starting" else "Message Pi", color = colors.onSurfaceVariant) },
             colors = TextFieldDefaults.colors(
                 focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
                 disabledContainerColor = Color.Transparent, focusedIndicatorColor = Color.Transparent,
                 unfocusedIndicatorColor = Color.Transparent, disabledIndicatorColor = Color.Transparent))
         Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (canAttach) IconButton(onClick = attach, Modifier.size(40.dp), enabled = ready) {
+            if (canAttach) IconButton(onClick = attach, Modifier.size(40.dp)) {
                 Icon(painterResource(R.drawable.ic_plus), "Attach", Modifier.size(22.dp), tint = colors.onSurfaceVariant)
             }
             Box(Modifier.weight(1f)) { setup?.let { ModelChip(it, open = choose) } }
@@ -789,65 +794,99 @@ private fun ProseRow(block: Prose, more: (suspend () -> Unit)?, images: @Composa
                 "compaction_summary", "branch_summary" -> "Summary"
                 else -> label(block.role)
             }
-            var open by remember { mutableStateOf(false) }
-            val anchor = rememberAnchor()
-            Column(Modifier.fillMaxWidth().then(anchor.modifier).clip(RoundedCornerShape(14.dp)).background(colors.surfaceContainer)
-                .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow)).press { anchor.toggle(); open = !open }
+            val fold = rememberFold()
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(colors.surfaceContainer)
+                .press { fold.toggle() }
                 .padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(title, Modifier.weight(1f), color = colors.onSurfaceVariant, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
-                    Chevron(!open, Modifier.size(15.dp))
+                    Chevron(!fold.open, Modifier.size(15.dp))
                 }
                 val small = LocalTextStyle.current.copy(fontSize = 14.sp, lineHeight = 20.sp)
                 val summary = block.role == "compaction_summary" || block.role == "branch_summary"
                 CompositionLocalProvider(LocalTextStyle provides small) {
-                    if (open) {
+                    Column(fold.body, verticalArrangement = Arrangement.spacedBy(6.dp)) { if (fold.shown) {
                         SelectionContainer { MessageText(if (summary) summaryMarkdown(block.text) else block.text.trim()) }
                         more?.let { ReadMore(it) }
                     } else Text(remember(block.text, colors) {
                         renderMarkdown(if (summary) summaryPreview(block.text) else block.text.take(400), colors).text.oneLine()
-                    }, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }, maxLines = 2, overflow = TextOverflow.Ellipsis) }
                 }
             }
         }
     }
 }
 
-// The list grows from the bottom, so a row that opens would push its own top up and show its end. A row that the user
-// opens or closes keeps its top in place instead. The row measures inside the list, where the list cannot scroll, so
-// the row keeps each change of its height, and for a moment after the tap each frame scrolls the list by it.
-class Anchor(private val list: LazyListState?, private val scope: CoroutineScope) {
-    private var height = -1
-    private var pending = 0
+// The conversation's list. While a row opens or closes, `moving` is above zero and the other rows do not slide.
+class ConversationList(val state: LazyListState) {
+    var moving by mutableIntStateOf(0)
+}
+
+val LocalConversationList = staticCompositionLocalOf<ConversationList?> { null }
+
+// The open part of a row that the user opens and closes. The list grows from the bottom, so a row that grows would
+// push its own top up. Each frame sets the part's height and scrolls the list by the same amount, so the row's top
+// stays in place in the same frame. `body` shows the open content while `shown` is true, and the closed content,
+// possibly nothing, after that.
+class Fold(private val list: ConversationList?, private val scope: CoroutineScope) {
+    var open by mutableStateOf(false)
+        private set
+    var shown by mutableStateOf(false)
+        private set
+    private var height by mutableStateOf<Float?>(null)
+    private var full = 0
+    private var closed = 0
     private var job: Job? = null
 
-    val modifier = Modifier.onSizeChanged { size ->
-        if (height >= 0 && job?.isActive == true) pending += size.height - height
-        height = size.height
+    val body = Modifier.clipToBounds().layout { measurable, constraints ->
+        val placeable = measurable.measure(constraints)
+        full = placeable.height
+        val h = height?.roundToInt()?.coerceAtMost(placeable.height) ?: placeable.height
+        layout(placeable.width, h) { placeable.place(0, 0) }
     }
 
-    // Call when the row opens or closes.
     fun toggle() {
-        val list = list ?: return
         job?.cancel()
-        pending = 0
+        open = !open
+        val opening = open
+        val start = height ?: full.toFloat()
+        if (opening && !shown) closed = full
+        height = start
+        shown = true
         job = scope.launch {
-            val end = System.nanoTime() + 700_000_000L
-            while (System.nanoTime() < end) {
-                withFrameNanos {}
-                if (pending != 0) { list.dispatchRawDelta(pending.toFloat()); pending = 0 }
+            list?.let { it.moving++ }
+            try {
+                var began = -1L
+                var frames = 0
+                while (true) {
+                    val now = withFrameNanos { it }
+                    // The open content measures in the frame after the tap.
+                    if (began < 0 && opening && full == closed && frames++ < 3) continue
+                    if (began < 0) began = now
+                    val t = ((now - began) / 260_000_000f).coerceAtMost(1f)
+                    val target = if (opening) full.toFloat() else closed.toFloat()
+                    val next = start + (target - start) * Emphasized.transform(t)
+                    val delta = next - (height ?: next)
+                    height = next
+                    // The scroll measures the list at once. The new height must reach that measure.
+                    Snapshot.sendApplyNotifications()
+                    list?.state?.dispatchRawDelta(delta)
+                    if (t >= 1f) break
+                }
+                height = null
+                if (!opening) shown = false
+            } finally {
+                list?.let { it.moving-- }
             }
         }
     }
 }
 
-val LocalConversationList = staticCompositionLocalOf<LazyListState?> { null }
-
 @Composable
-fun rememberAnchor(): Anchor {
+fun rememberFold(): Fold {
     val list = LocalConversationList.current
     val scope = rememberCoroutineScope()
-    return remember(list) { Anchor(list, scope) }
+    return remember(list) { Fold(list, scope) }
 }
 
 // One tool call on one line, out in the open as in Pi's terminal: a mark, the tool's name and its first text
@@ -856,14 +895,13 @@ fun rememberAnchor(): Anchor {
 @Composable
 private fun StepRow(step: Step, root: String, live: Boolean, images: @Composable (JSONObject) -> Unit, more: suspend (JSONObject) -> Unit) {
     val colors = MaterialTheme.colorScheme
-    var open by remember { mutableStateOf(false) }
-    val anchor = rememberAnchor()
+    val fold = rememberFold()
     val output = when (step) { is Call -> step.output; is Output -> step }
     val failed = output?.failed == true
     val name = when (step) { is Call -> step.view.name; is Output -> step.name.ifEmpty { "Result" } }
     val summary = when (step) { is Call -> step.view.summary.inside(root); is Output -> step.summary.withoutImageMarks() }
-    Column(Modifier.fillMaxWidth().then(anchor.modifier).animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))) {
-        Row(Modifier.fillMaxWidth().press(RoundedCornerShape(8.dp)) { anchor.toggle(); open = !open }
+    Column(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth().press(RoundedCornerShape(8.dp)) { fold.toggle() }
             .padding(vertical = 5.dp, horizontal = 2.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(14.dp), contentAlignment = Alignment.Center) {
@@ -879,7 +917,7 @@ private fun StepRow(step: Step, root: String, live: Boolean, images: @Composable
                 fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         output?.let { images(it.message) }
-        if (open) Column(Modifier.padding(start = 24.dp, top = 2.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Box(fold.body) { if (fold.shown) Column(Modifier.padding(start = 24.dp, top = 2.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             if (step is Call) {
                 for ((field, value) in step.fields()) {
                     if (field.isNotEmpty()) Text(field, color = colors.onSurfaceVariant, fontSize = 12.sp)
@@ -894,7 +932,7 @@ private fun StepRow(step: Step, root: String, live: Boolean, images: @Composable
                 if (result.isNotEmpty()) SelectionContainer { CodeBlock(result) }
                 if (output.message.optBoolean("truncated")) ReadMore { more(output.message) }
             }
-        }
+        } }
     }
 }
 

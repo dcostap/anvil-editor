@@ -73,9 +73,12 @@ fun SheetHandle() {
         .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f), RoundedCornerShape(2.dp)))
 }
 
-// Rows fade in and out, and the rows below slide, when a fold opens or closes.
+// Rows fade in and out, and the rows below slide, when a fold opens or closes. While a conversation row opens or
+// closes, it moves the other rows itself, so they do not slide.
+@Composable
 fun LazyItemScope.listMotion(): Modifier = Modifier.animateItem(fadeInSpec = tween(180), fadeOutSpec = tween(120),
-    placementSpec = spring(stiffness = Spring.StiffnessMediumLow, visibilityThreshold = IntOffset(1, 1)))
+    placementSpec = if ((LocalConversationList.current?.moving ?: 0) > 0) null
+        else spring(stiffness = Spring.StiffnessMediumLow, visibilityThreshold = IntOffset(1, 1)))
 
 // Points down when open and right when folded.
 @Composable

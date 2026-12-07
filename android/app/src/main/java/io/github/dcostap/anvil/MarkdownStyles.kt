@@ -54,6 +54,11 @@ object MarkdownStyles {
 // The colours of Live Preview, from the app's colour scheme.
 data class MarkdownColors(val link: Color, val syntax: Color, val code: Color, val highlight: Color)
 
+// Compose draws a span's background over the selection, so text backgrounds are translucent and the selection shows
+// through them. The highlight's yellow matches the theme's tertiary container on the surface in both themes.
+fun codeBackground(onSurface: Color) = onSurface.copy(alpha = 0.08f)
+val HighlightBackground = Color(0x3BFFC400)
+
 // Live Preview that only adds styles. The text stays the same, so the keyboard always sees the real text. Markers
 // get an invisible, almost zero-width style unless the focused field has its selection in their element.
 class LivePreview(colors: MarkdownColors) : OutputTransformation {

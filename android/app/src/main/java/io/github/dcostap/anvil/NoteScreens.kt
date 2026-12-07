@@ -62,7 +62,7 @@ fun NoteScreen(note: Note, back: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val preview = remember(colors) {
         LivePreview(MarkdownColors(link = colors.primary, syntax = colors.onSurfaceVariant,
-            code = colors.surfaceVariant, highlight = colors.tertiaryContainer))
+            code = codeBackground(colors.onSurface), highlight = HighlightBackground))
     }
     Scaffold(
         topBar = {
