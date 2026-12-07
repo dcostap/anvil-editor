@@ -198,7 +198,7 @@ end
 -- works on the Project's Machine through Device Tools. See docs/pi-from-another-machine.md. Two hosts are possible:
 -- this PC for a Project on another Machine, and another Machine for a Project on this PC. Returns the host or nil.
 local function valid_host(host)
-  if type(host) ~= "string" or not host:match("^%x+$") then return nil end
+  if type(host) ~= "string" or #host ~= 32 or not host:match("^[0-9a-f]+$") then return nil end
   local own = machine_project.own_id()
   if fs.machine then return host == own and host or nil end
   return own and host ~= own and host or nil
@@ -210,7 +210,8 @@ local host_clients, host_users = {}, {}
 local function host_client(host)
   local client = host_clients[host]
   if not client or client.state == "closed" then
-    client = require("core.machine_client").new(USERDIR .. PATHSEP .. "machines" .. PATHSEP .. host .. ".json")
+    client = require("core.machine_client").new(USERDIR .. PATHSEP .. "machines" .. PATHSEP .. host .. ".json", nil,
+      {pinned = true, machine = host})
     host_clients[host] = client
   end
   return client
@@ -401,6 +402,7 @@ function TerminalView:new(options)
   self.color_cache = {}
   -- The Machine ID where the session runs. Without it, the session runs on the Project's Machine.
   self.host = valid_host(options.host)
+  self.host_unavailable = options.host ~= nil and not self.host
   -- A host on another Machine runs the session there. Both hosts name the Project by its key.
   self.host_client = self.host and not fs.machine and host_client(self.host) or nil
   self.project_key = self.host and (machine_project.current
@@ -416,6 +418,11 @@ function TerminalView:new(options)
   self.color_vividness = style.terminal_color_vividness
   next_log_id = next_log_id + 1
   self.log_id = next_log_id
+  if self.host_unavailable then
+    self.host = options.host
+    self.state, self.running, self.launch_error = "failed", false, "Saved Terminal host is unavailable"
+    return
+  end
   self:start_session(options)
 end
 
@@ -561,6 +568,7 @@ end
 
 function TerminalView:get_name()
   local title = terminal_title(self)
+  if self.host_unavailable then return title end
   if not self.host then return title end
   return title .. " · Runs on " .. (self.host_client and machine_project.tag(self.host) or "This PC")
 end
@@ -743,6 +751,7 @@ function TerminalTextCaptureView:prepare_points_of_interest(on_ready)
 end
 
 function TerminalTextCaptureView:on_close()
+  if self.link_client then release_host(self.host); self.link_client = nil end
   local request = self.poi_scan
   self.poi_scan = nil
   if request and request.handle then request.pool:cancel(request.handle) end
@@ -910,6 +919,7 @@ function TerminalView:can_discard_from_history()
 end
 
 function TerminalView:create_session()
+  if self.host_unavailable then return false, self.launch_error end
   local native, load_error = terminal_native()
   if not native then return false, load_error end
   local native_options = session_colors()
@@ -2284,10 +2294,26 @@ end
 
 local supported_uri_scheme = system_link.scheme
 
+local function open_terminal_uri(view, uri)
+  if not view.host or not require("core.machine_ports").parse(uri) then return system_link.open(uri) end
+  if not valid_host(view.host) then return false end
+  if fs.machine then return system_link.open(uri, nil, false) end
+  local client = view.host_client
+  if not client and not view.terminal_view then
+    if not view.link_client then
+      view.link_client = host_client(view.host)
+      host_users[view.host] = (host_users[view.host] or 0) + 1
+    end
+    client = view.link_client
+  end
+  if not client then return false end
+  return system_link.open(uri, nil, client)
+end
+
 function TerminalView:activate_uri(uri)
   local scheme = supported_uri_scheme(uri)
   if scheme == "http" or scheme == "https" or scheme == "mailto" then
-    return system_link.open(uri)
+    return open_terminal_uri(self, uri)
   elseif scheme == "file" then
     local path = local_path_from_uri(uri)
     if not path then return false end
@@ -2778,7 +2804,7 @@ function TerminalTextCaptureView:activate_point_of_interest(point, opts, x, y)
       core.warn("Could not open the link: %s", point.uri)
       return false
     end
-    if target.uri then return system_link.open(target.uri) end
+    if target.uri then return open_terminal_uri(self, target.uri) end
     point = target
   end
   if x then

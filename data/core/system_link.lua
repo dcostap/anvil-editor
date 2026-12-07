@@ -37,12 +37,13 @@ local function file_path(uri)
 end
 
 -- Return true when opened or when confirmation is pending. Never remember approval for later links.
-function system_link.open(target, choose_app)
+function system_link.open(target, choose_app, machine)
   if type(target) ~= "string" or target == "" or #target > 32768 or target:find("[%z%c]") then return false end
   local scheme = system_link.scheme(target)
   -- In a Project on a Machine, a localhost link names the Machine. It opens through a port forward.
-  local machine = (scheme == "http" or scheme == "https") and require("core.fs").machine
-  if machine then
+  -- nil uses the Project. false explicitly selects this PC.
+  if machine == nil then machine = require("core.fs").machine end
+  if machine and (scheme == "http" or scheme == "https") then
     local url, err = require("core.machine_ports").local_url(machine, target)
     if err then
       require("core").warn("Cannot open %s: %s", target, err)

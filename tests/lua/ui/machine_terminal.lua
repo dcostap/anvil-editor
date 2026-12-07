@@ -670,6 +670,15 @@ test.describe("Terminal on a Machine", function()
   end)
 
   -- New Pi on This PC: the Project is on another Machine, and the shell runs here in a work folder.
+  test.it("does not replace an unavailable saved host with the Project Machine", function(context)
+    local host = string.rep("c", 32)
+    local view = terminal.from_state({host = host, cwd = context.project}, nil, "workspace")
+    context.views[#context.views + 1] = view
+    test.equal(view.state, "failed")
+    test.equal(view:get_state().host, host)
+    test.is_nil(view.session)
+    test.not_ok(view:restart())
+  end)
   test.it("runs a shell on this PC for the Project on another Machine, with the Project key", function(context)
     local machine_project = require "core.machine_project"
     local id_file = USERDIR .. PATHSEP .. "machine" .. PATHSEP .. "id"
@@ -701,6 +710,20 @@ test.describe("Terminal on a Machine", function()
       test.not_ok(text_of(view):find("ANVIL_ECHO_READY:project", 1, true), "The shell started in the Project's folder")
       test.ok(view:get_name():find("Runs on This PC", 1, true), view:get_name())
       test.ok(view:move_refusal(), "The View can move to another Project")
+
+      -- A localhost link belongs to this PC's shell, not the Project's Machine.
+      local browser, urls = common.open_in_system, {}
+      common.open_in_system = function(url) urls[#urls + 1] = url; return true end
+      local linked, link_err = pcall(function()
+        local url = "http://localhost:7532/notes"
+        view:activate_uri(url)
+        local capture = terminal.TerminalTextCaptureView(view, {text = url})
+        capture:activate_point_of_interest({uri = url})
+        capture:on_close()
+        test.same(urls, {url, url})
+      end)
+      common.open_in_system = browser
+      assert(linked, link_err)
 
       -- The View stays out of the Machine's layout, and a drop types this PC's path.
       local pane = assert(panes.create { focus = false, factory = function() return view end })
