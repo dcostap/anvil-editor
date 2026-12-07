@@ -93,7 +93,7 @@ Decide this in a design note before the device tools. The starting rule:
 
 - Editor operations, such as `pane` and `open_file`, do not reach the laptop's Anvil yet. Today only agent operations go to other Machines.
 - Two Machines can both have the same path, such as `C:\Projects\x`. A normal tool with that absolute path acts on the Machine that runs Pi. The instructions and the badge make this rare.
-- Android can follow sessions. The phone as a Project's Machine needs the Companion to serve its files through the reverse dial.
+- The Companion only follows sessions. The phone as a Project's Machine is out of scope for this plan.
 
 ## Order of work
 
@@ -102,9 +102,7 @@ Decide this in a design note before the device tools. The starting rule:
 3. **Device tools**, with the `exec` operation. Test with two Windows PCs that hold different files at the same path. Each device tool must act on the laptop, and the main PC's file must not change.
 4. **New Pi on X** on the laptop, with the badge.
 5. **Editor operations** routed to the laptop's Anvil, so Pi can split Panes there.
-6. **The phone as a Project's Machine**, with basic file tools and the basic Android shell. No bundled programs.
 
 ## Open questions
 
-- Is step 6 part of this plan, or is it enough for now that the phone can follow sessions?
 - A glossary term for "the Machine that runs Pi" and "the Project's Machine". Record agreed terms in `CONTEXT.md`.
