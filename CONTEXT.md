@@ -923,6 +923,22 @@ _Avoid_: clipboard snapshot diff
 A computer that runs Anvil and that the user paired with their other devices. The phone is a Machine for the vault that it stores.
 _Avoid_: Remote, host, server, node
 
+**Pi Machine**:
+The Machine whose Pi process runs an agent session. Usually it is the Project's Machine; with New Pi on X, it is Machine X.
+_Avoid_: Agent host, brain, remote Pi
+
+**Device Tools**:
+The tools that Anvil adds to a Pi whose Pi Machine is not the Project's Machine. They read and write files, run commands and search on the Project's Machine.
+_Avoid_: Remote tools, routed tools
+
+**Work Permission**:
+A permission that a Machine gives a paired Machine, so that a Pi on that Pi Machine can use Device Tools on it.
+_Avoid_: Reverse pairing, reverse permission
+
+**Reverse Dial**:
+A connection that a Machine opens to a paired Machine that has its Work Permission, after which the paired Machine uses it as a Client.
+_Avoid_: Tunnel, callback connection
+
 **Swarm**:
 All of the user's paired Machines.
 _Avoid_: Fleet, cluster
