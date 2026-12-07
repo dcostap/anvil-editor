@@ -55,6 +55,9 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.foundation.layout.offset
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -318,7 +321,7 @@ private fun MachinesScreen(swarm: Swarm, folds: List<String>, toggle: (String) -
     selected: Pair<MachineLink, String>?, pair: () -> Unit, files: (MachineLink, Project) -> Unit,
     chat: (MachineLink, Project, Terminal) -> Unit) {
     val sections = swarm.links.map { link -> link to key(link) { overview(link) } }
-    // Tabs at the top name the Machines and show one at a time. One Machine gets one tab, so home always names it.
+    // The title names the Machine that home shows, one at a time.
     val tabbed = sections.isNotEmpty()
     val current = sections.firstOrNull { it.first.record.machine == machine } ?: sections.firstOrNull()
     val visible = if (tabbed) listOfNotNull(current) else sections
@@ -341,15 +344,11 @@ private fun MachinesScreen(swarm: Swarm, folds: List<String>, toggle: (String) -
     Scaffold(
         containerColor = colors.background,
         snackbarHost = { SnackbarHost(snackbar) },
-        topBar = { Column { TopAppBar(title = { Text("Anvil", fontWeight = FontWeight.SemiBold, letterSpacing = (-0.8).sp) }, actions = {
+        topBar = { Column { TopAppBar(title = { MachineSwitcher(sections.map { it.first }, current?.first, { pick(it.record.machine) }, pair) }, actions = {
             if (sections.isNotEmpty()) IconButton(onClick = { search(if (query == null) "" else null) }) {
                 Icon(painterResource(R.drawable.ic_search), "Search")
             }
-            if (sections.isNotEmpty()) IconButton(onClick = pair) {
-                Icon(painterResource(R.drawable.ic_pair), "Pair a Machine")
-            }
         }, colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.background))
-            if (tabbed) MachineTabs(sections.map { it.first }, current?.first) { pick(it.record.machine) }
             if (query != null) {
                 SearchField(query, { search(it) }, "Search projects and sessions", Modifier.focusRequester(finder).testTag("home search"))
                 Spacer(Modifier.height(8.dp))
@@ -603,29 +602,37 @@ private fun ProjectSkeleton(folders: Boolean) {
     }
 }
 
-// One tab for each paired Machine, with the dot of its link.
+// The title names the current Machine, with the dot of its link. A tap opens a menu with each paired Machine and, last,
+// Pair a Machine.
 @Composable
-private fun MachineTabs(links: List<MachineLink>, current: MachineLink?, pick: (MachineLink) -> Unit) {
+private fun MachineSwitcher(links: List<MachineLink>, current: MachineLink?, pick: (MachineLink) -> Unit, pair: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        for (link in links) {
-            val chosen = link == current
-            val dot = when (link.state) {
-                LinkState.Online -> Color(0xFF34A853)
-                LinkState.Connecting -> colors.outline
-                is LinkState.Offline -> colors.error
-            }
-            // The choice fades between tabs. The weight stays, so the tabs keep their widths.
-            val shown by animateFloatAsState(if (chosen) 1f else 0f, tween(200, easing = Emphasized), label = "chosen")
-            Row(Modifier.clip(RoundedCornerShape(10.dp))
-                .background(lerp(colors.surfaceContainer, colors.primary.copy(alpha = 0.14f).compositeOver(colors.background), shown))
-                .press(RoundedCornerShape(10.dp)) { pick(link) }.padding(horizontal = 12.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(7.dp).background(dot, CircleShape))
-                Text(link.record.name, fontSize = 14.sp, maxLines = 1, color = lerp(colors.onSurface, colors.primary, shown),
-                    fontWeight = FontWeight.Medium)
-            }
+    var open by remember { mutableStateOf(false) }
+    @Composable
+    fun Dot(link: MachineLink) {
+        val dot by animateColorAsState(when (link.state) {
+            LinkState.Online -> Color(0xFF34A853)
+            LinkState.Connecting -> colors.outline
+            is LinkState.Offline -> colors.error
+        }, tween(200), label = "dot")
+        Box(Modifier.size(8.dp).background(dot, CircleShape))
+    }
+    // The press area reaches past the text, so the text lines up with the title's place.
+    Box(Modifier.offset(x = (-10).dp)) {
+        Row(Modifier.press(RoundedCornerShape(12.dp)) { open = true }.padding(horizontal = 10.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(current?.record?.name ?: "No Machine", Modifier.weight(1f, fill = false), fontWeight = FontWeight.SemiBold,
+                letterSpacing = (-0.4).sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            current?.let { Dot(it) }
+            Icon(painterResource(R.drawable.ic_chevron), "Machines", Modifier.size(18.dp), tint = colors.onSurfaceVariant)
+        }
+        DropdownMenu(open, { open = false }) {
+            for (link in links) DropdownMenuItem({ Text(link.record.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                { open = false; pick(link) }, leadingIcon = { Dot(link) },
+                trailingIcon = { if (link == current) Icon(painterResource(R.drawable.ic_check), "Shown", Modifier.size(18.dp)) })
+            if (links.isNotEmpty()) HorizontalDivider()
+            DropdownMenuItem({ Text("Pair a Machine") }, { open = false; pair() },
+                leadingIcon = { Icon(painterResource(R.drawable.ic_pair), null, Modifier.size(20.dp)) })
         }
     }
 }

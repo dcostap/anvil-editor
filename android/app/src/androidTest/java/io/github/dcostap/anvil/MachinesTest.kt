@@ -525,6 +525,20 @@ class MachinesTest {
         rule.onNodeWithText("roses.txt").assertExists()
     }
 
+    // The title names the Machine. Its menu lists the paired Machines and ends with Pair a Machine.
+    @Test
+    fun switchesAndPairsMachinesFromTheTitle() = fakeMachine {
+        repeated["projects.list"] = "{\"projects\":[{\"path\":\"Garden\"}]}"
+        repeated["terminal.list"] = "{\"sessions\":[{\"id\":\"t1\",\"title\":\"π - Plant roses\",\"agent_app\":\"pi\"}]}"
+        reply(request("hello"), "{\"level\":\"full\",\"features\":[\"terminal.list\"]}")
+        rule.waitUntil(20_000) { rule.onAllNodes(hasText("Garden")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("No Machine").assertDoesNotExist()
+        rule.onNodeWithContentDescription("Machines").performClick()
+        rule.onNodeWithContentDescription("Shown").assertExists()
+        rule.onNodeWithText("Pair a Machine").performClick()
+        rule.onNodeWithTag("host").assertExists()
+    }
+
     // A tool row that opens or closes keeps its top in place in each frame, and the rows above it do not move.
     @Test
     fun opensAToolRowWithoutMovingItsTop() = fakeMachine {
@@ -746,7 +760,7 @@ class MachinesTest {
     fun pairsAndShowsTheAgentStatusOfEachProject() {
         pair()
         rule.onNodeWithText("Approve the edit", substring = true).assertExists()
-        rule.onNodeWithText("Anvil").assertExists()
+        rule.onNodeWithText("No Machine").assertDoesNotExist()
         val header = hasText(arguments.getString("project")!!) and hasClickAction()
         rule.onNode(header).performClick()
         rule.onNodeWithText("Approve the edit", substring = true).assertDoesNotExist()
