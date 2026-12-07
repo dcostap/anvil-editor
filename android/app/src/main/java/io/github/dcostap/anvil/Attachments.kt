@@ -115,6 +115,9 @@ fun Context.decode(uri: Uri): Bitmap? = try {
             val scale = min(1f, LONG_SIDE.toFloat() / max(info.size.width, info.size.height))
             decoder.setTargetSize(max(1, (info.size.width * scale).roundToInt()), max(1, (info.size.height * scale).roundToInt()))
             decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            // Some phones save screenshots without their last bytes. Gallery apps show them, so keep the image: the
+            // new encoding is complete, and Pi cannot decode the cut original.
+            decoder.setOnPartialImageListener { true }
         }
     } else {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }

@@ -290,6 +290,33 @@ test.describe("Machine server", function()
     client.socket:close()
   end)
 
+  -- A phone's image arrives in many socket reads. The paste folder gets each byte of it.
+  test.it("keeps every byte of a large file that a Client puts in the paste folder", function(context)
+    local client = owner(context)
+    local parts = {}
+    for i = 1, 600 * 1024 do parts[i] = string.char((i * 131 + math.floor(i / 977)) % 256) end
+    local data = table.concat(parts)
+    local id = client.next_id
+    client.next_id = id + 1
+    test.ok(client.socket:write(machine.frame("request", id, json.encode({method = "files.put_temp", params = {name = "shot.png"}}), data)))
+    local reply
+    local deadline = system.get_time() + 10
+    while not reply and system.get_time() < deadline do
+      local kind, _, body = client.decoder:next()
+      if kind then reply = json.decode(body) else
+        local chunk = client.socket:read(65536)
+        if chunk and chunk ~= "" then client.decoder:feed(chunk) else coroutine.yield(0.01) end
+      end
+    end
+    test.ok(reply and reply.result, "The Machine server must answer the upload")
+    local file = assert(io.open(reply.result.path, "rb"))
+    local written = file:read("*a")
+    file:close()
+    test.equal(#written, #data)
+    test.ok(written == data, "The paste folder must keep the file unchanged")
+    os.remove(reply.result.path)
+  end)
+
   test.it("lets a View device read but not write or pair", function(context)
     local _, client = pair(context, "view")
     local path = context.project .. PATHSEP .. "notes.md"

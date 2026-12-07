@@ -487,7 +487,7 @@ test("Pi lists its models, switches model and thinking for Anvil, and shares ima
   const fast = {provider: "local", id: "fast", name: "Fast", reasoning: false, input: ["text"]};
   const deep = {provider: "local", id: "deep", name: "Deep", reasoning: true, input: ["text", "image"],
     thinkingLevelMap: {minimal: null, xhigh: "x"}};
-  const png = Buffer.from("89504e470d0a1a0a", "hex");
+  const png = Buffer.from("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c63f8cfc0f01f00050001ff89993d1d0000000049454e44ae426082", "hex");
   const entries = [
     {id: "shot", type: "message", timestamp: "2026-01-01T00:00:00.000Z", message: {role: "toolResult", toolName: "read",
       toolCallId: "call-a", content: [{type: "text", text: "Read image file"}, {type: "image", data: png.toString("base64"), mimeType: "image/png"}]}},
@@ -521,10 +521,11 @@ test("Pi lists its models, switches model and thinking for Anvil, and shares ima
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   // The phone uploads a photo to the Machine's paste folder and names it on its own line.
   const pastes = path.join(process.env.TEMP || process.env.TMP || process.env.TMPDIR || "/tmp", "anvil-pastes", "pi-control-test");
-  const photo = path.join(pastes, "photo.png"), elsewhere = path.join(dir, "other.png");
+  const photo = path.join(pastes, "photo.png"), elsewhere = path.join(dir, "other.png"), cut = path.join(pastes, "cut.png");
   try {
     await fs.mkdir(pastes, {recursive: true});
     await fs.writeFile(photo, png);
+    await fs.writeFile(cut, png.subarray(0, png.length - 12));
     await fs.writeFile(elsewhere, png);
     await fs.mkdir(path.join(dir, "machine", "agents"), {recursive: true});
     await fs.writeFile(path.join(dir, "machine", "agents", "phone.json"), JSON.stringify({
@@ -554,6 +555,10 @@ test("Pi lists its models, switches model and thinking for Anvil, and shares ima
     await until(() => delivered.length === 2);
     assert.deepEqual(delivered[1], [{type: "text", text: `What is this?\n\n${elsewhere}`},
       {type: "image", data: png.toString("base64"), mimeType: "image/png"}], "Only pasted images go inline");
+    // Pi drops an image that it cannot decode. A cut file stays a path, so the model can say that it cannot read it.
+    commands = [{id: "human-c", action: "human", instance: latest.instance, text: `And this?\n\n${cut}`}];
+    await until(() => delivered.length === 3);
+    assert.equal(delivered[2], `And this?\n\n${cut}`);
 
     // A transcript read for the phone names each image. The Machine serves it from a private folder.
     requests = [{id: "read-a", options: {format: "json", include_tools: true, images: true}},

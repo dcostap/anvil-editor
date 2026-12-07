@@ -178,7 +178,7 @@ class MachinesTest {
         rule.onNodeWithContentDescription("Loading projects").assertDoesNotExist()
     }
 
-    // Sessions that work at the same time keep their places on home and in the tabs, while their activity times trade
+    // Sessions that work at the same time keep their places on home, while their activity times trade
     // and their steps change. The Machine lists the most recent first.
     @Test
     fun keepsTheOrderOfSessionsThatWorkTogether() = fakeMachine {
@@ -198,11 +198,26 @@ class MachinesTest {
         repeated["projects.list"] = list("Editing", now, now - 10)
         rule.waitUntil(20_000) { rule.onAllNodes(hasText("Editing roses")).fetchSemanticsNodes().isNotEmpty() }
         assertEquals(true, top("Editing tulips") < top("Editing roses"))
-        rule.onNodeWithText("Editing roses").performClick()
-        rule.waitUntil(20_000) { rule.onAllNodes(hasText("Message Pi")).fetchSemanticsNodes().isNotEmpty() }
-        fun left(name: String) = rule.onNode(hasText(name) and hasAnyAncestor(hasTestTag("session tab")), useUnmergedTree = true)
-            .fetchSemanticsNode().boundsInRoot.left
-        assertEquals(true, left("tulips") < left("roses"))
+    }
+
+    // Home names the Machine that it shows, also when it is the only one and online.
+    @Test
+    fun namesTheOnlyMachine() = fakeMachine {
+        repeated["projects.list"] = "{\"projects\":[{\"path\":\"Garden\",\"loaded\":true,\"sessions\":[]}]}"
+        reply(request("hello"), "{\"level\":\"full\",\"features\":[\"terminal.list\"]}")
+        rule.waitUntil(20_000) { rule.onAllNodes(hasText("Garden")).fetchSemanticsNodes().isNotEmpty() }
+        rule.waitUntil(5_000) { rule.onAllNodes(hasText("127.0.0.1")).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    // A working Pi's title starts with a spinner. The Machine sends one frame of it, so the phone turns it.
+    @Test
+    fun turnsTheSpinnerOfAWorkingTitle() = fakeMachine {
+        repeated["projects.list"] = "{\"projects\":[{\"path\":\"Garden\",\"loaded\":true,\"sessions\":[" +
+            "{\"id\":\"t1\",\"title\":\"⠋ [3 min] π - roses\",\"agent_app\":\"pi\",\"agent_state\":\"working\"}]}]}"
+        reply(request("hello"), "{\"level\":\"full\",\"features\":[\"terminal.list\"]}")
+        rule.waitUntil(20_000) { rule.onAllNodes(hasText("[3 min] π - roses", substring = true)).fetchSemanticsNodes().isNotEmpty() }
+        val turned = hasText("[3 min] π - roses", substring = true) and !hasText("⠋ [3 min] π - roses")
+        rule.waitUntil(5_000) { rule.onAllNodes(turned).fetchSemanticsNodes().isNotEmpty() }
     }
 
     // Pi's text never folds behind a button. A long message loads its cut parts by itself, past two parts.
@@ -573,8 +588,8 @@ class MachinesTest {
         rule.waitUntil(10_000) { rule.onAllNodes(hasText("/hello roses")).fetchSemanticsNodes().isEmpty() }
         rule.onNodeWithText("Sent").assertDoesNotExist()
 
-        // The tab of a session opens the menu of home's session row.
-        rule.onAllNodesWithTag("session tab")[0].performTouchInput { longClick() }
+        // The conversation's More button opens the menu of home's session row.
+        rule.onNodeWithContentDescription("More").performClick()
         rule.onNodeWithText("Copy Agent Address").performClick()
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         var copied = ""
@@ -645,6 +660,25 @@ class MachinesTest {
         val uri = androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".files", file)
         assertEquals("garden", context.contentResolver.openInputStream(uri)!!.use { it.readBytes().decodeToString() })
         file.parentFile!!.deleteRecursively()
+    }
+
+    // Some phones save a screenshot whose end is missing. Android shows it, but Pi cannot read it, so the image goes
+    // out as a new, complete PNG.
+    @Test
+    fun sendsACutScreenshotAsACompleteImage() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val random = java.util.Random(7)
+        val bitmap = android.graphics.Bitmap.createBitmap(600, 500, android.graphics.Bitmap.Config.ARGB_8888)
+        for (y in 0 until 500) for (x in 0 until 600) bitmap.setPixel(x, y, random.nextInt() or (0xFF shl 24))
+        val whole = java.io.ByteArrayOutputStream().also { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+        val file = java.io.File(java.io.File(context.cacheDir, "open/cut").apply { mkdirs() }, "shot.png")
+        file.writeBytes(whole.copyOf(whole.size * 9 / 10))
+        val uri = androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".files", file)
+        val attachment = kotlinx.coroutines.runBlocking { context.attachment(uri) }
+        file.parentFile!!.deleteRecursively()
+        assertEquals("image/png", attachment.mime)
+        val end = attachment.bytes.copyOfRange(attachment.bytes.size - 8, attachment.bytes.size - 4).decodeToString()
+        assertEquals("The image must end with its IEND chunk", "IEND", end)
     }
 
     @Test

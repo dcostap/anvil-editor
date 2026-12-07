@@ -5,19 +5,13 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.animation.core.Animatable
 import androidx.compose.ui.graphics.graphicsLayer
 import kotlinx.coroutines.CoroutineStart
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -29,6 +23,13 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -271,11 +272,10 @@ private fun Companion(swarm: Swarm) {
                     swarm.shared = null
                     val index = stack.indexOf(screen)
                     if (index >= 0) stack[index] = screen.copy(incoming = null)
-                }, tabs = {
-                    ProjectTabs(screen.link, screen.project, screen.terminal, open = { project, terminal ->
-                        val index = stack.indexOf(screen)
-                        if (index >= 0 && terminal.id != screen.terminal.id) stack[index] = Screen.Chat(screen.link, project, terminal)
-                    }, files = { link, project -> open(Screen.Folder(link, project.path, project.path, project.name)) })
+                }, actions = {
+                    ChatActions(screen.link, screen.project, screen.terminal) { link, project ->
+                        open(Screen.Folder(link, project.path, project.path, project.name))
+                    }
                 })
             } } } }
             is Screen.Folder -> FolderScreen(screen.link, screen.root, screen.path, screen.name, back = back,
@@ -315,8 +315,8 @@ private fun MachinesScreen(swarm: Swarm, folds: List<String>, toggle: (String) -
     selected: Pair<MachineLink, String>?, pair: () -> Unit, files: (MachineLink, Project) -> Unit,
     chat: (MachineLink, Project, Terminal) -> Unit) {
     val sections = swarm.links.map { link -> link to key(link) { overview(link) } }
-    // With two or more Machines, tabs at the top show one Machine at a time.
-    val tabbed = sections.size > 1
+    // Tabs at the top name the Machines and show one at a time. One Machine gets one tab, so home always names it.
+    val tabbed = sections.isNotEmpty()
     val current = sections.firstOrNull { it.first.record.machine == machine } ?: sections.firstOrNull()
     val visible = if (tabbed) listOfNotNull(current) else sections
     val list = lists.getOrPut(current?.first?.record?.machine.orEmpty()) { LazyListState() }
@@ -501,7 +501,7 @@ private fun SessionMenuSheet(shown: Menu, actions: SessionActions, now: Long, ch
                 add(MenuItem("Files", R.drawable.ic_folder) { files(link, project) })
                 add(MenuItem("Copy Path", R.drawable.ic_copy) { copy(project.path, "Copied the path") })
             } else {
-                if (terminal.isPi) add(MenuItem("Open", R.drawable.ic_chat) { open(link, project, terminal) })
+                if (terminal.isPi && !shown.opened) add(MenuItem("Open", R.drawable.ic_chat) { open(link, project, terminal) })
                 if (terminal.isPi && full && terminal.working) add(MenuItem("Stop", R.drawable.ic_stop) { stop(link, project, terminal) })
                 if (full && "terminal.snooze" in link.features) {
                     add(MenuItem("Snooze", R.drawable.ic_snooze, keep = true) { change(shown.copy(snoozing = true)) })
@@ -613,13 +613,15 @@ private fun MachineTabs(links: List<MachineLink>, current: MachineLink?, pick: (
                 LinkState.Connecting -> colors.outline
                 is LinkState.Offline -> colors.error
             }
+            // The choice fades between tabs. The weight stays, so the tabs keep their widths.
+            val shown by animateFloatAsState(if (chosen) 1f else 0f, tween(200, easing = Emphasized), label = "chosen")
             Row(Modifier.clip(RoundedCornerShape(10.dp))
-                .background(if (chosen) colors.primary.copy(alpha = 0.14f) else colors.surfaceContainer)
+                .background(lerp(colors.surfaceContainer, colors.primary.copy(alpha = 0.14f).compositeOver(colors.background), shown))
                 .press(RoundedCornerShape(10.dp)) { pick(link) }.padding(horizontal = 12.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(7.dp).background(dot, CircleShape))
-                Text(link.record.name, fontSize = 14.sp, maxLines = 1, color = if (chosen) colors.primary else colors.onSurface,
-                    fontWeight = if (chosen) FontWeight.Medium else FontWeight.Normal)
+                Text(link.record.name, fontSize = 14.sp, maxLines = 1, color = lerp(colors.onSurface, colors.primary, shown),
+                    fontWeight = FontWeight.Medium)
             }
         }
     }
@@ -781,16 +783,23 @@ private fun ProjectBadge(project: Project, size: androidx.compose.ui.unit.Dp) {
 private fun TerminalRow(terminal: Terminal, now: Long, selected: Boolean, modifier: Modifier, longClick: () -> Unit, open: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val mark = terminal.mark
-    val fill by animateColorAsState(if (selected) colors.primary.copy(alpha = 0.1f) else colors.primary.copy(alpha = 0f),
-        tween(200), label = "selected")
-    Row(modifier.padding(start = 24.dp, end = 8.dp).fillMaxWidth().press(RoundedCornerShape(10.dp), longClick, open).background(fill)
+    // The open session's fill, title colour and edge bar grow in and out together.
+    val shown by animateFloatAsState(if (selected) 1f else 0f, tween(220, easing = Emphasized), label = "selected")
+    val accent = colors.primary
+    Row(modifier.padding(start = 24.dp, end = 8.dp).fillMaxWidth().press(RoundedCornerShape(10.dp), longClick, open)
+        .drawBehind {
+            if (shown == 0f) return@drawBehind
+            drawRect(accent.copy(alpha = 0.1f * shown))
+            val bar = size.height * 0.6f * shown
+            drawRoundRect(accent.copy(alpha = shown), Offset(0f, (size.height - bar) / 2), Size(3.dp.toPx(), bar),
+                CornerRadius(1.5.dp.toPx()))
+        }
         .padding(horizontal = 8.dp, vertical = 7.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
         if (mark == null) Text("›_", Modifier.size(18.dp), fontSize = 12.sp, color = colors.onSurfaceVariant)
         else Icon(painterResource(mark), terminal.agentModel.ifBlank { "Pi" }, Modifier.padding(top = 2.dp).size(18.dp),
             tint = if (mark == R.drawable.agent_openai || mark == R.drawable.agent_pi) colors.onSurface else Color.Unspecified)
         Column(Modifier.weight(1f)) {
-            Text(terminal.title.ifBlank { if (terminal.isPi) "Pi" else "Terminal" }, color = colors.onSurface,
-                fontSize = 15.sp, lineHeight = 20.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            RowTitle(terminal.title.ifBlank { if (terminal.isPi) "Pi" else "Terminal" }, lerp(colors.onSurface, accent, shown))
             val status = terminal.status()
             val timestamp = terminal.timeNote(now)
             if (status != null || timestamp != null) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -807,6 +816,12 @@ private fun TerminalRow(terminal: Terminal, now: Long, selected: Boolean, modifi
     }
 }
 
+// Its own scope, so a turning spinner redraws only the title.
+@Composable
+private fun RowTitle(title: String, color: Color) {
+    Text(spinning(title), color = color, fontSize = 15.sp, lineHeight = 20.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+}
+
 // The mark of a Pi session's model maker, or null for another Terminal Session.
 private val Terminal.mark: Int? get() = when {
     !isPi -> null
@@ -817,85 +832,33 @@ private val Terminal.mark: Int? get() = when {
     else -> R.drawable.agent_pi
 }
 
-// The sessions of the open session's Project as tabs, with their state, so the user switches without going home. A
-// long press opens the menu of home's session rows. The list stays fresh while the tabs show. Swipe the row to see
-// more; the tab of the open session sticks to the edge when the row scrolls it out of view. Files stays at the end.
+// The conversation's top bar: the Project's files, and the menu of home's session row.
 @Composable
-private fun ProjectTabs(link: MachineLink, project: Project, current: Terminal, open: (Project, Terminal) -> Unit,
-    files: (MachineLink, Project) -> Unit) {
+private fun ChatActions(link: MachineLink, project: Project, terminal: Terminal, files: (MachineLink, Project) -> Unit) {
     val found = overview(link).projects.firstOrNull { it.path == project.path } ?: project
-    val terminals = link.ordered(found.terminals).takeIf { list -> list.any { it.id == current.id } } ?: listOf(current)
+    val listed = found.terminals.firstOrNull { it.id == terminal.id } ?: terminal
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboard.current
     val tell: (String) -> Unit = { android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_SHORT).show() }
-    val actions = SessionActions(scope, clipboard, tell, files) { _, p, t -> open(p, t) }
+    val actions = SessionActions(scope, clipboard, tell, files) { _, _, _ -> }
     var menu by remember { mutableStateOf<Menu?>(null) }
     var now by remember { mutableStateOf(System.currentTimeMillis() / 1000) }
-    val state = rememberLazyListState()
-    val index = terminals.indexOfFirst { it.id == current.id }
-    LaunchedEffect(Unit) { if (index > 0) state.scrollToItem(index - 1) }
-    // The list can lack the Agent Name that the open conversation already knows.
-    fun named(terminal: Terminal) = if (terminal.agentName.isNotEmpty()) terminal
-        else terminal.copy(agentName = link.chat(terminal.id).setup?.name.orEmpty())
-    Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-    Box(Modifier.weight(1f)) {
-        LazyRow(state = state, contentPadding = PaddingValues(start = 12.dp, end = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(terminals, key = { it.id }) { terminal ->
-                SessionTab(terminal, terminal.id == current.id, { now = System.currentTimeMillis() / 1000; menu = Menu(link, found, named(terminal)) }) {
-                    actions.open(link, found, terminal)
-                }
-            }
-        }
-        // -1 while the open tab is out of view at the start, 1 at the end. Composition reads only this, not each layout.
-        val edge by remember(index) { derivedStateOf {
-            val info = state.layoutInfo
-            val visible = info.visibleItemsInfo
-            if (index < 0 || visible.isEmpty()) return@derivedStateOf 0
-            val first = visible.first()
-            val last = visible.last()
-            when {
-                index < first.index || index == first.index && first.offset < info.viewportStartOffset -> -1
-                index > last.index || index == last.index && last.offset + last.size > info.viewportEndOffset -> 1
-                else -> 0
-            }
-        } }
-        if (edge != 0) Box(Modifier.align(if (edge < 0) Alignment.CenterStart else Alignment.CenterEnd)
-            .background(MaterialTheme.colorScheme.background).padding(horizontal = 12.dp)) {
-            SessionTab(terminals[index], true, { menu = Menu(link, found, named(terminals[index])) }) {}
-        }
-    }
-    IconButton(onClick = { files(link, found) }, Modifier.padding(end = 4.dp)) { Icon(painterResource(R.drawable.ic_folder), "Files") }
-    }
+    IconButton(onClick = { files(link, found) }) { Icon(painterResource(R.drawable.ic_folder), "Files") }
+    IconButton(onClick = {
+        now = System.currentTimeMillis() / 1000
+        // The list can lack the Agent Name that the open conversation already knows.
+        val named = if (listed.agentName.isNotEmpty()) listed else listed.copy(agentName = link.chat(listed.id).setup?.name.orEmpty())
+        menu = Menu(link, found, named, opened = true)
+    }) { Icon(painterResource(R.drawable.ic_more), "More") }
     menu?.let { SessionMenuSheet(it, actions, now) { next -> menu = next } }
-}
-
-@Composable
-private fun SessionTab(terminal: Terminal, current: Boolean, longClick: () -> Unit, click: () -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    val mark = terminal.mark
-    val tone = terminal.status()?.second
-    Row(Modifier.testTag("session tab").clip(RoundedCornerShape(10.dp))
-        .background(if (current) colors.primary.copy(alpha = 0.14f) else colors.surfaceContainer)
-        .press(RoundedCornerShape(10.dp), longClick, click).alpha(if (terminal.isPi) 1f else 0.5f)
-        .padding(horizontal = 10.dp, vertical = 7.dp), horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        if (mark == null) Text("›_", fontSize = 11.sp, color = colors.onSurfaceVariant)
-        else Icon(painterResource(mark), null, Modifier.size(14.dp),
-            tint = if (mark == R.drawable.agent_openai || mark == R.drawable.agent_pi) colors.onSurface else Color.Unspecified)
-        Text(terminal.displayTitle, Modifier.widthIn(max = 150.dp), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            color = if (current) colors.primary else colors.onSurface, fontWeight = if (current) FontWeight.Medium else FontWeight.Normal)
-        when {
-            terminal.working -> CircularProgressIndicator(Modifier.size(9.dp), colors.primary, strokeWidth = 1.5.dp)
-            tone != null && tone != Tone.Normal -> Box(Modifier.size(7.dp).background(toneColor(tone), CircleShape))
-        }
-    }
 }
 
 internal val Terminal.working: Boolean get() = agentState == "working" || (agentState.isEmpty() && agentStep.isNotEmpty())
 
-// The long-press menu of a Project, or of one of its Terminal Sessions.
-private data class Menu(val link: MachineLink, val project: Project, val terminal: Terminal? = null, val snoozing: Boolean = false)
+// The long-press menu of a Project, or of one of its Terminal Sessions. `opened` is the menu of the open conversation.
+private data class Menu(val link: MachineLink, val project: Project, val terminal: Terminal? = null, val snoozing: Boolean = false,
+    val opened: Boolean = false)
 
 // The Sidebar's Snooze times.
 private val SNOOZE_HOURS = listOf(0.5, 1.0, 2.0, 3.0, 4.0, 12.0, 24.0, 48.0, 72.0, 120.0, 240.0)
@@ -907,7 +870,8 @@ internal class MenuItem(val label: String, val icon: Int, val keep: Boolean = fa
 @Composable
 internal fun MenuSheet(title: String, dismiss: () -> Unit, items: List<MenuItem>) {
     val colors = MaterialTheme.colorScheme
-    ModalBottomSheet(onDismissRequest = dismiss, containerColor = colors.surface) {
+    ModalBottomSheet(onDismissRequest = dismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        dragHandle = { SheetHandle() }, containerColor = colors.surface) {
         Text(title, Modifier.padding(horizontal = 24.dp).padding(bottom = 8.dp), fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
             color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         for (item in items) Row(Modifier.fillMaxWidth().press { if (!item.keep) dismiss(); item.action() }.padding(horizontal = 24.dp, vertical = 15.dp),

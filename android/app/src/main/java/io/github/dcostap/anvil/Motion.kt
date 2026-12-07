@@ -10,7 +10,17 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
+import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -55,6 +65,14 @@ fun Modifier.press(shape: Shape = RectangleShape, onLongClick: (() -> Unit)? = n
         onClick = onClick)
 }
 
+// The handle at the top of a bottom sheet. The whole sheet drags, so the handle is only a mark, without the press
+// square of Material's clickable handle.
+@Composable
+fun SheetHandle() {
+    Box(Modifier.padding(vertical = 14.dp).size(36.dp, 4.dp)
+        .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f), RoundedCornerShape(2.dp)))
+}
+
 // Rows fade in and out, and the rows below slide, when a fold opens or closes.
 fun LazyItemScope.listMotion(): Modifier = Modifier.animateItem(fadeInSpec = tween(180), fadeOutSpec = tween(120),
     placementSpec = spring(stiffness = Spring.StiffnessMediumLow, visibilityThreshold = IntOffset(1, 1)))
@@ -72,13 +90,15 @@ fun Chevron(collapsed: Boolean, modifier: Modifier = Modifier) {
 fun shimmer(base: Color): Brush {
     val position by rememberInfiniteTransition("shimmer").animateFloat(-0.5f, 1.5f,
         infiniteRepeatable(tween(1600, easing = LinearEasing)), label = "shimmer")
+    // Outside the band the letters dim toward the background, so the accent stands out by brightness, not only hue.
     val light = MaterialTheme.colorScheme.primary
-    val half = lerp(base, light, 0.55f)
+    val dim = lerp(base, MaterialTheme.colorScheme.background, 0.4f)
+    val half = lerp(dim, light, 0.6f)
     return object : ShaderBrush() {
         override fun createShader(size: Size): Shader {
             val x = size.width * position
             val band = maxOf(size.width * 0.3f, 60f)
-            return LinearGradientShader(Offset(x - band, 0f), Offset(x + band, 0f), listOf(base, half, light, half, base),
+            return LinearGradientShader(Offset(x - band, 0f), Offset(x + band, 0f), listOf(dim, half, light, half, dim),
                 listOf(0f, 0.3f, 0.5f, 0.7f, 1f))
         }
     }
@@ -90,4 +110,16 @@ fun placeholderAlpha(): Float {
     val alpha by rememberInfiniteTransition("placeholder").animateFloat(0.05f, 0.11f,
         infiniteRepeatable(tween(850), RepeatMode.Reverse), label = "placeholder")
     return alpha
+}
+
+// A working Pi's Terminal title starts with a spinner glyph. The Machine sends the frame of its last list, so the
+// glyph turns here between lists.
+private const val SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+
+@Composable
+fun spinning(title: String): String {
+    if (title.isEmpty() || title[0] !in '\u2800'..'\u28FF') return title
+    var frame by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) { while (true) { delay(80); frame = (frame + 1) % SPINNER.length } }
+    return SPINNER[frame] + title.substring(1)
 }

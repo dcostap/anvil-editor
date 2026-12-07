@@ -26,6 +26,13 @@ const COMPACT_WITH_MODEL = "compaction:with-model";
 const PASTES = path.join(process.env.TEMP || process.env.TMP || process.env.TMPDIR || "/tmp", "anvil-pastes");
 const IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp"};
 const IMAGE_EXTENSIONS = {"image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp"};
+// Pi drops an image that it cannot decode, such as a PNG or JPEG without its end. Such a file stays a path, so the model
+// still sees it. Some phones save screenshots without their last bytes.
+function complete(data, type) {
+  if (type === "image/png") return data.length >= 12 && data.subarray(data.length - 8, data.length - 4).toString("latin1") === "IEND";
+  if (type === "image/jpeg") return data.subarray(Math.max(0, data.length - 64)).includes(Buffer.from([0xff, 0xd9]));
+  return true;
+}
 // A line that names a pasted image becomes an image in the message, when the model reads images. Other lines stay text.
 function withPastedImages(text, model) {
   if (!model?.input?.includes("image")) return text;
@@ -36,7 +43,7 @@ function withPastedImages(text, model) {
     if (!type || !path.isAbsolute(file) || !inside || inside.startsWith("..") || path.isAbsolute(inside)) return true;
     try {
       const data = fsSync.readFileSync(file);
-      if (data.length > 16 * 1024 * 1024) return true;
+      if (data.length > 16 * 1024 * 1024 || !complete(data, type)) return true;
       images.push({type: "image", data: data.toString("base64"), mimeType: type});
       return false;
     } catch { return true; }

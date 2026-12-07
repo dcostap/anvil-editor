@@ -97,7 +97,7 @@ import java.time.format.DateTimeFormatter
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, back: () -> Unit,
-    incoming: Shared? = null, took: () -> Unit = {}, tabs: @Composable () -> Unit = {}) {
+    incoming: Shared? = null, took: () -> Unit = {}, actions: @Composable RowScope.() -> Unit = {}) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
@@ -380,7 +380,7 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
             }
         }
     }
-    Scaffold(containerColor = colors.background, topBar = { Column { TopAppBar(title = { Column {
+    Scaffold(containerColor = colors.background, topBar = { TopAppBar(title = { Column {
         Text(terminal.displayTitle, fontSize = 17.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.2).sp,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -389,9 +389,7 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
             LinkNote(link.state)
         }
     } }, navigationIcon = { IconButton(onClick = back) { Icon(painterResource(R.drawable.ic_back), "Back") } },
-        colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.background))
-        tabs()
-    } }) { padding ->
+        colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.background), actions = actions) }) { padding ->
         Column(Modifier.padding(padding).consumeWindowInsets(padding).fillMaxSize().imePadding()
             .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)).background(colors.surface)) {
             Box(Modifier.fillMaxWidth().weight(1f)) {
@@ -700,7 +698,8 @@ fun FileChip(name: String, modifier: Modifier = Modifier) {
 @Composable
 private fun AttachSheet(dismiss: () -> Unit, camera: () -> Unit, photos: () -> Unit, files: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    ModalBottomSheet(onDismissRequest = dismiss, containerColor = colors.surface) {
+    ModalBottomSheet(onDismissRequest = dismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        dragHandle = { SheetHandle() }, containerColor = colors.surface) {
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 28.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             for ((label, icon, act) in listOf(Triple("Camera", R.drawable.ic_camera, camera), Triple("Photos", R.drawable.ic_image, photos),
                 Triple("Files", R.drawable.ic_file, files))) {

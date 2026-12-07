@@ -101,7 +101,7 @@ fun ModelChip(setup: PiSetup, modifier: Modifier = Modifier, open: () -> Unit) {
 @Composable
 fun ModelSheet(setup: PiSetup, dismiss: () -> Unit, choose: (PiModel?, String?) -> Unit) {
     val colors = MaterialTheme.colorScheme
-    ModalBottomSheet(onDismissRequest = dismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    ModalBottomSheet(onDismissRequest = dismiss, dragHandle = { SheetHandle() }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = colors.surface) {
         val levels = setup.current?.levels.orEmpty()
         if (levels.size > 1) {
