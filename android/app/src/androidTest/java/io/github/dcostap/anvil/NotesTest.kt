@@ -18,6 +18,7 @@ import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.AfterClass
 import org.junit.Assume.assumeTrue
+import org.junit.Assert.assertEquals
 import org.junit.BeforeClass
 import org.junit.Rule
 import org.junit.Test
@@ -91,6 +92,23 @@ class NotesTest {
         ActivityScenario.launch(MainActivity::class.java).use {
             waitForDisk(path("recovered.md"), "después\n")
             rule.waitUntil(5_000) { RecoveryStore(context).load(record.machine, path("recovered.md")) == null }
+        }
+    }
+
+    // An edit that the user takes back before it saves leaves no recovery record, so a restart does not save it.
+    @Test
+    fun forgetsAnEditThatTheUserTookBack() {
+        ActivityScenario.launch(MainActivity::class.java).use {
+            openProject()
+            waitForText("undo.md")
+            rule.onNodeWithText("undo.md").performClick()
+            rule.waitUntil(20_000) { rule.onAllNodes(hasTestTag("note")).fetchSemanticsNodes().isNotEmpty() }
+            rule.onNodeWithTag("note").performTextReplacement("antes y después\n")
+            rule.waitUntil(5_000) { RecoveryStore(context).load(record.machine, path("undo.md")) != null }
+            rule.onNodeWithTag("note").performTextReplacement("antes\n")
+            rule.waitUntil(5_000) { RecoveryStore(context).load(record.machine, path("undo.md")) == null }
+            Thread.sleep(1500)
+            assertEquals("antes\n", disk(path("undo.md")))
         }
     }
 

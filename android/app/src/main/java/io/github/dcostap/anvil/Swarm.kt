@@ -7,6 +7,9 @@ import android.net.NetworkCapabilities
 import android.os.SystemClock
 import android.util.Log
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -43,10 +46,11 @@ sealed interface LinkState {
 
 /// A message that the user sent from this phone, until Pi's transcript shows it. `created` is in Unix seconds. `paths`
 // has the Machine's copy of each attachment that went out, by attachment ID, so a retry does not send it again. A
-// `command` names one of Pi's commands. Pi runs it, so it goes when Pi accepts it.
+// `command` names one of Pi's commands. Pi runs it, so it goes when Pi accepts it. `posted` is true once `chat.send`
+// started, so Pi can have the message.
 data class Outgoing(val id: String, val project: String, val text: String, val created: Long, val state: Delivery,
     val error: String? = null, val attachments: List<Attachment> = emptyList(), val paths: Map<String, String> = emptyMap(),
-    val command: Boolean = false) {
+    val command: Boolean = false, val posted: Boolean = false) {
     // The text that Pi gets: the message, then the path of each attachment on its own line.
     val sent: String get() = (listOf(text) + attachments.mapNotNull { paths[it.id] }).filter { it.isNotBlank() }.joinToString("\n\n")
 }
@@ -121,6 +125,8 @@ class MachineLink(
                     listError = null
                 } catch (e: MachineError) {
                     if (e.code != "offline" && e.code != "disconnected") listError = e.message
+                } catch (e: org.json.JSONException) {
+                    listError = "The Machine sent an invalid Project list"
                 }
                 withTimeoutOrNull(2000) { snapshotFlow { state }.drop(1).first() }
             }
@@ -170,35 +176,53 @@ class MachineLink(
     // Drafts, their attachments and sent messages belong to one conversation: a Terminal Session ID and a Pi
     // instance. They stay when the user leaves the conversation. While Pi starts, the instance is empty: the user can
     // write and send, and `adopt` gives all of it to the instance when Pi reports it.
-    private val drafts = mutableStateMapOf<Pair<String, String>, String>()
+    // Each draft is the composer's own text field state, so a share, a send and the keyboard all edit one text.
+    private val fields = HashMap<Pair<String, String>, TextFieldState>()
     private val staged = mutableStateMapOf<Pair<String, String>, List<Attachment>>()
     private val outboxes = mutableStateMapOf<Pair<String, String>, List<Outgoing>>()
 
-    fun draft(key: Pair<String, String>) = drafts[key].orEmpty()
+    fun field(key: Pair<String, String>): TextFieldState = fields.getOrPut(key) { TextFieldState() }
 
-    fun edit(key: Pair<String, String>, text: String) {
-        if (text.isEmpty()) drafts.remove(key) else drafts[key] = text
-    }
+    fun draft(key: Pair<String, String>) = fields[key]?.text?.toString().orEmpty()
+
+    fun edit(key: Pair<String, String>, text: String) = field(key).setTextAndPlaceCursorAtEnd(text)
 
     fun attachments(key: Pair<String, String>) = staged[key].orEmpty()
 
     fun attach(key: Pair<String, String>, attachment: Attachment) {
-        staged[key] = attachments(key) + attachment
+        val to = adopted(key)
+        staged[to] = attachments(to) + attachment
     }
+
+    // The conversation that took the draft of a starting Pi. A file that the user picked while Pi started can finish
+    // loading after that.
+    private val adoptions = HashMap<String, String>()
+    private fun adopted(key: Pair<String, String>) = if (key.second.isEmpty()) adoptions[key.first]?.let { key.first to it } ?: key else key
 
     // Gives the draft, attachments and waiting messages of a starting Pi to its conversation `instance`.
     fun adopt(terminal: String, instance: String) {
+        adoptions[terminal] = instance
         val from = terminal to ""
         val to = terminal to instance
-        drafts.remove(from)?.let { edit(to, listOf(draft(to), it).filter { text -> text.isNotBlank() }.joinToString("\n\n")) }
+        // The field itself moves, so the keyboard keeps editing it.
+        fields.remove(from)?.let { moved ->
+            if (draft(to).isEmpty()) fields[to] = moved
+            else edit(to, listOf(draft(to), moved.text.toString()).filter { it.isNotBlank() }.joinToString("\n\n"))
+        }
         staged.remove(from)?.let { staged[to] = attachments(to) + it }
         val waiting = outboxes.remove(from) ?: return
         outboxes[to] = outbox(to) + waiting
-        for (message in waiting) deliver(to, message.id)
+        pump(to)
+    }
+
+    // Pi started a new conversation in the Terminal. Until Pi reports it, the user writes to a starting Pi again.
+    fun restart(terminal: String) {
+        adoptions.remove(terminal)
     }
 
     // Puts `attachment` in place of the attachment with its ID, such as after an edit, or removes it without one.
     fun replace(key: Pair<String, String>, id: String, attachment: Attachment?) {
+        @Suppress("NAME_SHADOWING") val key = adopted(key)
         val next = attachments(key).mapNotNull { if (it.id == id) attachment else it }
         if (next.isEmpty()) staged.remove(key) else staged[key] = next
     }
@@ -216,17 +240,17 @@ class MachineLink(
         val text = draft(key).trim()
         val files = attachments(key)
         if (text.isEmpty() && files.isEmpty()) return
-        drafts.remove(key)
+        fields[key]?.clearText()
         staged.remove(key)
         val message = Outgoing(UUID.randomUUID().toString(), project, text, System.currentTimeMillis() / 1000, Delivery.Waiting,
             attachments = files, command = command && files.isEmpty())
         outboxes[key] = outbox(key) + message
-        deliver(key, message.id)
+        pump(key)
     }
 
     fun retry(key: Pair<String, String>, id: String) {
         update(key, id) { it.copy(state = Delivery.Waiting, error = null) }
-        deliver(key, id)
+        pump(key)
     }
 
     // Puts a message that did not go out back in the composer, with its attachments.
@@ -237,32 +261,75 @@ class MachineLink(
         if (message.attachments.isNotEmpty()) staged[key] = message.attachments + attachments(key)
     }
 
-    private fun deliver(key: Pair<String, String>, id: String) {
-        if (key.second.isEmpty() || outbox(key).none { it.id == id && it.state == Delivery.Waiting } || state != LinkState.Online) return
-        update(key, id) { it.copy(state = Delivery.Sending) }
+    // Sends the waiting messages of a conversation one at a time, in order, so a message that uploads files does not
+    // let a later one reach Pi first. A starting Pi first needs its conversation.
+    private val pumping = HashSet<Pair<String, String>>()
+    private fun pump(key: Pair<String, String>) {
+        if (key.second.isEmpty()) { outbox(key).firstOrNull()?.let { resolve(key.first, it.project) }; return }
+        if (state != LinkState.Online || !pumping.add(key)) return
         scope.launch {
-            val (next, error) = try {
-                // Each attachment goes to the Machine's temporary folder first, once.
-                for (file in outbox(key).firstOrNull { it.id == id }?.attachments.orEmpty()) {
-                    if (outbox(key).firstOrNull { it.id == id }?.paths?.containsKey(file.id) != false) continue
-                    val path = call("files.put_temp", JSONObject().put("name", file.name), file.bytes).result.getString("path")
-                    update(key, id) { it.copy(paths = it.paths + (file.id to path)) }
+            try {
+                while (state == LinkState.Online) {
+                    val next = outbox(key).firstOrNull { it.state == Delivery.Waiting } ?: break
+                    if (!deliver(key, next.id)) break
                 }
-                val message = outbox(key).firstOrNull { it.id == id } ?: return@launch
-                val recipient = JSONObject().put("terminal", key.first).put("instance", key.second)
-                request("chat.send", JSONObject().put("project", message.project).put("recipient", recipient).put("text", message.sent))
-                Delivery.Sent to null
-            } catch (e: MachineError) {
-                when (e.code) {
-                    "offline" -> Delivery.Waiting to null
-                    "disconnected" -> Delivery.Unconfirmed to null
-                    "forbidden" -> Delivery.Failed to "This phone has View access"
-                    "unknown_method" -> Delivery.Failed to "Update Anvil on the Machine to send files"
-                    else -> Delivery.Failed to e.message
-                }
+            } finally {
+                pumping.remove(key)
             }
-            update(key, id) {
-                if (it.state != Delivery.Sending) it else if (next == Delivery.Sent && it.command) null else it.copy(state = next, error = error)
+        }
+    }
+
+    // Returns false when the message waits again, because the Machine is not connected.
+    private suspend fun deliver(key: Pair<String, String>, id: String): Boolean {
+        update(key, id) { it.copy(state = Delivery.Sending) }
+        val (next, error) = try {
+            // Each attachment goes to the Machine's temporary folder first, once.
+            for (file in outbox(key).firstOrNull { it.id == id }?.attachments.orEmpty()) {
+                if (outbox(key).firstOrNull { it.id == id }?.paths?.containsKey(file.id) != false) continue
+                val path = call("files.put_temp", JSONObject().put("name", file.name), file.bytes).result.getString("path")
+                update(key, id) { it.copy(paths = it.paths + (file.id to path)) }
+            }
+            val message = outbox(key).firstOrNull { it.id == id } ?: return true
+            update(key, id) { it.copy(posted = true) }
+            val recipient = JSONObject().put("terminal", key.first).put("instance", key.second)
+            request("chat.send", JSONObject().put("project", message.project).put("recipient", recipient).put("text", message.sent))
+            Delivery.Sent to null
+        } catch (e: MachineError) {
+            when (e.code) {
+                "offline" -> Delivery.Waiting to null
+                "disconnected" -> Delivery.Unconfirmed to null
+                "forbidden" -> Delivery.Failed to "This phone has View access"
+                "unknown_method" -> Delivery.Failed to "Update Anvil on the Machine to send files"
+                else -> Delivery.Failed to e.message
+            }
+        } catch (e: org.json.JSONException) {
+            Delivery.Failed to "The Machine sent an invalid reply"
+        }
+        update(key, id) {
+            if (it.state != Delivery.Sending) it else if (next == Delivery.Sent && it.command) null else it.copy(state = next, error = error)
+        }
+        return next != Delivery.Waiting
+    }
+
+    // Asks the Machine for the conversation of a starting Pi while messages wait for it, also after the user left the
+    // conversation.
+    private val resolving = HashSet<String>()
+    private fun resolve(terminal: String, project: String) {
+        if (!resolving.add(terminal)) return
+        scope.launch {
+            try {
+                while (outbox(terminal to "").isNotEmpty()) {
+                    if (state == LinkState.Online) try {
+                        val args = JSONObject().put("project", project).put("terminal", terminal).put("include_activity", false)
+                        val instance = JSONObject(call("agent_read", args).bytes.toString(Charsets.UTF_8)).optString("instance")
+                        if (instance.isNotEmpty()) { adopt(terminal, instance); break }
+                    } catch (e: MachineError) {
+                    } catch (e: org.json.JSONException) {
+                    }
+                    delay(1500)
+                }
+            } finally {
+                resolving.remove(terminal)
             }
         }
     }
@@ -274,7 +341,7 @@ class MachineLink(
             val shown = comparable(text)
             val match = outbox(key).firstOrNull { message ->
                 val sent = comparable(message.sent)
-                message.state != Delivery.Failed && time >= message.created - 120 &&
+                message.posted && message.state != Delivery.Failed && time >= message.created - 120 &&
                     (sent == shown || shown.length > 1000 && sent.startsWith(shown.take(1000)))
             } ?: continue
             update(key, match.id) { null }
@@ -327,13 +394,15 @@ class MachineLink(
                 state = LinkState.Online
                 wait = 250L
                 scope.launch { online(this@MachineLink) }
-                for ((key, list) in outboxes.toMap()) for (message in list) deliver(key, message.id)
+                for (key in outboxes.keys.toList()) pump(key)
                 val watchdog = scope.launch { watch(opened) }
                 opened.closed.await()
                 watchdog.cancel()
                 state = LinkState.Connecting
             } catch (e: MachineError) {
                 state = LinkState.Offline(if (e.code == "offline") null else e.message ?: e.code)
+            } catch (e: org.json.JSONException) {
+                state = LinkState.Offline("The Machine sent an invalid reply")
             }
             connection = null
             withTimeoutOrNull(wait) { wake.await() }
@@ -344,17 +413,23 @@ class MachineLink(
 
     // The network can drop a connection without a close, for example while Android froze the app. Such a connection
     // never answers. A ping on a quiet connection finds it, and the link connects again.
+    // A write that moved no bytes in that time also ends the connection.
     private suspend fun watch(opened: MachineConnection) {
         while (true) {
             delay(QUIET)
-            if (SystemClock.elapsedRealtime() - opened.heard >= QUIET && !alive(opened, QUIET)) { opened.close(); return }
+            if (SystemClock.elapsedRealtime() - maxOf(opened.heard, opened.wrote) < QUIET) continue
+            if (opened.writing || !alive(opened, QUIET)) { opened.close(); return }
         }
     }
 
-    // Any answer counts, so a Machine without `ping` answers too.
-    private suspend fun alive(opened: MachineConnection, timeout: Long) = withTimeoutOrNull(timeout) {
-        try { opened.request("ping"); true } catch (e: MachineError) { e.code != "offline" && e.code != "disconnected" }
-    } == true
+    // Any answer counts, so a Machine without `ping` answers too. The ping can wait behind a long write, which the
+    // timeout cannot stop, so it runs apart from this wait. A write that still moves also counts.
+    private suspend fun alive(opened: MachineConnection, timeout: Long): Boolean {
+        val answer = scope.async {
+            try { opened.request("ping"); true } catch (e: MachineError) { e.code != "offline" && e.code != "disconnected" }
+        }
+        return withTimeoutOrNull(timeout) { answer.await() } ?: (SystemClock.elapsedRealtime() - opened.wrote < timeout)
+    }
 
     // A changed network can reach the Machine now. A link that waits connects again at once.
     fun retry() { wake.complete(Unit) }
@@ -509,20 +584,29 @@ class Swarm(private val context: Context) {
         links.forEach { it.start(); it.check() }
     }
 
-    // Unsaved notes get up to 5 seconds to save before the connections close.
+    // Unsaved notes get up to 5 seconds to save before the connections close. A save that does not finish keeps its
+    // recovery record, so it saves on the next start.
     fun stop() {
         started = false
         stopping = scope.launch {
-            withTimeoutOrNull(5000) { notes.flush() }
-            if (!started) {
-                links.forEach { it.stop() }
-                if (watching) try { context.getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(network) } catch (_: Exception) {}
-                watching = false
+            try {
+                withTimeoutOrNull(5000) { notes.flush() }
+            } finally {
+                if (!started) disconnect()
             }
         }
     }
 
-    fun close() = scope.cancel()
+    private fun disconnect() {
+        links.forEach { it.stop() }
+        if (watching) try { context.getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(network) } catch (_: Exception) {}
+        watching = false
+    }
+
+    fun close() {
+        disconnect()
+        scope.cancel()
+    }
 
     // Pairs this phone with the Machine at `host:port` through its pairing code. Pairing the same Machine again
     // replaces its record.
@@ -540,6 +624,7 @@ class Swarm(private val context: Context) {
         }
         val link = link(record)
         links.add(link)
+        notes.rebind(link)
         if (started) link.start()
         return link
     }

@@ -15,6 +15,16 @@ class TranscriptTest {
             for ((name, value) in extra) entry.put(name, value)
         }
 
+    // A four-backtick fence shows a three-backtick block inside it, and only a fence of four closes it.
+    @Test
+    fun keepsAShorterFenceInsideALongerOne() {
+        val text = "Use this:\n````markdown\n```kotlin\nwater(rose)\n```\n````\nDone."
+        val parts = messageParts(text)
+        assertEquals(listOf("Text", "Code", "Text"), parts.map { it::class.simpleName })
+        val code = parts[1] as Part.Code
+        assertEquals("markdown" to "```kotlin\nwater(rose)\n```", code.language to code.code)
+    }
+
     @Test
     fun pairsParallelResultsWithTheirCallsByID() {
         val shown = blocks(listOf(

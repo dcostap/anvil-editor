@@ -31,6 +31,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -138,6 +140,12 @@ fun Context.decode(uri: Uri): Bitmap? = try {
 } catch (e: Exception) { android.util.Log.d("AnvilAttachment", "Cannot decode $uri: $e"); null }
 
 fun decode(bytes: ByteArray): Bitmap? = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+
+// A small copy of a staged or sent photo, decoded away from the UI thread. Null until it is ready.
+@Composable
+fun rememberThumbnail(file: Attachment): ImageBitmap? = produceState<ImageBitmap?>(null, file) {
+    value = withContext(Dispatchers.Default) { decodeSampled(file.bytes, 384) }
+}.value
 
 private fun rotated(bitmap: Bitmap, degrees: Float): Bitmap =
     if (degrees == 0f) bitmap else Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, Matrix().apply { postRotate(degrees) }, true)

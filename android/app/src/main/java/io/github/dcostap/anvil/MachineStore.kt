@@ -4,6 +4,7 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -12,6 +13,8 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+
+private const val TAG = "AnvilMachine"
 
 // A paired Machine: where to reach it, and this phone's device ID and token there.
 data class MachineRecord(val machine: String, val host: String, val port: Int, val device: String, val token: String) {
@@ -24,13 +27,23 @@ data class MachineRecord(val machine: String, val host: String, val port: Int, v
 class MachineStore(context: Context) {
     private val file = File(context.filesDir, "machines.json")
 
+    // A record that this phone cannot read, such as a token from another phone's Keystore, is left out. The user pairs
+    // that Machine again.
     fun load(): List<MachineRecord> {
         if (!file.exists()) return emptyList()
-        val list = JSONArray(file.readText())
-        return (0 until list.length()).map { i ->
-            val item = list.getJSONObject(i)
-            MachineRecord(item.getString("machine"), item.getString("host"), item.getInt("port"),
-                item.getString("device"), decrypt(item.getString("token")))
+        val list = try { JSONArray(file.readText()) } catch (e: Exception) {
+            Log.e(TAG, "Cannot read the paired Machines", e)
+            return emptyList()
+        }
+        return (0 until list.length()).mapNotNull { i ->
+            try {
+                val item = list.getJSONObject(i)
+                MachineRecord(item.getString("machine"), item.getString("host"), item.getInt("port"),
+                    item.getString("device"), decrypt(item.getString("token")))
+            } catch (e: Exception) {
+                Log.e(TAG, "Cannot read a paired Machine", e)
+                null
+            }
         }
     }
 

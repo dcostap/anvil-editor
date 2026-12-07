@@ -180,8 +180,11 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
     suspend fun loadOlder() {
         if (older.isEmpty() || loading) return
         loading = true
+        val reading = instance
         try {
             val result = page("before", older)
+            // Pi started another conversation while the page loaded.
+            if (instance != reading) return
             val added = entries(result)
             messages.addAll(0, added); older = result.optString("next_before")
             settle(added)
@@ -213,8 +216,9 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
                 if (instance.isEmpty()) result.getString("instance").let { link.adopt(terminal.id, it); instance = it }
                 if (last == null) older = result.optString("next_before")
                 // A page can repeat an entry that the list has, for example after a retry.
-                val known = messages.mapTo(HashSet()) { it.optString("id") }
-                val added = entries(result).filter { known.add(it.optString("id")) }
+                val fresh = entries(result)
+                val known = if (fresh.isEmpty()) HashSet() else messages.mapTo(HashSet()) { it.optString("id") }
+                val added = fresh.filter { known.add(it.optString("id")) }
                 messages.addAll(added)
                 settle(added)
                 if (last == null && older.isNotEmpty()) findSent()
@@ -233,7 +237,11 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
             catch (e: MachineError) {
                 // Pi started another conversation in this Terminal. Show the new one.
                 if (e.code != "replaced") readError = problem(e)
-                else { messages.clear(); older = ""; partial = ""; loaded = false; readError = null; instance = ""; continue }
+                else {
+                    messages.clear(); older = ""; partial = ""; loaded = false; readError = null
+                    working = false; stopping = false; chat.setup = null; piContext = null; failureSeen = null
+                    instance = ""; link.restart(terminal.id); continue
+                }
             }
             catch (e: Exception) { readError = problem(e) }
             delay(1500)
@@ -349,17 +357,8 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
         val first = text.trim().split(Regex("""\s"""), 2)[0]
         return first.startsWith("/") && setup?.commands?.any { "/" + it.name == first } == true
     }
-    // The draft as a text field state, so the keyboard can paste images into it. The link keeps the draft.
-    val field = remember(conversation) { TextFieldState(link.draft(conversation)) }
-    // The field takes only drafts that it did not publish, such as a cleared draft after a send. A draft that the
-    // field published can arrive after a newer edit, and must not undo it.
-    val published = remember(field) { arrayOf(field.text.toString()) }
-    LaunchedEffect(field) { snapshotFlow { field.text.toString() }.collect {
-        published[0] = it
-        if (it != link.draft(conversation)) link.edit(conversation, it)
-    } }
-    val draft = link.draft(conversation)
-    LaunchedEffect(draft) { if (draft != published[0]) { published[0] = draft; field.setTextAndPlaceCursorAtEnd(draft) } }
+    // The draft, which the link keeps as a text field state, so the keyboard can paste images into it.
+    val field = link.field(conversation)
     // The images of an entry, which Pi saved for this phone.
     @Composable
     fun EntryImages(message: JSONObject) {
@@ -367,7 +366,7 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
         if (names.isEmpty()) return
         Row(Modifier.padding(vertical = 4.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for (name in names) key(name) {
-                RemoteImage("${link.record.machine}/pi/$name", "Image", { viewing = it }) {
+                RemoteImage("${link.record.machine}/pi/$name", "Image", { viewing = it }, online) {
                     link.call("pi.image", JSONObject().put("project", project.path).put("terminal", terminal.id).put("name", name)).bytes
                 }
             }
@@ -381,7 +380,7 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
         Row(Modifier.padding(top = 8.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for (path in paths) key(path) {
                 val full = machinePath(project.path, link.separator, path)
-                RemoteImage("${link.record.machine}/file/$full", path, { viewing = it }, height = 200.dp) {
+                RemoteImage("${link.record.machine}/file/$full", path, { viewing = it }, online, height = 200.dp, file = true) {
                     link.call("files.read", JSONObject().put("path", full)).bytes
                 }
             }
@@ -569,7 +568,7 @@ private fun OutgoingRow(message: Outgoing, working: Boolean, starting: Boolean, 
             horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End)) {
             for (file in message.attachments) key(file.id) {
                 if (file.image) {
-                    val thumbnail = remember(file) { decode(file.bytes)?.asImageBitmap() }
+                    val thumbnail = rememberThumbnail(file)
                     thumbnail?.let { Image(it, file.name, Modifier.size(96.dp).clip(RoundedCornerShape(16.dp)).border(1.dp, edge, RoundedCornerShape(16.dp)),
                         contentScale = ContentScale.Crop) }
                 } else FileChip(file.name, Modifier.height(48.dp).widthIn(max = 220.dp))
@@ -687,7 +686,7 @@ private fun AttachmentTile(file: Attachment, open: () -> Unit, remove: () -> Uni
     val colors = MaterialTheme.colorScheme
     Box {
         if (file.image) {
-            val thumbnail = remember(file) { decode(file.bytes)?.asImageBitmap() }
+            val thumbnail = rememberThumbnail(file)
             Box(Modifier.size(64.dp).clip(RoundedCornerShape(14.dp)).background(colors.surfaceContainerHighest)
                 .press(RoundedCornerShape(14.dp), onClick = open).semantics { contentDescription = file.name }) {
                 thumbnail?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }

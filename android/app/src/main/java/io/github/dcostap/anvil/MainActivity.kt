@@ -143,11 +143,13 @@ class MainActivity : ComponentActivity() {
         if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return
         val uris = if (action == Intent.ACTION_SEND_MULTIPLE) IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
             else listOfNotNull(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java))
+        // Only content that another app gives. A file path would read with this app's rights, such as its private files.
+        val (granted, refused) = uris.partition { it.scheme == "content" }
         val text = listOfNotNull(intent.getStringExtra(Intent.EXTRA_SUBJECT), intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString())
             .filter { it.isNotBlank() }.distinct().joinToString("\n\n")
         lifecycleScope.launch {
-            val problems = mutableListOf<String>()
-            val files = uris.mapNotNull { uri ->
+            val problems = refused.map { "Anvil cannot read this shared file" }.toMutableList()
+            val files = granted.mapNotNull { uri ->
                 try { attachment(uri) } catch (e: Exception) { problems += e.message ?: "Cannot read a shared file"; null }
             }
             if (text.isNotBlank() || files.isNotEmpty()) swarm.shared = Shared(text, files)
@@ -320,12 +322,11 @@ private fun MachinesScreen(swarm: Swarm, folds: List<String>, toggle: (String) -
     machine: String, pick: (String) -> Unit, lists: MutableMap<String, LazyListState>, query: String?, search: (String?) -> Unit,
     selected: Pair<MachineLink, String>?, pair: () -> Unit, files: (MachineLink, Project) -> Unit,
     chat: (MachineLink, Project, Terminal) -> Unit) {
-    val sections = swarm.links.map { link -> link to key(link) { overview(link) } }
-    // The title names the Machine that home shows, one at a time.
-    val tabbed = sections.isNotEmpty()
-    val current = sections.firstOrNull { it.first.record.machine == machine } ?: sections.firstOrNull()
-    val visible = if (tabbed) listOfNotNull(current) else sections
-    val list = lists.getOrPut(current?.first?.record?.machine.orEmpty()) { LazyListState() }
+    // Home shows one Machine at a time, and lists only its Projects. The Machine menu needs only each link's state.
+    val links = swarm.links
+    val shown = links.firstOrNull { it.record.machine == machine } ?: links.firstOrNull()
+    val visible = listOfNotNull(shown?.let { link -> link to key(link) { overview(link) } })
+    val list = lists.getOrPut(shown?.record?.machine.orEmpty()) { LazyListState() }
     val colors = MaterialTheme.colorScheme
     // The search filters Projects and sessions in place, as the desktop Sidebar does. It opens every group.
     val needle = query?.trim()?.lowercase().orEmpty()
@@ -344,8 +345,8 @@ private fun MachinesScreen(swarm: Swarm, folds: List<String>, toggle: (String) -
     Scaffold(
         containerColor = colors.background,
         snackbarHost = { SnackbarHost(snackbar) },
-        topBar = { Column { TopAppBar(expandedHeight = barHeight(), title = { MachineSwitcher(sections.map { it.first }, current?.first, { pick(it.record.machine) }, pair) }, actions = {
-            if (sections.isNotEmpty()) IconButton(onClick = { search(if (query == null) "" else null) }) {
+        topBar = { Column { TopAppBar(expandedHeight = barHeight(), title = { MachineSwitcher(links, shown, { pick(it.record.machine) }, pair) }, actions = {
+            if (links.isNotEmpty()) IconButton(onClick = { search(if (query == null) "" else null) }) {
                 Icon(painterResource(R.drawable.ic_search), "Search")
             }
         }, colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.background))
@@ -359,11 +360,11 @@ private fun MachinesScreen(swarm: Swarm, folds: List<String>, toggle: (String) -
         LazyColumn(Modifier.padding(padding).fillMaxSize().clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
             .background(colors.surface), state = list, contentPadding = PaddingValues(vertical = 10.dp)) {
             swarm.shared?.let { shared -> item(key = "shared") { SharedBanner(shared, listMotion()) { swarm.shared = null } } }
-            if (sections.isEmpty()) item { Button(onClick = pair, modifier = Modifier.padding(18.dp)) { Text("Pair a Machine") } }
+            if (links.isEmpty()) item { Button(onClick = pair, modifier = Modifier.padding(18.dp)) { Text("Pair a Machine") } }
             for ((link, section) in visible) {
                 val offline = link.state as? LinkState.Offline
                 if (offline != null && section.projects.isEmpty()) { item(key = "offline:${link.record.machine}") { OfflineMachine(link, offline, listMotion()) }; continue }
-                if (!tabbed && sections.size > 1 || link.state != LinkState.Online) item(key = "machine:${link.record.machine}") {
+                if (link.state != LinkState.Online) item(key = "machine:${link.record.machine}") {
                     MachineLine(link, listMotion(), stale = section.projects.isNotEmpty())
                 }
                 if (section.loading) item(key = "loading:${link.record.machine}") { ProjectSkeleton(folders = false) }
@@ -394,8 +395,9 @@ private fun MachinesScreen(swarm: Swarm, folds: List<String>, toggle: (String) -
                     for (project in members) {
                         val id = "${link.record.machine}/${project.path}"
                         // A Project that the desktop shows has the desktop Sidebar's fold, and a tap folds it there.
-                        // Another Project, or a Machine before `projects.fold`, folds on this phone only.
-                        val shared = project.loaded && "projects.fold" in link.features
+                        // Another Project, a Machine before `projects.fold`, or a phone with View access, which the
+                        // Machine refuses `projects.fold`, folds on this phone only.
+                        val shared = project.loaded && "projects.fold" in link.features && link.level == "full"
                         val folded = if (shared) link.folding[project.path] ?: project.collapsed else project.collapsed != (id in folds)
                         val collapsed = folded && !searching
                         item(key = "project:$id") { ProjectHeader(project, collapsed, listMotion(), { menu = Menu(link, project) }) {

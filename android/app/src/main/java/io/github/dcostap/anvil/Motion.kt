@@ -19,6 +19,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.first
 import androidx.compose.foundation.layout.WindowInsets
@@ -92,20 +93,26 @@ fun SheetHandle() {
 }
 
 // Runs `open`, which shows a sheet or a screen, after the keyboard has closed, so the two do not slide at the same time.
+// Taps while the keyboard closes do nothing more, so a screen does not open twice.
 @Composable
 fun rememberAfterKeyboard(): (() -> Unit) -> Unit {
     val keyboard = LocalSoftwareKeyboardController.current
     val ime = WindowInsets.ime
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
-    return remember(keyboard, ime, density, scope) { { open ->
-        if (ime.getBottom(density) == 0) open()
-        else scope.launch {
-            keyboard?.hide()
-            withTimeoutOrNull(600) { snapshotFlow { ime.getBottom(density) }.first { it == 0 } }
-            open()
+    return remember(keyboard, ime, density, scope) {
+        var waiting: Job? = null
+        val after: (() -> Unit) -> Unit = after@{ open ->
+            if (waiting?.isActive == true) return@after
+            if (ime.getBottom(density) == 0) { open(); return@after }
+            waiting = scope.launch {
+                keyboard?.hide()
+                withTimeoutOrNull(600) { snapshotFlow { ime.getBottom(density) }.first { it == 0 } }
+                open()
+            }
         }
-    } }
+        after
+    }
 }
 
 // Rows fade in and out, and the rows below slide, when a fold opens or closes. While a conversation row opens or

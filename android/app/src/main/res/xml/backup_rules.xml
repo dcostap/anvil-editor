@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 12 and later. The device tokens use a Keystore key that a backup does not carry. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="file" path="machines.json" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="file" path="machines.json" />
+    </device-transfer>
+</data-extraction-rules>

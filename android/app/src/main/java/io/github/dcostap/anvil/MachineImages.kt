@@ -45,30 +45,37 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 // Images that the Machine sends: images in Pi's conversation (`pi.image`), and image files that Pi names (`files.read`).
-// The cache keeps the images shown lately, and remembers the ones that the Machine does not have.
+// The cache keeps the images shown lately, and remembers for a minute the ones that the Machine does not have. A file
+// can change, such as a chart that Pi makes again, so a file's image also reads again after a minute.
 object MachineImages {
-    private val cache = object : LruCache<String, ImageBitmap>(48 * 1024 * 1024) {
-        override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4
+    private class Cached(val image: ImageBitmap, val time: Long)
+    private val cache = object : LruCache<String, Cached>(48 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Cached) = value.image.width * value.image.height * 4
     }
-    private val missing = HashSet<String>()
+    private val missing = HashMap<String, Long>()
+    private const val FRESH = 60_000L
 
-    fun cached(key: String): ImageBitmap? = cache.get(key)
+    private fun fresh(time: Long) = android.os.SystemClock.elapsedRealtime() - time < FRESH
 
-    suspend fun load(key: String, fetch: suspend () -> ByteArray): ImageBitmap? {
-        cache.get(key)?.let { return it }
-        if (key in missing) return null
+    // `file` keys name image files, which can change.
+    fun cached(key: String, file: Boolean = false): ImageBitmap? = cache.get(key)?.takeIf { !file || fresh(it.time) }?.image
+
+    suspend fun load(key: String, file: Boolean = false, fetch: suspend () -> ByteArray): ImageBitmap? {
+        cached(key, file)?.let { return it }
+        if (missing[key]?.let { fresh(it) } == true) return null
+        val now = android.os.SystemClock.elapsedRealtime()
         return try {
             val bytes = fetch()
-            withContext(Dispatchers.Default) { decodeSampled(bytes, 2048) }?.also { cache.put(key, it) }
-                ?: null.also { missing += key }
+            withContext(Dispatchers.Default) { decodeSampled(bytes, 2048) }?.also { cache.put(key, Cached(it, now)) }
+                ?: null.also { missing[key] = now }
         } catch (e: CancellationException) { throw e }
-        catch (e: MachineError) { if (e.code != "offline" && e.code != "disconnected") missing += key; null }
-        catch (_: Exception) { missing += key; null }
+        catch (e: MachineError) { if (e.code != "offline" && e.code != "disconnected") missing[key] = now; null }
+        catch (_: Exception) { missing[key] = now; null }
     }
 }
 
 // An image with at most `side` pixels on its long side.
-private fun decodeSampled(bytes: ByteArray, side: Int): ImageBitmap? {
+fun decodeSampled(bytes: ByteArray, side: Int): ImageBitmap? {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
     if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
@@ -78,12 +85,12 @@ private fun decodeSampled(bytes: ByteArray, side: Int): ImageBitmap? {
 }
 
 // An image from the Machine, at its own aspect, at most `height` tall. It takes no room until it loads, and none when
-// the Machine does not have it. A tap opens it.
+// the Machine does not have it. A tap opens it. An image that did not load tries again when the Machine connects.
 @Composable
-fun RemoteImage(key: String, description: String, open: (ImageBitmap) -> Unit, modifier: Modifier = Modifier,
-    height: Dp = 220.dp, fetch: suspend () -> ByteArray) {
-    var image by remember(key) { mutableStateOf(MachineImages.cached(key)) }
-    LaunchedEffect(key) { if (image == null) image = MachineImages.load(key, fetch) }
+fun RemoteImage(key: String, description: String, open: (ImageBitmap) -> Unit, online: Boolean, modifier: Modifier = Modifier,
+    height: Dp = 220.dp, file: Boolean = false, fetch: suspend () -> ByteArray) {
+    var image by remember(key) { mutableStateOf(MachineImages.cached(key, file)) }
+    LaunchedEffect(key, online) { if (image == null && online) image = MachineImages.load(key, file, fetch) }
     val shown = image ?: return
     val shape = RoundedCornerShape(14.dp)
     Image(shown, description, modifier.heightIn(max = height).widthIn(max = 320.dp).clip(shape)

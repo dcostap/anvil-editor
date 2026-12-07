@@ -15,6 +15,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -111,7 +112,9 @@ data class NoteConflict(val theirs: String?, val version: String?)
 // One note of a Machine, open in the editor. It saves 1 second after the last change, and only over the version
 // that it read: a change on the Machine gives a conflict, and the user decides. Until the Machine has the text,
 // a recovery record keeps it.
-class Note(val link: MachineLink, val path: String, private val recovery: RecoveryStore, scope: CoroutineScope) {
+class Note(link: MachineLink, val path: String, private val recovery: RecoveryStore, private val scope: CoroutineScope) {
+    // The Machine's link. Pairing the Machine again gives the note the new link.
+    var link by mutableStateOf(link)
     val text = TextFieldState()
     var status by mutableStateOf<NoteStatus>(NoteStatus.Loading)
         private set
@@ -139,7 +142,9 @@ class Note(val link: MachineLink, val path: String, private val recovery: Recove
         scope.launch {
             snapshotFlow { Triple(text.text.toString(), link.state == LinkState.Online, editable) }
                 .collectLatest { (current, online, editable) ->
-                    if (!editable || current == savedText) return@collectLatest
+                    if (!editable) return@collectLatest
+                    // Text that is back at the saved version, such as after an undo, needs no recovery.
+                    if (current == savedText) return@collectLatest withContext(Dispatchers.IO) { recovery.delete(machine, path) }
                     delay(300)
                     withContext(Dispatchers.IO) { keep(current) }
                     if (!online) return@collectLatest
@@ -150,9 +155,18 @@ class Note(val link: MachineLink, val path: String, private val recovery: Recove
         }
     }
 
+    // A recovered note and its screen can load it at the same time. They share one read.
+    private var loading: Job? = null
+
     // Reads the note, and applies a recovery record from an earlier run.
-    @OptIn(ExperimentalFoundationApi::class)
     suspend fun load() {
+        if (status == NoteStatus.Ready) return
+        val running = loading?.takeIf { it.isActive } ?: scope.launch { read() }.also { loading = it }
+        running.join()
+    }
+
+    @OptIn(ExperimentalFoundationApi::class)
+    private suspend fun read() {
         if (status == NoteStatus.Ready) return
         val record = withContext(Dispatchers.IO) { recovery.load(machine, path) }
         val reply = try {
@@ -316,6 +330,11 @@ class Notes(private val recovery: RecoveryStore, private val scope: CoroutineSco
     fun open(link: MachineLink, path: String): Note =
         open.getOrPut(link.record.machine to path) { Note(link, path, recovery, scope) }
 
+    // Gives the open notes of a Machine that paired again its new link.
+    fun rebind(link: MachineLink) {
+        for (note in open.values) if (note.machine == link.record.machine) note.link = link
+    }
+
     // Opens each note with recovered text of this Machine, so its text saves without the user.
     suspend fun resume(link: MachineLink) {
         val records = withContext(Dispatchers.IO) { recovery.all(link.record.machine) }
@@ -325,8 +344,9 @@ class Notes(private val recovery: RecoveryStore, private val scope: CoroutineSco
         }
     }
 
-    // Saves each note with unsaved text now, such as before the connections close.
+    // Saves each note with unsaved text now, such as before the connections close. The caller can stop it: a note
+    // whose save did not finish keeps its recovery record.
     suspend fun flush() {
-        for (note in open.values.toList()) withContext(NonCancellable) { note.save() }
+        for (note in open.values.toList()) note.save()
     }
 }

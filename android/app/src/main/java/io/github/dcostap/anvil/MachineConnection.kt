@@ -37,6 +37,12 @@ class MachineConnection private constructor(private val socket: Socket) : AutoCl
     // When the last bytes arrived, in `SystemClock.elapsedRealtime` milliseconds.
     @Volatile var heard = SystemClock.elapsedRealtime()
         private set
+    // While a request writes, and when its last piece went out. A write that moves no bytes for long means a dead
+    // connection; a slow one still moves.
+    @Volatile var writing = false
+        private set
+    @Volatile var wrote = SystemClock.elapsedRealtime()
+        private set
 
     init {
         thread(name = "machine-reader", isDaemon = true) { read() }
@@ -48,17 +54,32 @@ class MachineConnection private constructor(private val socket: Socket) : AutoCl
 
     // Sends one request with `bytes` after its JSON, and returns the reply with its bytes.
     suspend fun call(method: String, params: JSONObject = JSONObject(), bytes: ByteArray = ByteArray(0)): MachineReply {
+        val json = JSONObject().put("method", method).put("params", params).toString().toByteArray()
+        // The server closes a connection that sends more than it accepts, so such a request does not go out.
+        if (json.size > MAX_REQUEST_JSON) throw MachineError("too_large", "The request is larger than the Machine accepts (64 KiB)")
+        if (bytes.size > MAX_BYTES) throw MachineError("too_large", "The file is larger than the Machine accepts (16 MiB)")
         val id = ids.incrementAndGet()
         val reply = CompletableDeferred<MachineFrames.Frame>()
         pending[id] = reply
-        val json = JSONObject().put("method", method).put("params", params).toString().toByteArray()
         try {
             withContext(Dispatchers.IO) {
                 synchronized(output) {
-                    output.write(MachineFrames.header(MachineFrames.REQUEST, id, json.size, bytes.size))
-                    output.write(json)
-                    output.write(bytes)
-                    output.flush()
+                    writing = true
+                    try {
+                        output.write(MachineFrames.header(MachineFrames.REQUEST, id, json.size, bytes.size))
+                        output.write(json)
+                        wrote = SystemClock.elapsedRealtime()
+                        var at = 0
+                        while (at < bytes.size) {
+                            val count = minOf(PIECE, bytes.size - at)
+                            output.write(bytes, at, count)
+                            at += count
+                            wrote = SystemClock.elapsedRealtime()
+                        }
+                        output.flush()
+                    } finally {
+                        writing = false
+                    }
                 }
             }
         } catch (e: IOException) {
@@ -69,7 +90,10 @@ class MachineConnection private constructor(private val socket: Socket) : AutoCl
         // A reply can arrive before the reader saw the close. A close fails the requests that still wait.
         if (closed.isCompleted) pending.remove(id)?.completeExceptionally(disconnected())
         val frame = reply.await()
-        val body = JSONObject(String(frame.json))
+        val body = try { JSONObject(String(frame.json)) } catch (e: org.json.JSONException) {
+            close()
+            throw MachineError("invalid_reply", "The Machine sent a reply that is not JSON")
+        }
         body.optJSONObject("error")?.let {
             throw MachineError(it.optString("code", "error"), it.optString("message", "The Machine refused the request"),
                 it, frame.bytes)
@@ -120,6 +144,9 @@ class MachineConnection private constructor(private val socket: Socket) : AutoCl
         private const val CONNECT_TIMEOUT_MS = 5_000
         private const val MAX_JSON = 1 shl 20
         private const val MAX_BYTES = 16 shl 20
+        // The server's limit for the JSON of one request.
+        private const val MAX_REQUEST_JSON = 64 shl 10
+        private const val PIECE = 64 shl 10
 
         // Connects and logs in. The connect and the `hello` reply must finish in 10 seconds, because a forwarder,
         // such as Tailscale Serve, can accept a connection that no server answers. Returns the `hello` result.

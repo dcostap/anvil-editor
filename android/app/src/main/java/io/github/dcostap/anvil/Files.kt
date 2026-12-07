@@ -184,8 +184,13 @@ internal class FileTools(private val context: Context, private val scope: Corout
             resolver.openOutputStream(target)!!.use { out -> file.inputStream().use { it.copyTo(out) } }
             return "Downloads/Anvil"
         }
+        // Before Android 10, the app adds the number itself: "notes (1).md".
         val folder = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: error("This phone has no storage for downloads")
-        file.copyTo(File(folder, file.name), overwrite = true)
+        val stem = file.nameWithoutExtension
+        val extension = file.extension.let { if (it.isEmpty()) "" else ".$it" }
+        val target = generateSequence(0) { it + 1 }.map { n -> File(folder, if (n == 0) file.name else "$stem ($n)$extension") }
+            .first { !it.exists() }
+        file.copyTo(target)
         return folder.path
     }
 

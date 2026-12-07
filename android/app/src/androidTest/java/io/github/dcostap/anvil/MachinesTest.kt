@@ -370,13 +370,17 @@ class MachinesTest {
         assertEquals("Garden", params.getString("project"))
         reply(start, "{\"terminal\":\"t9\"}")
         rule.waitUntil(10_000) { rule.onAllNodes(hasText("Connecting to Pi")).fetchSemanticsNodes().isNotEmpty() }
+        val read = request("agent_transcript")
         rule.onNode(hasSetTextAction()).performTextReplacement("Plant tulips")
         rule.onNodeWithContentDescription("Send").performClick()
         rule.waitUntil(10_000) { rule.onAllNodes(hasText("Waiting for Pi")).fetchSemanticsNodes().isNotEmpty() }
         rule.onNode(hasSetTextAction()).performTextReplacement("And daisies")
+        // The link also asks for the conversation while the message waits.
+        val asked = request("agent_read")
         repeated["agent_transcript"] = "{}"
         repeatedBytes["agent_transcript"] = "{\"instance\":\"i9\",\"messages\":[]}"
-        reply(request("agent_transcript"), "{}", "{\"instance\":\"i9\",\"messages\":[]}")
+        reply(read, "{}", "{\"instance\":\"i9\",\"messages\":[]}")
+        reply(asked, "{}", "{\"instance\":\"i9\"}")
         val send = request("chat.send")
         assertEquals("Plant tulips", params.getString("text"))
         assertEquals("i9", params.getJSONObject("recipient").getString("instance"))
@@ -659,6 +663,58 @@ class MachinesTest {
         val address = JSONObject(copied)
         assertEquals(listOf("anvil-agent-address", "t1", "brave-otter"), listOf("type", "terminal", "name").map { address.getString(it) })
         assertEquals(true, address.getString("project").startsWith("anvil-machine://") && address.getString("project").endsWith("/Garden"))
+    }
+
+    // Messages go out in order: a text sent while an earlier message uploads its photo waits for that message.
+    @Test
+    fun sendsMessagesInOrderWhileAPhotoUploads() = fakeMachine {
+        openPi(features = "\"terminal.list\",\"files.put_temp\"")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val photo = java.io.File(java.io.File(context.cacheDir, "camera").apply { mkdirs() }, "first.png")
+        photo.outputStream().use { android.graphics.Bitmap.createBitmap(40, 30, android.graphics.Bitmap.Config.ARGB_8888)
+            .compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+        val uri = androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".files", photo)
+        rule.runOnUiThread {
+            context.getSystemService(android.content.ClipboardManager::class.java)
+                .setPrimaryClip(android.content.ClipData.newUri(context.contentResolver, "image", uri))
+        }
+        rule.onNode(hasSetTextAction()).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.PasteText) { it() }
+        rule.waitUntil(10_000) { rule.onAllNodesWithContentDescription("first.png").fetchSemanticsNodes().isNotEmpty() }
+        rule.onNode(hasSetTextAction()).performTextReplacement("Look")
+        rule.onNodeWithContentDescription("Send").performClick()
+        val upload = request("files.put_temp")
+        rule.onNode(hasSetTextAction()).performTextReplacement("Then this")
+        rule.onNodeWithContentDescription("Send").performClick()
+        reply(upload, "{\"path\":\"C:\\\\Temp\\\\anvil-pastes\\\\a\\\\first.png\"}")
+        val first = request("chat.send")
+        assertEquals("Look\n\nC:\\Temp\\anvil-pastes\\a\\first.png", params.getString("text"))
+        reply(first, "{}")
+        reply(request("chat.send"), "{}")
+        assertEquals("Then this", params.getString("text"))
+    }
+
+    // A message sent while Pi starts goes out after the user leaves the conversation: the link asks for Pi's
+    // conversation itself.
+    @Test
+    fun sendsAStartupMessageAfterTheUserLeaves() = fakeMachine {
+        repeated["projects.list"] = "{\"projects\":[{\"path\":\"Garden\"}]}"
+        repeated["terminal.list"] = "{\"sessions\":[{\"id\":\"t1\",\"title\":\"π - Plant roses\",\"agent_app\":\"pi\"}]}"
+        reply(request("hello"), "{\"level\":\"full\",\"features\":[\"terminal.list\",\"pi.new\"]}")
+        rule.waitUntil(20_000) { rule.onAllNodes(hasText("Garden")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("Garden").performTouchInput { longClick() }
+        rule.onNodeWithText("New Pi").performClick()
+        reply(request("pi.new"), "{\"terminal\":\"t9\"}")
+        rule.waitUntil(10_000) { rule.onAllNodes(hasText("Connecting to Pi")).fetchSemanticsNodes().isNotEmpty() }
+        val read = request("agent_transcript")
+        rule.onNode(hasSetTextAction()).performTextReplacement("Plant tulips")
+        rule.onNodeWithContentDescription("Send").performClick()
+        rule.onNodeWithContentDescription("Back").performClick()
+        fail(read, "not_found", "Pi is not connected yet")
+        reply(request("agent_read"), "{}", "{\"instance\":\"i9\"}")
+        val send = request("chat.send")
+        assertEquals("Plant tulips", params.getString("text"))
+        assertEquals("i9", params.getJSONObject("recipient").getString("instance"))
+        reply(send, "{}")
     }
 
     // An image from the clipboard or the keyboard joins the draft's attachments.

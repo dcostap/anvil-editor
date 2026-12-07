@@ -121,14 +121,17 @@ fun messageParts(text: String): List<Part> {
     while (i < lines.size) {
         val line = lines[i]
         val trimmed = line.trimStart()
-        val fence = trimmed.takeIf { it.startsWith("```") || it.startsWith("~~~") }?.take(3)
+        // The whole run of backticks or tildes. Only a line with at least as many, and nothing after them, closes it, so a
+        // four-backtick block can show a three-backtick one.
+        val fence = trimmed.takeIf { it.startsWith("```") || it.startsWith("~~~") }?.let { t -> t.takeWhile { it == t[0] } }
         when {
             fence != null -> {
                 flush()
                 val language = trimmed.trimStart(fence[0]).trim().substringBefore(' ')
                 val code = mutableListOf<String>()
                 i++
-                while (i < lines.size && !lines[i].trimStart().startsWith(fence)) code += lines[i++]
+                fun closes(row: String) = row.trimStart().let { it.startsWith(fence) && it.trimStart(fence[0]).isBlank() }
+                while (i < lines.size && !closes(lines[i])) code += lines[i++]
                 parts += Part.Code(code.joinToString("\n").trim('\n'), language)
             }
             '|' in line && i + 1 < lines.size && '|' in lines[i + 1] && DELIMITER.matches(lines[i + 1]) &&
