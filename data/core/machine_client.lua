@@ -18,7 +18,8 @@ MachineClient.__index = MachineClient
 -- pin, also when the file changes after the Client starts.
 function MachineClient.new(path, on_connect, options)
   local self = setmetatable({path = path, on_connect = on_connect, state = "connecting", next_id = 1,
-    connections = 0, pending = {}, held = {}, pinned = options and options.pinned}, MachineClient)
+    connections = 0, pending = {}, held = {}, pinned = options and options.pinned,
+    expected_machine = options and options.machine}, MachineClient)
   -- An unfocused window runs only background threads. A port forward must work while the browser has the focus.
   self.thread = core.add_background_thread(function() self:run() end)
   return self
@@ -105,7 +106,8 @@ function MachineClient.records()
     if file then file:close() end
     if ok and type(record) == "table" and type(record.machine) == "string" and type(record.host) == "string" then
       records[#records + 1] = {machine = record.machine, host = record.host, port = record.port,
-        level = record.level, device = record.device, path = path}
+        level = record.level, device = record.device, path = path,
+        pinned = type(record.pin) == "string" and #record.pin == 64 and record.pin:match("^%x+$") ~= nil}
       seen[record.machine] = true
     end
   end
@@ -281,6 +283,9 @@ function MachineClient:connect()
   found.hello.protocol = PROTOCOL
   self:request("hello", found.hello, nil, function(hello_err, hello)
     if hello_err then return self:fail(hello_err.message or hello_err.code) end
+    if self.expected_machine and hello.machine ~= self.expected_machine then
+      return self:fail("The connected Machine does not match the saved host")
+    end
     self.state, self.machine, self.epoch, self.features = "ready", hello.machine, hello.epoch, hello.features
     self.level = hello.level
     core.log_quiet("Machine connection ready: machine=%s epoch=%s", tostring(hello.machine), tostring(hello.epoch))

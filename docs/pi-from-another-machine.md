@@ -1,6 +1,6 @@
 # Pi from another Machine
 
-This document is a plan. Nothing in it is shipped. It extends [Machines](machines.md).
+This document describes the implementation and its limits. Automated tests use isolated Machine servers. A live test with two PCs and a vanilla Pi is still pending. See [Machines](machines.md).
 
 ## Goal
 
@@ -11,7 +11,7 @@ Example: the laptop opens `C:\notes` as a local Project. The user starts **New P
 ## Model
 
 - **Pi stays complete.** It starts as a normal Pi, with all of the owner's extensions, custom tools, skills and settings. Its normal tools act on its Pi Machine.
-- **Anvil adds Device Tools.** Anvil's Pi extension (`data/tools/agent-sessions/pi-control.cjs`) adds `device_read`, `device_write`, `device_edit`, `device_bash` and `device_search` to a session whose Pi Machine is not the Project's Machine. These tools act on the Project's Machine.
+- **Anvil adds Device Tools.** `data/tools/agent-sessions/pi-device.cjs` adds `device_read`, `device_write`, `device_edit`, `device_bash` and `device_search` to a hosted Pi. These tools act on the Project's Machine.
 - **New names, not replacements.** The owner's custom tools already replace `read`, `edit`, `write` and `bash`. New names prevent two extensions from claiming one tool.
 - **Pi knows that it uses two computers.** Its instructions get one paragraph that names the Project's Machine and folder, tells it to use the Device Tools for them, and says that its normal tools act on its Pi Machine.
 - **Pi works in a work folder.** Pi starts in a work folder on its Pi Machine, not in a Project folder. A normal tool with a relative path acts on that folder, never on a Project file on the wrong Machine.
@@ -52,7 +52,7 @@ Each desktop Anvil already runs `anvil serve`, so the laptop already serves its 
 
 ### Work Permission
 
-- On the laptop, the user turns on **Let Main PC work on this PC** one time. **Share this PC** shows the permission with the paired devices. The user can revoke it there.
+- On the laptop, select the paired main PC in the Machines Dialog. Choose **Allow** under **Work Permission**. Choose **Revoke** to remove the permission without removing the pairing.
 - The permission covers the whole Machine, as a pairing does. It gives Full control: Device Tools can write files and run commands with the rights of the laptop's user account.
 - Records paired without a TLS pin cannot get a Work Permission.
 
@@ -141,7 +141,7 @@ The host also decides where agent operations go.
 
 The main PC serves Terminals only for its own Projects today (`project_root` in `core.serve_terminal`). For a Machine key:
 
-- The owner, and a device whose binding names the key's Machine, can list and attach the key's sessions. The binding is the `machine` that `reverse.offer` saved on the device. An attach by session ID checks the binding against the record's key, not a key from the request. A View device attaches view-only. This rule stays out of the file checks of `project_root`.
+- The owner and the bound Full device can list and attach the key's sessions. A View device cannot attach. Revoking the pairing reserves the Machine ID. To authorize a replacement, run `anvil machine code full <revoked-machine-id>` on the Pi Machine and pair with that code. An ordinary pairing cannot inherit the old route.
 - A new `pi.start {project, shell, scrollback_lines, cols, rows, cell_width, cell_height}` needs Full control. It starts the shell in the work folder with the key as its Project and attaches the caller as Controller. The Client then types `pi`, as for a local New Pi. A shell whose Client never read it ends with its link, as for `terminal.start`. So after a lost reply, no Pi runs, and the Client can start again. It never falls back to `terminal.start`. `pi.new` stays unchanged: it loads a desktop Project and opens a Pane.
 - `pi.start` refuses a key whose Machine has no live Reverse Dial with `not_dialed`, "The Project's Machine has not dialed this PC".
 - A laptop View whose session is gone on the main PC does not start a new shell there, because that shell would have no Pi. The user starts a new Pi.

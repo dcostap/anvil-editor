@@ -158,10 +158,14 @@ function MachineDialog:new()
     self.devices_group,
   }
   self.add_button = Button { label = "Pair another Machine", on_click = function() self:show_page("pair") end }
+  self.work_button = Button {label = "Allow", on_click = function() self:toggle_work() end}
+  self.work_row = layout.Field {title = "Work Permission", description = "Allow this Machine to change files and run commands on this PC.",
+    control = self.work_button}
   self.others_page = layout.Column {
     layout.Group {
       title = "Paired Machines",
       self.machine_list,
+      self.work_row,
       layout.Row { self.forget_button, layout.Spacer {grow=1}, self.open_button },
     },
     layout.Row { self.add_button },
@@ -261,6 +265,11 @@ function MachineDialog:update_buttons()
   self.devices_group.visible = #self.device_list.rows > 0
   self.open_button.enabled = machine and self.clients[machine.machine].state == "ready" or false
   self.forget_button.enabled = machine ~= nil and not machine.reverse
+  local supported = false
+  for _, feature in ipairs(self.owner and self.owner.features or {}) do supported = supported or feature == "work.set" end
+  self.work_row.visible = supported and machine and machine.pinned or false
+  self.work_button.enabled = self.work_row.visible and ready and self.have_devices and not self.changing_work or false
+  self.work_button.label = self:work_granted(machine) and "Revoke" or "Allow"
   self.pair_button.enabled = not self.pairing and parse_address(self.address_field:get_text()) ~= nil
     and self:valid_code()
   self:update_status()
@@ -362,6 +371,7 @@ function MachineDialog:refresh_devices()
     self.loading_devices = false
     if err or type(result) ~= "table" or type(result.devices) ~= "table" then return end
     local devices = result.devices
+    self.have_devices = true
     table.sort(devices, function(a, b) return (a.paired or 0) > (b.paired or 0) end)
     local code = self:active_code()
     -- A code works one time. A device that paired after it was made used it.
@@ -373,6 +383,26 @@ function MachineDialog:refresh_devices()
     end
     self.device_list:set_rows(devices, index)
     self:update_buttons()
+  end)
+end
+
+function MachineDialog:work_granted(record)
+  for _, device in ipairs(self.device_list.rows) do
+    if record and device.work == record.machine then return true end
+  end
+  return false
+end
+
+function MachineDialog:toggle_work()
+  if not self.work_button.enabled then return end
+  local record = self.machine_list:selected_row()
+  self.changing_work = true
+  self:update_buttons()
+  self.owner:request("work.set", {machine = record.machine, on = not self:work_granted(record)}, nil, function(err)
+    self.changing_work = false
+    if not self.owner then return end
+    if err then core.error("Cannot change Work Permission: %s", err.message or err.code) end
+    self:refresh_devices()
   end)
 end
 
@@ -554,7 +584,7 @@ end
 
 function MachineDialog:draw_device(device, x, y, w, h)
   local font, pad = ui.role_font("description"), ui.metrics().pad_x
-  local level = device.level == "full" and LEVELS.full or LEVELS.view
+  local level = device.work and "Work Permission" or device.level == "full" and LEVELS.full or LEVELS.view
   local level_w = font:get_width(level)
   common.draw_text(font, style.dialog_text_muted, level, "right", x + w - pad - level_w, y, level_w, h)
   draw_name(tostring(device.name or device.id), level_w, x, y, w, h)

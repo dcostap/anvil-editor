@@ -240,7 +240,9 @@ function M.new(ctx)
   -- `reverse.offer {device, token}` turns a paired device's connection into a link. The server logs in to the other
   -- Machine with the offered credentials.
   local function offer(client, id, params)
-    if not client.device then return fail(client, id, "forbidden", "Only a paired Machine can offer a Reverse Dial") end
+    if not client.device or ctx.find_device(client.device).work then
+      return fail(client, id, "forbidden", "Only a paired Machine can offer a Reverse Dial")
+    end
     if type(params.device) ~= "string" or type(params.token) ~= "string" then
       return fail(client, id, "invalid_request", "The offer needs a device and a token")
     end
@@ -271,6 +273,7 @@ function M.new(ctx)
     end
     -- A paired device offers one Machine, and one device offers each Machine. The first offer binds them.
     local device = ctx.find_device(client.device)
+    if server.reserved[hello.machine] then return refuse("Machine identity reserved after revocation") end
     if not device or device.machine and device.machine ~= hello.machine then
       return refuse("device " .. tostring(client.device) .. " offered another Machine")
     end

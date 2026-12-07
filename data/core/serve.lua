@@ -135,8 +135,8 @@ end
 local function write_file(path, text)
   local temporary = path .. ".tmp" .. system.get_process_id()
   local file = assert(io.open(temporary, "wb"))
-  file:write(text)
-  file:close()
+  assert(file:write(text))
+  assert(file:close())
   assert(system.replace_file(temporary, path))
 end
 
@@ -155,14 +155,16 @@ end
 -- Paired devices stay in USERDIR. The file keeps the hash of each device's token, not the token.
 local function load_devices(path)
   local file = io.open(path, "rb")
-  if not file then return {} end
+  if not file then return {}, {} end
   local ok, found = pcall(json.decode, file:read("*a") or "")
   file:close()
-  return ok and type(found) == "table" and type(found.devices) == "table" and found.devices or {}
+  assert(ok and type(found) == "table" and type(found.devices) == "table", "Invalid Machine device registry")
+  assert(found.reserved == nil or type(found.reserved) == "table", "Invalid reserved Machine identities")
+  return found.devices, found.reserved or {}
 end
 
 local function save_devices()
-  write_file(server.devices_path, json.encode {version = 1, devices = server.devices})
+  write_file(server.devices_path, json.encode {version = 1, devices = server.devices, reserved = server.reserved})
 end
 
 local function find_device(id)
@@ -191,6 +193,10 @@ local function pair_device(params)
     name = type(params.name) == "string" and params.name ~= "" and params.name:sub(1, MAX_NAME) or "Device",
     token = machine.content_version(token)}
   server.devices[#server.devices + 1] = device
+  if pairing.replace then
+    device.machine = pairing.replace
+    server.reserved[pairing.replace] = nil
+  end
   save_devices()
   log("Machine server paired device %s with %s access", device.id, device.level)
   return device, token
@@ -611,11 +617,14 @@ end
 
 -- `pairing.start {level}` makes a new pairing code. It replaces an earlier code.
 local function start_pairing(client, id, params)
+  if params.replace ~= nil and (client.device or params.level ~= "full" or not server.reserved[params.replace]) then
+    return fail(client, id, "forbidden", "Only the owner can pair a replacement for a revoked Machine")
+  end
   if params.level ~= "view" and params.level ~= "full" then
     return fail(client, id, "invalid_request", "The level must be view or full")
   end
   local code = string.format("%06d", tonumber(net.random_token():sub(1, 8), 16) % 1000000)
-  server.pairing = {code = code, level = params.level, attempts = 0, expires = system.get_time() + PAIRING_TIME}
+  server.pairing = {code = code, level = params.level, replace = params.replace, attempts = 0, expires = system.get_time() + PAIRING_TIME}
   log("Machine server started pairing for %s access", params.level)
   reply(client, id, {result = {code = code, expires_in = PAIRING_TIME}})
 end
@@ -655,16 +664,17 @@ local function list_devices(client, id)
   local devices = {}
   for _, device in ipairs(server.devices) do
     devices[#devices + 1] = {id = device.id, name = device.name, level = device.level, paired = device.paired,
-      work = device.work and device.work.machine or nil}
+      work = device.work and device.work.machine or nil, machine = device.machine}
   end
   reply(client, id, {result = {devices = devices}})
 end
 
 -- `devices.revoke {device}` removes the device and closes its connections at once.
 local function revoke_device(client, id, params)
-  local _, index = find_device(params.device)
+  local device, index = find_device(params.device)
   if not index then return fail(client, id, "unknown_device", "This Machine has no such device") end
   table.remove(server.devices, index)
+  if device.machine then server.reserved[device.machine] = true end
   save_devices()
   for _, other in ipairs(server.clients) do
     if other.device == params.device and other ~= client then other.dead = true end
@@ -874,7 +884,7 @@ local function start(listed)
   for _, name in ipairs({"machine", "machines", "control", "storage" .. PATHSEP .. "ws"}) do
     server.private[#server.private + 1] = assert(resolved_disk(user .. PATHSEP .. name), "Cannot resolve credential folder")
   end
-  server.devices = load_devices(server.devices_path)
+  server.devices, server.reserved = load_devices(server.devices_path)
   server.tls = load_tls(directory)
   local file = io.open(sharing_path(), "rb")
   local ok, sharing = pcall(json.decode, file and file:read("*a") or "")

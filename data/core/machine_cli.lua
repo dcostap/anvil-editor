@@ -11,6 +11,7 @@ local USAGE = [[
 Usage: anvil machine <command>
 
   code full|view   Make a pairing code for a new device, with Full control or View access
+  code full <id>   Pair a replacement for a revoked Machine ID, including its existing sessions
   devices          List the paired devices
   revoke <device>  Remove a device and close its connections
   lan on|off       Share this PC on the local network, or stop
@@ -73,7 +74,7 @@ function core.init()
     local found = read_discovery()
     local client = connect(found.port)
     call(client, "hello", {protocol = PROTOCOL, token = found.token})
-    local result = call(client, "pairing.start", {level = argument})
+    local result = call(client, "pairing.start", {level = argument, replace = ARGS[5]})
     io.stdout:write(string.format("Pairing code: %s\nAccess: %s\nPort: %d\nThe code works one time, for %d minutes.\n",
       result.code, argument == "full" and "Full control" or "View", found.port, math.floor(result.expires_in / 60)))
   elseif name == "devices" then
@@ -84,7 +85,7 @@ function core.init()
     if #devices == 0 then io.stdout:write("No paired devices.\n") end
     for _, device in ipairs(devices) do
       io.stdout:write(string.format("%s  %-4s  %s  %s\n", device.id, device.level,
-        os.date("%Y-%m-%d", device.paired), device.name))
+        os.date("%Y-%m-%d", device.paired), device.name .. (device.machine and "  Machine " .. device.machine or "")))
     end
   elseif name == "revoke" and argument then
     local found = read_discovery()

@@ -62,6 +62,7 @@ test.describe("Machines Dialog", function()
     if open then open:close() end
     context.owner:close()
     machine_server.stop(context.server)
+    machine_server.stop(context.other)
     for _, path in ipairs({ context.project, USERDIR .. PATHSEP .. "machine", USERDIR .. PATHSEP .. "machines" }) do
       if system.get_file_info(path) then test.ok(test.remove_tree(path)) end
     end
@@ -216,5 +217,28 @@ test.describe("Machines Dialog", function()
     test.equal(#MachineClient.records(), 0)
     local _, listed = call(context.owner, "devices.list", {})
     test.equal(#listed.devices, 0)
+  end)
+
+  test.it("grants and removes Work Permission without forgetting the paired Machine", function(context)
+    local user = context.project .. PATHSEP .. "host"
+    test.ok(common.mkdirp(user))
+    local discovery
+    context.other, discovery = machine_server.start(user, {})
+    local owner = MachineClient.new(machine_server.discovery_path(user))
+    local _, pairing = call(owner, "pairing.start", {level = "full"})
+    owner:close()
+    local paired, failure
+    MachineClient.pair("127.0.0.1", discovery.port, pairing.code, "Laptop", function(err) paired, failure = true, err end)
+    wait_until(function() return paired end, "The laptop did not pair")
+    test.is_nil(failure)
+    local open = open_dialog("machine:manage")
+    open.machine_list:select(1)
+    wait_until(function() return open.work_button and open.work_button.enabled end, "No Work Permission action")
+    open.work_button:activate()
+    wait_until(function() return open.device_list.rows[1] and open.device_list.rows[1].work == discovery.machine end,
+      "The permission was not granted")
+    open.work_button:activate()
+    wait_until(function() return #open.device_list.rows == 0 end, "The permission was not removed")
+    test.equal(open.machine_list:selected_row().machine, discovery.machine)
   end)
 end)
