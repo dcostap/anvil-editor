@@ -171,9 +171,13 @@ function terminal.new(server)
   end
   server.sessions_by_project = scan
 
+  -- While the watch runs, `watched` is its scan after the last change in the session folder. Each answered Client
+  -- sends its wait again at once, and the watch scan answers all of them.
+  local watched
+
   -- `projects` is a scan of all Projects, so one scan can answer each waiting Project.
   local function sessions_of(root, projects)
-    return (projects or scan(root))[common.path_compare_key(root)] or {}
+    return (projects or watched or scan(root))[common.path_compare_key(root)] or {}
   end
 
   -- Each Project's last list gets a new revision when it changes. A waiting list request is answered when its
@@ -220,6 +224,7 @@ function terminal.new(server)
         if dirwatch:check(function() end) or first then
           first = false
           local states, projects = {}, scan()
+          watched = projects
           for i = #waiters, 1, -1 do
             local waiter = waiters[i]
             states[waiter.root] = states[waiter.root] or current(waiter.root, projects)
@@ -231,6 +236,7 @@ function terminal.new(server)
         end
         coroutine.yield(0.25)
       end
+      watched = nil
       dirwatch:unwatch(directory)
       dirwatch:unwatch(snoozes)
       watching = false
