@@ -268,6 +268,9 @@ function MachineClient:connect()
   if self.pinned and not (found.pin and #found.pin == 64 and found.pin:match("^%x+$")) then
     return self:fail("The Machine's record has no TLS certificate")
   end
+  if type(self.pinned) == "string" and self.pinned ~= found.pin then
+    return self:fail("The Machine certificate has changed. Renew its Work Permission.")
+  end
   local socket
   -- One deadline covers the connect and the `hello` reply. A forwarder can accept a connection
   -- that no server answers.

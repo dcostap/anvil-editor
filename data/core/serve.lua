@@ -154,8 +154,9 @@ end
 
 -- Paired devices stay in USERDIR. The file keeps the hash of each device's token, not the token.
 local function load_devices(path)
-  local file = io.open(path, "rb")
-  if not file then return {}, {} end
+  local file, err, errno = io.open(path, "rb")
+  if not file and errno == 2 then return {}, {} end -- ENOENT on Windows and POSIX.
+  assert(file, err)
   local ok, found = pcall(json.decode, file:read("*a") or "")
   file:close()
   assert(ok and type(found) == "table" and type(found.devices) == "table", "Invalid Machine device registry")
@@ -207,14 +208,15 @@ end
 
 -- Returns the access level, the device and a new device's token. Returns nil and an error code
 -- when the credentials are not valid.
-local function log_in(params)
+local function log_in(params, reverse_device)
   if params.pair ~= nil then
     local device, token = pair_device(params)
     if not device then return nil, token end
     return device.level, device, token
   elseif params.device ~= nil then
     local device = find_device(params.device)
-    if device and type(params.token) == "string" and machine.content_version(params.token) == device.token then
+    if device and (not device.work or device.id == reverse_device) and type(params.token) == "string"
+        and machine.content_version(params.token) == device.token then
       return device.level, device
     end
   elseif params.token == server.token then
@@ -723,7 +725,7 @@ local function handle(client, id, body, bytes)
       return fail(client, id, "protocol", "This Machine uses another protocol version", {protocol = PROTOCOL})
     end
     local level, device, token
-    if reverse.check_hello(client, params) then level, device, token = log_in(params) end
+    if reverse.check_hello(client, params) then level, device, token = log_in(params, client.reverse) end
     if not level then
       client.closing = true
       if device == "save_failed" then return fail(client, id, device, "Cannot save device registry") end

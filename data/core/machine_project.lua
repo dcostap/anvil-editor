@@ -148,7 +148,8 @@ function machine_project.work_machines()
       if record then
         local read, found = pcall(require("core.json").decode, record:read("*a") or "")
         record:close()
-        if read and type(found) == "table" and found.machine == machine and found.level == "full" then
+        if read and type(found) == "table" and found.machine == machine and found.level == "full"
+            and type(found.pin) == "string" and device.work.pin == found.pin then
           ids[#ids + 1] = machine
         end
       end

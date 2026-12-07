@@ -97,6 +97,9 @@ function M.new(ctx)
     if not record or record.machine ~= device.work.machine or not valid_pin(record.pin) then
       return nil, {code = "no_pin", message = "The Machine's record has no TLS certificate"}
     end
+    if device.work.pin ~= record.pin then
+      return nil, {code = "pin_changed", message = "Revoke the old Work Permission and grant a new one"}
+    end
     local token = machine.unprotect(from_hex(device.work.token))
     if not token then return nil, {code = "protect_failed", message = "Cannot read the Work Permission's token"} end
     local MachineClient = require "core.machine_client"
@@ -126,7 +129,7 @@ function M.new(ctx)
           outcome = added and {client = added} or {code = "too_many", message = "This server has too many Clients"}
         end)
       end
-    end, {pinned = true})
+    end, {pinned = device.work.pin})
     while not outcome and active() and system.get_time() < deadline do coroutine.yield(0.1) end
     client:close()
     if outcome and outcome.client then return outcome.client end
@@ -202,6 +205,9 @@ function M.new(ctx)
     end
     for _, device in ipairs(server.devices) do
       if device.work and device.work.machine == record.machine then
+        if device.work.pin ~= record.pin then
+          return fail(client, id, "pin_changed", "Revoke the old Work Permission and grant a new one")
+        end
         dial(device.id)
         return reply(client, id, {result = {on = true, machine = record.machine, device = device.id, name = device.name}})
       end
@@ -210,7 +216,7 @@ function M.new(ctx)
     local protected, err = machine.protect(token)
     if not protected then return fail(client, id, "protect_failed", tostring(err)) end
     local device = {id = net.random_token():sub(1, 16), level = "full", paired = os.time(), name = record.host,
-      token = machine.content_version(token), work = {machine = record.machine, token = to_hex(protected)}}
+      token = machine.content_version(token), work = {machine = record.machine, pin = record.pin, token = to_hex(protected)}}
     local devices = require("core.common").merge(server.devices)
     devices[#devices + 1] = device
     if not pcall(ctx.save_devices, devices) then return fail(client, id, "save_failed", "Cannot save Work Permission") end

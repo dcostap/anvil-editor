@@ -254,6 +254,32 @@ test.describe("Reverse Dial", function()
     test.equal(#devices.devices, 0)
   end)
 
+  test.it("does not transfer a grant to a changed certificate", function(context)
+    local host = context.main_discovery.machine
+    test.is_nil(call(context.laptop_owner, "work.set", {machine = host, on = true}))
+    local path = context.laptop_user .. PATHSEP .. "machines" .. PATHSEP .. host .. ".json"
+    local file = assert(io.open(path, "rb"))
+    local record = json.decode(file:read("*a")); file:close()
+    record.pin = string.rep("0", 64)
+    write_file(path, json.encode(record))
+    test.equal((call(context.laptop_owner, "work.set", {machine = host, on = true})).code, "pin_changed")
+    test.is_nil(call(context.laptop_owner, "work.set", {machine = host, on = false}))
+    test.is_nil(call(context.laptop_owner, "work.set", {machine = host, on = true}))
+  end)
+
+  test.it("does not start with an unreadable device registry", function(context)
+    machine_server.stop(context.main)
+    local path = context.main_user .. PATHSEP .. "machine" .. PATHSEP .. "devices.json"
+    test.ok(os.remove(path))
+    test.ok(common.mkdirp(path))
+    local discovery = machine_server.discovery_path(context.main_user)
+    os.remove(discovery)
+    context.main = machine_server.spawn(context.main_user, {})
+    wait_until(function() return not context.main:running() or system.get_file_info(discovery) end, "Server did not settle")
+    test.not_ok(context.main:running(), "Server accepted an unreadable registry")
+    test.is_nil(system.get_file_info(discovery))
+  end)
+
   test.it("gives each Client on the main PC its own connection to the laptop", function(context)
     call(context.laptop_owner, "work.set", {machine = context.main_discovery.machine, on = true})
     wait_until(function() return system.get_file_info(context.relay_file) ~= nil end, "The laptop did not dial")

@@ -264,7 +264,7 @@ function MachineDialog:update_buttons()
   local machine = self.machine_list:selected_row()
   self.devices_group.visible = #self.device_list.rows > 0
   self.open_button.enabled = machine and self.clients[machine.machine].state == "ready" or false
-  self.forget_button.enabled = machine ~= nil and not machine.reverse
+  self.forget_button.enabled = ready and machine ~= nil and not machine.reverse
   local supported = false
   for _, feature in ipairs(self.owner and self.owner.features or {}) do supported = supported or feature == "work.set" end
   self.work_row.visible = supported and machine and machine.pinned or false
@@ -485,18 +485,21 @@ end
 function MachineDialog:forget()
   local record = self.machine_list:selected_row()
   -- A Machine that dialed this PC has no record here. Its Work Permission ends on that Machine.
-  if not record or record.reverse then return false end
+  if not record or record.reverse or not self.owner or self.owner.state ~= "ready" then return false end
   local client = self.clients[record.machine]
   local function done()
     MachineClient.forget(record.machine)
     self:refresh_machines()
     if self.page == "others" then self:show_page("others") end
   end
-  if client and client.state == "ready" and client.level == "full" then
-    client:request("devices.revoke", { device = record.device }, nil, done)
-  else
-    done()
-  end
+  self.owner:request("work.set", {machine = record.machine, on = false}, nil, function(err)
+    if err then return core.error("Cannot forget Machine: %s", err.message or err.code) end
+    if client and client.state == "ready" and client.level == "full" then
+      client:request("devices.revoke", { device = record.device }, nil, done)
+    else
+      done()
+    end
+  end)
   return true
 end
 

@@ -128,7 +128,7 @@ A request whose reply did not arrive fails with `disconnected`: the Machine can 
 
 On the Project's Machine, `work.set {machine, on}`, with a Boolean `on`, gives or removes a Work Permission for a paired Machine, by Machine ID or host. Only the local owner can call it. `anvil machine work <machine> on|off` calls it. The Machine's record must have a TLS pin.
 
-A Work Permission is a device in `devices.json` with Full control and `work = {machine, token}`. The token is protected with `machine.protect`. `devices.list` reports the Machine as `work`. `devices.revoke` removes the permission like any device.
+A Work Permission is a device in `devices.json` with Full control and `work = {machine, pin, token}`. The token is protected with `machine.protect`. Each Reverse Dial checks the certificate pin saved by **Allow**. If the certificate changes, or an older grant has no saved pin, revoke the grant and allow the Machine again. Forget removes the local grant before removing the paired Machine. `devices.list` reports the Machine as `work`.
 
 In the Machines Dialog, select a pinned paired Machine and use **Work Permission** to grant or revoke access. This choice does not change ordinary pairing. On the Pi Machine, `anvil machine devices` shows the Machine ID beside each bound device. Revoking that device reserves its Machine ID across server restarts. To re-pair, the Pi Machine's owner must issue `anvil machine code full <revoked-machine-id>`. Enter the replacement code on the intended Project Machine. A normal code does not transfer the identity or its sessions.
 
