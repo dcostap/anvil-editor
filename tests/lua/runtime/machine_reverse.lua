@@ -117,7 +117,7 @@ test.describe("Reverse Dial", function()
       return {opened = args.path}
     end
     context.editor = require("core.control_server").open(control)
-    write_file(context.laptop_user .. "/control/1.json", json.encode {version = 1, project = context.project,
+    write_file(context.laptop_user .. PATHSEP .. "control" .. PATHSEP .. "1.json", json.encode {version = 1, project = context.project,
       executable = EXEFILE, url = context.editor.url, token = context.editor.token,
       pid = system.get_process_id(), created = system.get_process_creation_time()})
     require("core").add_thread(function()
