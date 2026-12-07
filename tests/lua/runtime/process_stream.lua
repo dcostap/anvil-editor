@@ -1,3 +1,4 @@
+local common = require "core.common"
 local core = require "core"
 local test = require "core.test"
 local process_stream = require "core.process_stream"
@@ -133,6 +134,47 @@ test.describe("process stream", function()
     local deadline = system.get_time() + 5
     while not worker_finished and system.get_time() < deadline do coroutine.yield(0.01) end
     test.ok(worker_finished, "the fake worker did not finish after cancellation returned")
+  end)
+
+  test.it("with kill_tree, a cancel stops a child that keeps stdout open after its parent ended", function()
+    test.skip_if(PLATFORM ~= "Windows", "POSIX process groups hold the children")
+    local folder = USERDIR .. PATHSEP .. "process-tree-" .. math.floor(system.get_time() * 1000) % 1000000
+    test.ok(common.mkdirp(folder))
+    local beat = folder .. PATHSEP .. "beat"
+    -- The child writes a new count to `beat` until it stops.
+    local child = ("local n = 0 while true do n = n + 1 local f = io.open(%q, 'wb') if f then f:write(n) f:close() end "
+      .. "system.sleep(0.05) end"):format(beat)
+    local parent = ("process.start({%q, 'run', '-e', %q}, {detach = true, stdin = process.REDIRECT_DISCARD, "
+      .. "stdout = process.REDIRECT_PARENT, stderr = process.REDIRECT_DISCARD}) io.stdout:write('started\\n') "
+      .. "io.stdout:flush()"):format(EXEFILE, child)
+    local stream = test.not_nil(process_stream.start(lua_command(parent), { kill_tree = true }))
+    local function count()
+      local f = io.open(beat, "rb")
+      local text = f and f:read("*a")
+      if f then f:close() end
+      return text
+    end
+    local function wait(predicate, message)
+      local deadline = system.get_time() + 10
+      while not predicate() do
+        if system.get_time() > deadline then test.fail(message) end
+        coroutine.yield(0.05)
+      end
+    end
+    wait(function() return next_line(stream) == "started" end, "The parent did not start the child")
+    wait(function() return count() ~= nil end, "The child did not start")
+    -- The child holds the parent's stdout, so the stream does not end.
+    local before = count()
+    wait(function() return count() ~= before end, "The child does not run")
+    test.not_ok(stream.done, "The stream ended while the child holds stdout")
+    stream:cancel()
+    local last, same_since = nil, system.get_time()
+    wait(function()
+      local now = count()
+      if now ~= last then last, same_since = now, system.get_time() end
+      return system.get_time() - same_since > 0.5
+    end, "The child still runs after the cancel")
+    test.ok(test.remove_tree(folder))
   end)
 
   test.it("cancels a running process stream", function()

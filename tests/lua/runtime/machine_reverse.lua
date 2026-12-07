@@ -104,6 +104,32 @@ test.describe("Reverse Dial", function()
     test.equal(layout_err and layout_err.code, "not_ready")
   end)
 
+  test.it("runs a command on the laptop in a Project folder", function(context)
+    call(context.laptop_owner, "work.set", {machine = context.main_discovery.machine, on = true})
+    wait_until(function() return system.get_file_info(context.relay_file) ~= nil end, "The laptop did not dial")
+    local laptop = context.client(context.relay_file)
+    wait_ready(laptop)
+    local err, started = call(laptop, "exec.start", {cwd = context.project,
+      command = "echo to-error >&2; cat notes.md; echo made > made.txt; exit 3"})
+    test.is_nil(err)
+    local output, result = ""
+    repeat
+      local read_err, bytes
+      read_err, result, bytes = call(laptop, "exec.read", {id = started.id})
+      test.is_nil(read_err)
+      output = output .. (bytes or "")
+    until result.done
+    test.equal(result.code, 3)
+    test.ok(output:find("to-error", 1, true), output)
+    test.ok(output:find("Laptop copy", 1, true), output)
+    local store = context.store .. PATHSEP .. context.project:gsub("^(%a):", "%1")
+    test.not_nil(system.get_file_info(store .. PATHSEP .. "made.txt"), "The command did not run in the laptop's folder")
+
+    -- A folder outside the laptop's Projects is refused.
+    local outside = call(laptop, "exec.start", {cwd = context.root, command = "echo no"})
+    test.equal(outside and outside.code, "outside_project")
+  end)
+
   test.it("ends the link when the laptop removes the Work Permission", function(context)
     call(context.laptop_owner, "work.set", {machine = context.main_discovery.machine, on = true})
     wait_until(function() return system.get_file_info(context.relay_file) ~= nil end, "The laptop did not dial")

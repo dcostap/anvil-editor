@@ -201,11 +201,9 @@ function M.run(index, opts)
   if not view and terminal.session_available(slot.session_id) then
     if not save_modified_buffers(def) then return false end
     -- Keep the current View until the session is ready and all saves succeed.
-    view = terminal.open {
-      session_id = slot.session_id, focus = false,
-      placement = "new", preserve_focus = true,
-      reason = "quick-command",
-    }
+    view = terminal.open_session(slot.session_id, {
+      focus = false, placement = "new", preserve_focus = true, reason = "quick-command",
+    })
   end
   if not view then
     core.warn("Quick Command %s did not run: its terminal was closed. Set it again from a terminal.", def.label)

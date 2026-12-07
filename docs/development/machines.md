@@ -140,6 +140,27 @@ While a Machine has links, the server keeps `USERDIR/machine/reverse/<Machine ID
 
 Run `runtime/machine_reverse.lua` after changes.
 
+### Commands and Device Tools
+
+`core.serve_exec` runs a command for a Pi on another Machine. All three methods need Full control:
+
+- `exec.start {cwd, command}` checks `cwd` like a file path. The folder must exist in one of the Projects. The method starts Git Bash with `exec 2>&1` before the command, so standard error goes into the output. Windows finds Git Bash only under the Program Files folders, never on the PATH, because Windows' own `bash.exe` starts WSL. The method gives an `id`. The folder is only where the command starts, not a limit: the command has the rights of this PC's user, like a Terminal.
+- `exec.read {id}` waits for output. The reply carries at most 1 MiB in its bytes. The last reply has `done = true`, the exit `code` and an `error`. A second waiting read gets `busy`.
+- `exec.cancel {id}` stops the command.
+
+At most 8 commands run at the same time, on their own worker pool, so they never stop a search. A new command gets `busy` when 8 run. A command stops when its Client closes, or when the Client sends no read for 60 seconds after the last reply. A finished command keeps its last output until a read takes it. Commands start with `process.start {kill_tree = true}`. On Windows the command and its children are in a Job Object, so a stop also ends a child that keeps the output open after the shell ended. On POSIX the process group does this.
+
+`data/tools/agent-sessions/pi-device.cjs` gives a Pi the Device Tools `device_read`, `device_write`, `device_edit`, `device_bash` and `device_search` when `ANVIL_TERMINAL_PROJECT` is the key of a Project on another Machine. `pi.cjs` loads it; `ANVIL_PI_DEVICE=0` turns it off.
+
+- The tools connect only through the Reverse Dial file, never through a paired record, so the end of the Work Permission stops them. `hello` sends the Machine ID from the key as `relay`, and the reply must name that Machine.
+- Paths use the form of the other Machine, from its `hello`. A relative path starts at the Project's folder. On Windows a drive-relative or root-relative path is refused.
+- Writes send the version of the last read as `base`. A lost answer fails the tool with a message that the other Machine can have done the request. The tools never send a write or a command again.
+- `device_edit` refuses a file that is not UTF-8. It keeps the BOM, and it gives old and new text the line ends of the file.
+- Reads give at most 2000 lines and 50 KiB. Commands give their last 2000 lines.
+- Before each turn, the extension adds the Project, the rule for the tools and the Project folder's `AGENTS.md` to the system prompt.
+
+Run `runtime/machine_reverse.lua`, `runtime/process_stream.lua` and `node --test tests/pi-device.test.cjs` after changes.
+
 ### File access and the Machine guard
 
 `core.fs` holds the Project content of a Project process. `fs.use_machine(discovery, roots)` makes the process use a Machine. `roots` lists the Project's paths.

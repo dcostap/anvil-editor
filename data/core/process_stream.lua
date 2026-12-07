@@ -32,7 +32,8 @@ local function ack_channel_name()
 end
 
 ---Start `command` in a worker.
----Options: `cwd`, `stderr = true` to capture stderr, `window_bytes`.
+---Options: `cwd`, `stderr = true` to capture stderr, `window_bytes`, `kill_tree = true` to stop the process's
+---children too when the stream is cancelled, and `pool`, a worker pool for streams that can run for a long time.
 ---Returns a stream, or nil and an error when the worker pool rejects the job.
 function process_stream.start(command, options)
   options = options or {}
@@ -60,7 +61,7 @@ function process_stream.start(command, options)
       tostring(self.handle and self.handle.id), tostring(code), tostring(err))
   end
 
-  local handle, err = pool():submit {
+  local handle, err = (options.pool or pool()):submit {
     kind = "process_stream",
     payload = {
       command = command,
@@ -68,6 +69,7 @@ function process_stream.start(command, options)
       stderr = options.stderr and "pipe" or "discard",
       ack_channel = ack_name,
       window_bytes = options.window_bytes,
+      kill_tree = options.kill_tree,
     },
     on_result = function(message)
       if self.cancelled then return end
@@ -123,6 +125,23 @@ end
 
 function Stream:read_line()
   return self:read_until("\n")
+end
+
+---Return up to `max` stdout bytes received since the previous read, or nil when none arrived. Output that stops in
+---the middle of a line still arrives. The rest waits for the next read.
+function Stream:read_available(max)
+  if #self.parts == 0 and self.pos > #self.buffer then return nil end
+  local received = table.concat(self.parts)
+  self.parts = {}
+  if received ~= "" and not self.done and self.ack then self.ack:push(#received) end
+  local text = self.buffer:sub(self.pos) .. received
+  self.buffer, self.pos = "", 1
+  if max and #text > max then
+    self.buffer, self.pos = text, max + 1
+    return text:sub(1, max)
+  end
+  if text == "" then return nil end
+  return text
 end
 
 ---Return the stderr text received since the previous call.

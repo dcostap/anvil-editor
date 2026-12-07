@@ -78,6 +78,8 @@ test.describe("Terminal on a Machine", function()
 
   test.after_each(function(context)
     close_views(context)
+    -- The work folder of a shell on this PC is outside the test folder.
+    if context.work then common.rm(context.work, true) end
     panes.reset_for_tests()
     fs.use_local()
     if context.projects then core.projects = context.projects end
@@ -637,6 +639,71 @@ test.describe("Terminal on a Machine", function()
     wait_text(view, "ANVIL_ECHO_READY:project")
     test.ok(view.session_id and view.session_id ~= gone)
     test.equal(view:get_state().session_id, view.session_id)
+  end)
+
+  -- New Pi on This PC: the Project is on another Machine, and the shell runs here in a work folder.
+  test.it("runs a shell on this PC for the Project on another Machine, with the Project key", function(context)
+    local machine_project = require "core.machine_project"
+    local id_file = USERDIR .. PATHSEP .. "machine" .. PATHSEP .. "id"
+    local made_id = not machine_project.own_id()
+    if made_id then
+      common.mkdirp(USERDIR .. PATHSEP .. "machine")
+      local file = assert(io.open(id_file, "wb"))
+      file:write(string.rep("b", 32))
+      file:close()
+    end
+    local own, key = machine_project.own_id(), machine_project.key(string.rep("a", 32), context.project)
+    local previous = machine_project.current
+    machine_project.current = key
+    local function local_project(id)
+      local text = require("terminal_native").read_session_record(id)
+      local loaded, record = pcall(load(text or "", "=record", "t", {}))
+      return loaded and type(record) == "table" and record.project_path or nil
+    end
+    local ok, err = pcall(function()
+      local view = open(context, { host = own, shell = ECHO_SHELL })
+      context.work = view.launch_options.cwd
+      wait_text(view, "ANVIL_ECHO_READY:")
+      -- The View runs Pi in its new shell.
+      wait_text(view, "ECHO:pi")
+      test.equal(view.host, own)
+      local id = view.session_id
+      test.equal(local_project(id), key, "This PC's record must name the Project key")
+      test.is_nil(machine_record(context, id), "The Machine has a record of this PC's session")
+      test.not_ok(text_of(view):find("ANVIL_ECHO_READY:project", 1, true), "The shell started in the Project's folder")
+      test.ok(view:get_name():find("Runs on This PC", 1, true), view:get_name())
+      test.ok(view:move_refusal(), "The View can move to another Project")
+
+      -- The View stays out of the Machine's layout, and a drop types this PC's path.
+      local pane = assert(panes.create { focus = false, factory = function() return view end })
+      for _, group in ipairs(require("core.shared_layout").capture(context.project).groups) do
+        test.not_ok(common.serialize(group):find(id, 1, true), "The layout lists this PC's Terminal")
+      end
+      test.is_nil(pane.shared_id)
+      local source = context.root .. PATHSEP .. "here.txt"
+      local file = assert(io.open(source, "wb"))
+      file:write("x")
+      file:close()
+      test.ok(view:on_drop({ files = { source }, text = "" }))
+      test.ok(view:write_input("\r"))
+      wait_until(view, function()
+        local flat = text_of(view):gsub("[\r\n]", "")
+        return flat:find("ECHO:" .. source, 1, true) or flat:find("ECHO:\"" .. source, 1, true)
+      end, "The shell did not read this PC's path:\n" .. text_of(view))
+      test.not_ok(text_of(view):find("anvil-pastes", 1, true), "The drop went to the Machine")
+
+      -- The Workspace and the Sidebar keep the host.
+      test.equal(view:get_state().host, own)
+      view:detach_session()
+      local opened = assert(terminal.open_session(id))
+      context.views[#context.views + 1] = opened
+      test.equal(opened.host, own)
+      wait_text(opened, "ECHO:")
+      test.equal(local_project(id), key, "A claim wrote another Project over the key")
+    end)
+    machine_project.current = previous
+    if made_id then os.remove(id_file) end
+    if not ok then error(err, 0) end
   end)
 
   test.it("shows why the Machine did not start the shell", function(context)

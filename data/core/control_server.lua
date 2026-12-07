@@ -464,7 +464,10 @@ function M:hub_tool(client, request, args, name, tool_result, control, external_
   if agents_methods[name] then
     local sender = name == "agent_send" and control and control:sender(client.caller, args.from_agent) or nil
     local machine, path = projects.parse(project)
-    if machine then
+    -- A Pi that runs on this PC for a Project on another Machine has its Control here. Without `project`, its
+    -- agent operations stay on this PC.
+    local hosted = args.project == nil and hub.project_of(client.caller) == project
+    if machine and not hosted then
       -- Another Machine keeps its own agents. A reply comes back on the same route.
       sender_project = path
       route = function(query, done, cancelled)

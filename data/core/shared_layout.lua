@@ -7,9 +7,10 @@ local fs = require "core.fs"
 local M = {}
 local function fingerprint(state) return common.serialize(state, {sort = true}) end
 
+-- A Terminal whose host is not the Project's Machine stays local to each PC.
 local function contents(v, root)
   local item
-  if v.terminal_view and v.session_id then item = {terminal=v.session_id}
+  if v.terminal_view and v.session_id and not v.host then item = {terminal=v.session_id}
   elseif v:is(Editor) and v.buffer.abs_filename and common.path_belongs_to(v.buffer.abs_filename, root) then
     item = {file=common.relative_path(root,v.buffer.abs_filename)}
   end
@@ -130,6 +131,7 @@ function M.apply(root, state)
         for _, v in ipairs(panes.views(p)) do
           if v.buffer and v.buffer.is_dirty and v.buffer:is_dirty() then return false,"unsaved edits" end
           if not v:is(Editor) and not v.terminal_view and v.can_close then return false,"local View in Pane history" end
+          if v.terminal_view and v.host then return false,"local View in Pane history" end
         end
         obsolete[#obsolete+1] = p
       end

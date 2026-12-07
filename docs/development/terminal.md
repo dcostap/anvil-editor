@@ -182,6 +182,22 @@ Only hosts that write `movable = true` in their record accept the message. Older
 
 Run `ui/pane_transfer.lua`, `ui/sidebar_view.lua` and the `launch-terminal-move` shell probe after changes.
 
+## A Terminal on this PC for a Project on another Machine
+
+A Terminal View has an optional `host`: the Machine ID where its session runs. Without it, the session runs on the Project's Machine. **New Pi on This PC** (`terminal:open_pi_on_this_pc`) sets the host to this PC in a Project on another Machine. The command shows only while that Machine's Reverse Dial file exists. See [Pi from another Machine](../pi-from-another-machine.md#sessions-and-panes).
+
+- The session is a normal local session. Its record and `ANVIL_TERMINAL_PROJECT` name the Project key, such as `anvil-machine://<id>/C:\notes`, in every path: launch, attach, claim, reattach and revival. `pi-device.cjs` reads the key and gives Pi Device Tools.
+- The shell starts in the work folder `USERDIR/machine/work/<hash of the key>`, never in the Project's folder. Replacement and revival start there too, not in the shell's last folder.
+- The View runs Pi. A new shell that replaces its session starts Pi again. A revival without a Pi conversation to resume starts a new Pi.
+- Its file links do not open, also in Terminal Text: they name this PC's files, and the Project reads the other Machine. Web links open.
+- `TerminalView:shell_machine()` decides where shell operations go. Drops, image paste and the right-click clipboard stay on this PC.
+- The Workspace saves the host. Duplicate, Snooze wake and the Sidebar keep it. The Sidebar opens a local record whose Project is the key with this host.
+- The View takes no prepared session. It cannot move to another Project. It stays out of the shared layout (`core.shared_layout`).
+- Its name ends with **Runs on This PC**.
+- Agent operations without `project` from its Pi stay on this PC (`core.control_server`).
+
+Run `ui/machine_terminal.lua` after changes.
+
 ## Revival and Windows shutdown
 
 A revived Terminal Session types the interrupted command at its new prompt. It does not press Enter. The PowerShell integration sends the submitted line as `cmdline_url` in the OSC 133 C mark.

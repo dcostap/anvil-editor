@@ -15,7 +15,8 @@ package.loaded.core = core
 local PROTOCOL = 1
 local FEATURES = {"projects.list", "files.list", "files.changes", "files.stat", "files.list_dir", "files.mkdir", "files.move", "files.copy", "files.delete", "search.start", "search.read", "search.cancel", "files.read", "files.write", "files.save_result", "files.put_temp", "clipboard.set", "pairing.start", "devices.list", "devices.revoke", "sharing.get", "sharing.set"}
 -- Terminal hosts use ConPTY, so only a Windows Machine has Terminal Sessions.
-local SERVICES = {"core.serve_files", "core.serve_search", "core.serve_layout", "core.serve_external", "core.serve_ports"}
+local SERVICES = {"core.serve_files", "core.serve_search", "core.serve_layout", "core.serve_external", "core.serve_ports",
+  "core.serve_exec"}
 FEATURES[#FEATURES + 1] = "projects.paths"
 for _, name in ipairs({"external.register", "external.list", "external.read", "external.post", "chat.read", "chat.recipients", "chat.send", "chat.reply"}) do
   FEATURES[#FEATURES + 1] = name
@@ -24,6 +25,9 @@ FEATURES[#FEATURES + 1] = "layout.get"
 FEATURES[#FEATURES + 1] = "layout.set"
 FEATURES[#FEATURES + 1] = "work.set"
 FEATURES[#FEATURES + 1] = "reverse.offer"
+for _, name in ipairs({"exec.start", "exec.read", "exec.cancel"}) do
+  FEATURES[#FEATURES + 1] = name
+end
 for _, name in ipairs({"ports.open", "ports.read", "ports.write", "ports.close"}) do
   FEATURES[#FEATURES + 1] = name
 end
@@ -45,7 +49,8 @@ local FULL_CONTROL = {["layout.set"] = true, ["files.write"] = true, ["files.put
   ["terminal.start"] = true, ["pi.new"] = true, ["terminal.snooze"] = true, ["projects.fold"] = true, ["terminal.close"] = true, ["pi.models"] = true, ["pi.configure"] = true,
   ["pi.image"] = true, ["pi.compact"] = true, ["sharing.set"] = true, ["external.register"] = true, ["external.post"] = true, ["chat.read"] = true,
   ["chat.recipients"] = true, ["chat.send"] = true, ["chat.reply"] = true, ["ports.open"] = true, ["ports.read"] = true,
-  ["ports.write"] = true, ["ports.close"] = true, ["work.set"] = true}
+  ["ports.write"] = true, ["ports.close"] = true, ["work.set"] = true, ["exec.start"] = true, ["exec.read"] = true,
+  ["exec.cancel"] = true}
 -- Tailscale Serve and other forwarders need a port that stays the same across restarts.
 local DEFAULT_PORT, OWNER_CHECK_SECONDS = 7690, 1
 if PLATFORM == "Windows" then

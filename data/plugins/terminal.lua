@@ -9,6 +9,7 @@ local fs = require "core.fs"
 local ime = require "core.ime"
 local image_formats = require "core.image_formats"
 local keymap = require "core.keymap"
+local machine_project = require "core.machine_project"
 local panes = require "core.panes"
 local blocks = require "plugins.terminal.blocks"
 local TerminalFind = require "plugins.terminal.find"
@@ -193,18 +194,36 @@ local function start_directory(mode)
   return path
 end
 
-local function validated_terminal_directory(path)
+-- A View whose host is this PC runs its session here, also in a Project on another Machine. A Pi in it works on the
+-- Project's Machine through Device Tools. See docs/pi-from-another-machine.md.
+local function own_host(host)
+  return host ~= nil and fs.machine ~= nil and host == machine_project.own_id()
+end
+
+-- The shell's work folder on this PC for the Project `key` on another Machine. The sessions of one Project share it.
+local function work_folder(key)
+  local a, b = 0, 0
+  for i = 1, #key do
+    local byte = key:byte(i)
+    a, b = (a * 31 + byte) % 4294967296, (b * 131 + byte) % 4294967296
+  end
+  local path = USERDIR .. PATHSEP .. "machine" .. PATHSEP .. "work" .. PATHSEP .. string.format("%08x%08x", a, b)
+  common.mkdirp(path)
+  return path
+end
+
+-- A shell on a Machine has `remote` folders. This PC cannot check them.
+local function validated_terminal_directory(path, remote)
   if type(path) ~= "string" or path == "" or path:find("[%z%c]") then return nil end
   local local_path = path:match("^[A-Za-z]:[\\/]") ~= nil
     or path:match("^\\\\[^\\]+\\[^\\]+") ~= nil
   if not local_path then return nil end
-  -- A Project on a Machine runs its shells there. This PC cannot check the Machine's folders.
-  if fs.machine then return path end
+  if remote then return path end
   local info = system.get_file_info(path)
   return info and info.type == "dir" and path or nil
 end
 
-local function terminal_pwd(snapshot)
+local function terminal_pwd(snapshot, remote)
   local pwd = snapshot and snapshot.pwd
   if type(pwd) ~= "string" or pwd == "" then return nil end
   if pwd:find("[%z%c]") then return nil end
@@ -224,7 +243,7 @@ local function terminal_pwd(snapshot)
     pwd = pwd:gsub("%%(%x%x)", function(hex) return string.char(tonumber(hex, 16)) end)
   end
   if pwd == "" or pwd:find("[%z%c]") then return nil end
-  return validated_terminal_directory(pwd)
+  return validated_terminal_directory(pwd, remote)
 end
 
 ---@class plugins.terminal.view : core.view
@@ -361,8 +380,11 @@ function TerminalView:new(options)
   self:refresh_cell_metrics()
   self.cols, self.rows = 80, 24
   self.color_cache = {}
+  -- The Machine ID where the session runs. Without it, the session runs on the Project's Machine.
+  self.host = own_host(options.host) and options.host or nil
   self.launch_options = {
-    cwd = options.cwd or start_directory(options.cwd_mode or terminal_config.cwd_mode),
+    cwd = self.host and work_folder(common.path_compare_key(machine_project.current))
+      or options.cwd or start_directory(options.cwd_mode or terminal_config.cwd_mode),
     shell = options.shell or terminal_config.shell,
   }
   self.session_id = options.session_id
@@ -393,9 +415,9 @@ function TerminalView:start_session(options)
   native_options.cell_width, native_options.cell_height = self.native_cell_width, self.cell_height
   native_options.cwd, native_options.shell = self.launch_options.cwd, self.launch_options.shell
   native_options.scrollback_lines = terminal_config.scrollback_lines
-  native_options.project_path = project_path("project")
+  native_options.project_path = self:record_project_path()
   local record, record_error, inaccessible
-  if options.session_id and not fs.machine then
+  if options.session_id and not self:shell_machine() then
     record, record_error, inaccessible = session_record(options.session_id)
     if inaccessible then
       self.state, self.running, self.launch_error = "failed", false, record_error
@@ -434,7 +456,7 @@ function TerminalView:start_session(options)
   end
   if pi_command_sent then self.start_pi = nil end
   local start_error, transport_error
-  if fs.machine then
+  if self:shell_machine() then
     session, start_error = self:new_remote_session(native_options, options.session_id, options.restore)
   elseif not session then
     session, start_error, transport_error = native.new(native_options)
@@ -445,7 +467,8 @@ function TerminalView:start_session(options)
     core.log_quiet("Terminal Session %s attach rejected: %s", record.session_id, tostring(start_error))
     native_options.session_id, native_options.host_pid = nil, nil
     native_options.host_creation_time, native_options.pipe_name = nil, nil
-    native_options.cwd = validated_terminal_directory(record.cwd) or self.launch_options.cwd
+    -- A View whose host is this PC starts again in its work folder, not in the shell's last folder.
+    native_options.cwd = not self.host and validated_terminal_directory(record.cwd) or self.launch_options.cwd
     self.launch_options.cwd = native_options.cwd
     if transport_error == 1067 and system.get_file_info(record.snapshot_path) then
       native_options.revive_from, native_options.revive_session_id = record.snapshot_path, record.session_id
@@ -469,8 +492,10 @@ function TerminalView:start_session(options)
     core.log_quiet("Terminal session %d start failed: %s", self.log_id, self.launch_error)
     return
   end
+  -- A View whose host is this PC runs Pi. A new shell that replaces its session starts Pi again.
+  if self.host and not native_options.session_id and not native_options.revive_from then self.start_pi = true end
   self.session = session
-  self.existing_host = native_options.session_id ~= nil or (fs.machine ~= nil and options.session_id ~= nil)
+  self.existing_host = native_options.session_id ~= nil or (self:shell_machine() ~= nil and options.session_id ~= nil)
   -- A revived session keeps the activity time its host recorded.
   self.activity = record and tonumber(record.activity) or os.time()
   local attaching = session:stats().attach_count == 0
@@ -485,7 +510,18 @@ function TerminalView:start_session(options)
   core.log_quiet("Terminal session %d renders Block Elements from cell geometry", self.log_id)
 end
 
-function TerminalView:get_name()
+-- The Machine Client that runs this View's shell, or nil when the shell runs on this PC.
+function TerminalView:shell_machine()
+  return not self.host and fs.machine or nil
+end
+
+-- The Project in the session record. A View whose host is not the Project's Machine names it by its key, so the
+-- record and Pi keep the Project's Machine.
+function TerminalView:record_project_path()
+  return self.host and machine_project.current or project_path("project")
+end
+
+local function terminal_title(self)
   local title = self.deferred_title or sanitize_title(self.snapshot and self.snapshot.title)
   if self.state == "failed" then
     return title and title ~= "" and string.format("%s (failed)", title)
@@ -496,6 +532,11 @@ function TerminalView:get_name()
       or string.format("Terminal (%s)", status)
   end
   return title and title ~= "" and title or "Terminal"
+end
+
+function TerminalView:get_name()
+  local title = terminal_title(self)
+  return self.host and title .. " · Runs on This PC" or title
 end
 
 ---@class plugins.terminal.text_capture_view : core.textview
@@ -585,7 +626,10 @@ function TerminalTextCaptureView:new(source, capture)
     links = capture.links or {},
     title = terminal_title,
     root = capture.root or source and source:get_cwd(),
+    -- Links of a Terminal on this PC name this PC's files, which a Project on another Machine cannot open.
+    host = capture.host or source and source.host,
   }
+  self.host = capture.host
   TerminalTextCaptureView.super.new(self, {
     text = capture.text,
     title = terminal_title,
@@ -723,6 +767,7 @@ function TerminalTextCaptureView:duplicate()
     links = self.terminal_capture.links,
     title = self.terminal_title,
     root = self.terminal_capture.root,
+    host = self.terminal_capture.host,
   }
   local duplicate = TerminalTextCaptureView(nil, capture)
   duplicate.normal_scroll_context = self.normal_scroll_context
@@ -732,15 +777,18 @@ function TerminalTextCaptureView:duplicate()
 end
 
 function TerminalView:get_cwd()
-  local validated = terminal_pwd(self.snapshot)
+  -- This PC's folders can have the spelling of the other Machine's folders, which this process guards.
+  if self.host then return self.launch_options.cwd end
+  local remote = self:shell_machine() ~= nil
+  local validated = terminal_pwd(self.snapshot, remote)
   local reported = self.snapshot and self.snapshot.pwd
   if not validated and reported and reported ~= "" and reported ~= self.invalid_reported_directory then
     self.invalid_reported_directory = reported
     core.log_quiet("Terminal session %d ignored an unusable reported directory", self.log_id)
   end
   return validated
-    or validated_terminal_directory(self.launch_options.cwd)
-    or validated_terminal_directory(project_path("project"))
+    or validated_terminal_directory(self.launch_options.cwd, remote)
+    or validated_terminal_directory(project_path("project"), remote)
     or system.getcwd()
 end
 
@@ -783,6 +831,7 @@ function TerminalView:get_state()
     cwd = self:get_cwd(),
     shell = self.launch_options.shell,
     session_id = self.session_id,
+    host = self.host,
   }
 end
 
@@ -790,6 +839,7 @@ function TerminalView:duplicate()
   return TerminalView {
     cwd = self:get_cwd(),
     shell = self.launch_options.shell,
+    host = self.host,
   }
 end
 
@@ -805,7 +855,8 @@ end
 function TerminalView.from_state(state, snooze_until, source, shared_id)
   if type(state) ~= "table" then return nil end
   if state.kind == "text_capture" then return TerminalTextCaptureView(nil, state.capture) end
-  local view = TerminalView { cwd = state.cwd, shell = state.shell, session_id = state.session_id, restore = source or true,
+  local view = TerminalView { cwd = state.cwd, shell = state.shell, session_id = state.session_id, host = state.host,
+    restore = source or true,
     shared_id = shared_id, snooze_until = type(snooze_until) == "number" and snooze_until or nil }
   view.input_used = true
   return view
@@ -838,9 +889,9 @@ function TerminalView:create_session()
   native_options.cell_width, native_options.cell_height = self.native_cell_width, self.cell_height
   native_options.cwd, native_options.shell = self.launch_options.cwd, self.launch_options.shell
   native_options.scrollback_lines = terminal_config.scrollback_lines
-  native_options.project_path = project_path("project")
+  native_options.project_path = self:record_project_path()
   local session, start_error
-  if fs.machine then
+  if self:shell_machine() then
     session, start_error = self:new_remote_session(native_options)
   else
     session, start_error = native.new(native_options)
@@ -902,7 +953,7 @@ end
 -- A View that attaches to a session of another Project claims the session for its own Project. A Pane that
 -- moves to another Project does this.
 function TerminalView:claim_session()
-  local owner, project = self.record_project, project_path("project")
+  local owner, project = self.record_project, self:record_project_path()
   self.record_project = nil
   if not owner or common.path_equals(owner, project) then return end
   local sent = self.session:set_project(project)
@@ -956,6 +1007,8 @@ end
 function TerminalView:restore_interrupted_command(record)
   self.interrupted_input = record.interrupted_input or ""
   self.agent_resume_command, self.agent_resume_session = agent_resume_command(record)
+  -- A View whose host is this PC runs Pi. Without a conversation to resume, it starts a new Pi.
+  if self.host and not self.agent_resume_command then self.start_pi, self.interrupted_input = true, nil end
 end
 
 -- Resuming an Agent Session runs nothing new: the agent waits for its next prompt.
@@ -1014,7 +1067,7 @@ function TerminalView:revive_lost_host()
   options.cols, options.rows = self.cols, self.rows
   options.cell_width, options.cell_height = self.native_cell_width, self.cell_height
   options.shell = record.shell
-  options.cwd = validated_terminal_directory(record.cwd) or self.launch_options.cwd
+  options.cwd = not self.host and validated_terminal_directory(record.cwd) or self.launch_options.cwd
   options.project_path, options.scrollback_lines = record.project_path, terminal_config.scrollback_lines
   options.revive_from, options.revive_session_id = record.snapshot_path, record.session_id
   local session, err = native.new(options)
@@ -1044,6 +1097,8 @@ function TerminalView:restart()
   if self.vt_trace_path then self:stop_vt_trace() end
   self:adopt_session(replacement)
   if previous then previous:close() end
+  -- A View whose host is this PC runs Pi in its new shell.
+  if self.host then self.start_pi = true end
   core.log_quiet("Terminal session %d restarted", self.log_id)
   return true
 end
@@ -1969,7 +2024,7 @@ end
 -- Machine keeps a copy of each file in its temporary folder, and the Terminal types those paths in order, as Pi does
 -- for a pasted image. Each file is {name, bytes}.
 function TerminalView:paste_on_machine(files)
-  local machine, paths, waiting = fs.machine, {}, #files
+  local machine, paths, waiting = self:shell_machine(), {}, #files
   local function sent(index, err, result)
     if err then
       local supported = false
@@ -2003,7 +2058,7 @@ end
 -- gets copies of the dropped files there.
 function TerminalView:on_drop(drop)
   local text = drop.text
-  if #drop.files > 0 and fs.machine then
+  if #drop.files > 0 and self:shell_machine() then
     local files = {}
     for _, path in ipairs(drop.files) do
       local info = system.get_file_info(path)
@@ -2207,6 +2262,7 @@ local function hyperlink_point(view, uri, cwd)
   if scheme and scheme ~= "file" then
     return { kind = "uri", uri = uri }
   end
+  if view.host then return end
   if type(uri) ~= "string" or uri == "" or #uri > 32768 or uri:find("[%z%c]") then return end
   -- Split before decoding: %23 belongs to the file name, not the heading.
   local base, fragment = uri:match("^([^#]+)#(.*)$")
@@ -2320,6 +2376,7 @@ function TerminalView:point_of_interest_at(col, row, explicit_only)
     end
   end)
   if uri_point then return uri_point end
+  if self.host then return nil end
   for _, candidate in ipairs(text_poi_locations.extract_candidates(data.text, 128)) do
     local point = text_poi_locations.resolve_candidate(
       candidate, self:get_cwd(), "terminal-location"
@@ -2420,7 +2477,7 @@ end
 
 -- Opens a folder in a File Tree, an image in the Image Overlay, or a file at its line.
 local function open_location(view, point, opts)
-  if not point.path then return false end
+  if not point.path or view.host then return false end
   opts = opts or {}
   local pane = opts.pane or panes.pane_for_view(view)
   local info = text_poi_locations.file_info(point.path)
@@ -2788,13 +2845,13 @@ function TerminalView:on_mouse_pressed(button, x, y, clicks)
     end
     -- A program that gets the click can paste from the clipboard of the computer that it runs on, as Pi does. On a
     -- Machine, the click waits until the Machine has this PC's clipboard text, so the paste matches Ctrl+V.
-    local supported = false
-    for _, name in ipairs(fs.machine and fs.machine.features or {}) do supported = supported or name == "clipboard.set" end
+    local machine, supported = self:shell_machine(), false
+    for _, name in ipairs(machine and machine.features or {}) do supported = supported or name == "clipboard.set" end
     if supported then
       local _, _, pixel_x, pixel_y = self:mouse_position(x, y)
       local modifiers, session = mouse_modifiers(), self.session
       self.right_click_handled = true
-      fs.machine:request("clipboard.set", {}, system.get_clipboard() or "", function(err)
+      machine:request("clipboard.set", {}, system.get_clipboard() or "", function(err)
         if err then core.log_quiet("Terminal right-click: the Machine kept its clipboard: %s", err.message or err.code) end
         if self.session ~= session then return end
         self:send_mouse("press", "right", pixel_x, pixel_y, modifiers)
@@ -3033,6 +3090,8 @@ end
 -- Why the View cannot move to another Project, or nil when it can. Its host must accept a new Project.
 function TerminalView:move_refusal()
   if self.machine then return "A Terminal Session on a Machine cannot move to another Project" end
+  -- Pi reads its Project once, at its start.
+  if self.host then return "This Terminal works on the Project's Machine. It cannot move to another Project" end
   if self.state ~= "running" or not self.session or not self.session_id then
     return "Only a running Terminal Session can move to another Project"
   end
@@ -3059,7 +3118,7 @@ function TerminalView:reattach_session()
     options.cell_width, options.cell_height = self.native_cell_width, self.cell_height
     options.cwd, options.shell = self.launch_options.cwd, self.launch_options.shell
     options.scrollback_lines = terminal_config.scrollback_lines
-    options.project_path = project_path("project")
+    options.project_path = self:record_project_path()
     options.session_id, options.host_pid = record.session_id, record.host_pid
     options.pane_attach = record.pane_attach
     if record.pane_identity then options.shared_id = self.shared_id end
@@ -3499,11 +3558,38 @@ end, {
   end,
 })
 
+-- A Project on another Machine that dialed this PC can run Pi here. Pi keeps this PC's tools and works on the
+-- Project's Machine through Device Tools.
+function M.dialed_this_pc()
+  local machine = fs.machine and machine_project.parse(machine_project.current)
+  return machine ~= nil and system.get_file_info(USERDIR .. PATHSEP .. "machine" .. PATHSEP .. "reverse"
+    .. PATHSEP .. machine .. ".json") ~= nil
+end
+
+command.add(M.dialed_this_pc, {
+  ["terminal:open_pi_on_this_pc"] = command.palette(function()
+    local context = command.get_invocation_context() or {}
+    return M.open {
+      pane = context.source_pane,
+      placement = context.placement or "current",
+      direction = context.direction,
+      focus = true,
+      host = machine_project.own_id(),
+      pi = true,
+      reason = "terminal-open-pi-on-this-pc",
+    } ~= nil
+  end, {
+    keywords = { "agent", "shell", "view", "machine" },
+    supports_placement = true,
+    opens_view = true,
+  }),
+})
+
 -- Alt+V pastes an image in Pi. On a Machine, Pi would read the Machine's clipboard, so Anvil sends this PC's image.
 -- Without an image, the key goes on to the program.
 command.add(function()
   local view = core.active_view
-  return view and view.terminal_view == true and fs.machine ~= nil, view
+  return view and view.terminal_view == true and view:shell_machine() ~= nil, view
 end, {
   ["terminal:paste_image"] = function(view) return view:paste_image_on_machine() end,
 })
@@ -3515,7 +3601,7 @@ end, {
   ["terminal:paste"] = function(view)
     local text = system.get_clipboard()
     -- Without text, a local program reads the clipboard image itself. A program on a Machine cannot.
-    if (not text or text == "") and fs.machine then return view:paste_image_on_machine() end
+    if (not text or text == "") and view:shell_machine() then return view:paste_image_on_machine() end
     return view:paste(text)
   end,
   ["terminal:copy"] = function(view)
@@ -3717,25 +3803,38 @@ function core.quit(force, exit_code)
   end, core.cancel_quit)
 end
 
+-- The record of a session on this PC for this process's Project on another Machine, or nil. The record names the
+-- Project by its key.
+local function hosted_record(id)
+  local key = fs.machine and machine_project.current
+  local record = key and session_record(id)
+  return record and common.path_equals(record.project_path, key) and record or nil
+end
+
 -- Closed Panes restore only through Reopen, not session discovery.
 function M.session_available(id, project)
-  if fs.machine then return require("core.machine_terminal").listed(id) end
-  local record = session_record(id)
+  local record = hosted_record(id)
+  if fs.machine and not record then return require("core.machine_terminal").listed(id) end
+  record = record or session_record(id)
   return record ~= nil and (not project or record.status == "running" and common.path_equals(project, record.project_path)
     and require("terminal_link").host_alive(record.host_pid, record.host_creation_time)) and not system.get_file_info(closed_session_path(id))
 end
 
 -- Opens a Terminal Session that the Project Sidebar lists. A session that cannot reattach or
 -- revive opens nothing, because a new shell under that row would hide the lost session.
-function M.open_session(id)
-  if fs.machine then
+-- `options` can change the placement and focus.
+function M.open_session(id, options)
+  local record, err = hosted_record(id)
+  local open = common.merge({ focus = true, placement = "current", reason = "sidebar-terminal-focus" }, options or {})
+  open.session_id, open.host = id, record and machine_project.own_id() or nil
+  if fs.machine and not record then
     if not require("core.machine_terminal").listed(id) then return nil, "The Machine has no such Terminal Session" end
-    return M.open { session_id = id, focus = true, placement = "current", reason = "sidebar-terminal-focus" }
+    return M.open(open)
   end
-  local record, err = session_record(id)
+  if not record then record, err = session_record(id) end
   if not record then return nil, err end
   if system.get_file_info(closed_session_path(id)) then return nil, "Terminal Pane is closed" end
-  return M.open { session_id = id, focus = true, placement = "current", reason = "sidebar-terminal-focus" }
+  return M.open(open)
 end
 
 -- Focuses the open view of a Terminal Session. Returns false when no view shows it.

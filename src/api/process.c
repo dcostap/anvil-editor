@@ -86,6 +86,10 @@ typedef struct process_s {
   int returncode;
   int deadline;
   long pid;
+#ifdef _WIN32
+  /* With `kill_tree`, the job holds the process and its children. Closing it stops all of them. */
+  HANDLE job;
+#endif
   struct process_s *prev;
   struct process_s *next;
 } process_t;
@@ -620,8 +624,46 @@ static bool poll_process(process_t *self, int timeout) {
   return self->running;
 }
 
+#ifdef _WIN32
+/* A job that stops its processes when its last handle closes. The children of `pid` that start after the
+   assignment join the job. Returns NULL when Windows refuses the job. */
+static HANDLE create_kill_job(long pid) {
+  JOBOBJECT_EXTENDED_LIMIT_INFORMATION info;
+  HANDLE job = CreateJobObjectW(NULL, NULL);
+  HANDLE process = NULL;
+  bool ok = false;
+
+  if (!job)
+    return NULL;
+  memset(&info, 0, sizeof(info));
+  info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+  /* SDL keeps its process handle open, so Windows cannot give this PID to another process yet. */
+  if (pid > 0)
+    process = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, FALSE, (DWORD) pid);
+  ok = process && SetInformationJobObject(job, JobObjectExtendedLimitInformation, &info, sizeof(info))
+    && AssignProcessToJobObject(job, process);
+  if (process)
+    CloseHandle(process);
+  if (!ok) {
+    CloseHandle(job);
+    return NULL;
+  }
+  return job;
+}
+#endif
+
 static bool signal_process(process_t *self, signal_e sig) {
   bool force = (sig == SIGNAL_KILL);
+
+#ifdef _WIN32
+  /* Windows has no gentle stop. The job also holds children that outlive the process, such as a background
+     command that keeps the output pipe open. */
+  if (self->job) {
+    bool stopped = TerminateJobObject(self->job, 1) != 0;
+    poll_process(self, 0);
+    return stopped;
+  }
+#endif
 
   if ((!self->process && !self->native) || !poll_process(self, 0))
     return false;
@@ -1129,6 +1171,7 @@ static int process_start(lua_State *L) {
   const char *commandline = NULL;
   const char *cwd = NULL;
   bool detach = false;
+  bool kill_tree = false;
 #ifdef _WIN32
   bool launch_background = true;
 #else
@@ -1156,7 +1199,9 @@ static int process_start(lua_State *L) {
     lua_getfield(L, 2, "stdout");  redirects[STDOUT_FD] = (int) luaL_optnumber(L, -1, REDIRECT_DEFAULT);
     lua_getfield(L, 2, "stderr");  redirects[STDERR_FD] = (int) luaL_optnumber(L, -1, REDIRECT_DEFAULT);
     lua_getfield(L, 2, "cwd");     cwd = luaL_optstring(L, -1, NULL);
-    lua_pop(L, 7);
+    if (lua_getfield(L, 2, "kill_tree") == LUA_TBOOLEAN)
+      kill_tree = lua_toboolean(L, -1);
+    lua_pop(L, 8);
   }
 
   if (lua_istable(L, 1)) {
@@ -1301,7 +1346,12 @@ static int process_start(lua_State *L) {
   self->pending_eof[STDERR_FD] = self->streams[STDERR_FD] == NULL;
 #ifdef _WIN32
   self->pid = (long) SDL_GetNumberProperty(SDL_GetProcessProperties(process), SDL_PROP_PROCESS_PID_NUMBER, 0);
+  /* A POSIX process group already holds the children. A child that starts before the assignment stays
+     outside the job; a shell assigns long before it starts its command. */
+  if (kill_tree && !detach)
+    self->job = create_kill_job(self->pid);
 #else
+  (void) kill_tree;
   self->pid = native_pid;
   if (!self->detached && self->pid > 0)
     self->process_group = true;
@@ -1454,8 +1504,13 @@ static int f_wait(lua_State *L) {
 
 static int self_signal(lua_State *L, signal_e sig) {
   process_t *self = (process_t *) luaL_checkudata(L, 1, API_TYPE_PROCESS);
+  bool tree = false;
+#ifdef _WIN32
+  tree = self->job != NULL;
+#endif
 
-  if (!poll_process(self, 0))
+  /* A job can hold children after the process ended. */
+  if (!poll_process(self, 0) && !tree)
     return push_error(L, "process is not running", ERROR_INVAL);
 
   if (!signal_process(self, sig))
@@ -1512,6 +1567,13 @@ static void process_close(process_t *self, process_kill_list_t *list) {
     SDL_DestroyProcess(self->process);
     self->process = NULL;
   }
+#ifdef _WIN32
+  /* The job's last handle stops the children that still run. */
+  if (self->job) {
+    CloseHandle(self->job);
+    self->job = NULL;
+  }
+#endif
   self->native = false;
   SDL_DestroyCondition(self->output_ready);
   SDL_DestroyMutex(self->output_mutex);

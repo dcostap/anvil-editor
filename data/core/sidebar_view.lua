@@ -332,6 +332,13 @@ function SidebarView:context_menu(row)
         args = {self, project.path, "terminal:open_at_project_root"}}
       items[#items + 1] = {label = "New Pi", icon = icons.pi, command = "sidebar:perform",
         args = {self, project.path, "terminal:open_pi"}}
+      -- A Project on another Machine that dialed this PC can run Pi here.
+      local machine = require("core.machine_project").parse(project.path)
+      if machine and system.get_file_info(USERDIR .. PATHSEP .. "machine" .. PATHSEP .. "reverse" .. PATHSEP
+          .. machine .. ".json") then
+        items[#items + 1] = {label = "New Pi on This PC", icon = icons.pi, command = "sidebar:perform",
+          args = {self, project.path, "terminal:open_pi_on_this_pc"}}
+      end
     end
     items[#items + 1] = {label = "New Empty Text Editor", icon = icons.new_file, command = "sidebar:perform",
       args = {self, project.path, "editor:open"}}

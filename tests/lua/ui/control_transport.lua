@@ -366,6 +366,42 @@ test.describe("Anvil Project routing", function()
     for _, name in ipairs {path, ended, reused, stale_terminal, live_terminal} do os.remove(name) end
     assert(ok, err)
   end)
+
+  -- New Pi on This PC: the Terminal's Project is the key of a Project on another Machine, and its Pi runs here.
+  test.it("keeps the agent operations of a Pi on this PC for a Project on another Machine here", function()
+    local common = require "core.common"
+    local key = require("core.machine_project").key(string.rep("a", 32), "C:\\notes")
+    local control = require("core.control").new(key)
+    local hub = require("core.control_server").open(nil, {
+      control = function(project) return common.path_equals(project, key) and control or nil end,
+      project_of = function(caller) return caller ~= "local" and key or nil end,
+      tick = function() control:tick() end,
+    })
+    local pi, reader = hub:add_client("pi-terminal"), hub:add_client("reader")
+    local function call(args, token)
+      local done, result, failure
+      http.post(hub.url .. "/mcp", "application/json", {jsonrpc = "2.0", id = 7, method = "tools/call",
+        params = {name = "agent_read", arguments = args}}, {headers = {Authorization = "Bearer " .. token},
+        on_done = function(success, error, body) done, result, failure = true, body, not success and error end})
+      local deadline = system.get_time() + 20
+      repeat hub:poll(); coroutine.yield() until done or system.get_time() > deadline
+      test.ok(done and not failure, failure or "The request timed out")
+      return result.result
+    end
+    local ok, err = pcall(function()
+      -- The Pi reports to its Control on this PC.
+      local report
+      http.post(hub.url .. "/agent", "application/json", {instance = "pi-one", busy = false, receipts = {}, tasks = {}},
+        {headers = {Authorization = "Bearer " .. pi.token}, on_done = function() report = true end})
+      local deadline = system.get_time() + 20
+      repeat hub:poll(); coroutine.yield() until report or system.get_time() > deadline
+      local result = call({terminal = "pi-terminal"}, reader.token)
+      test.equal(result.isError, false, result.content and result.content[1].text)
+      test.equal(result.structuredContent.instance, "pi-one")
+    end)
+    hub:close()
+    assert(ok, err)
+  end)
 end)
 
 -- Seam: External Agents through MCP, with their threads on this PC's own Machine server.

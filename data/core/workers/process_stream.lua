@@ -34,6 +34,8 @@ function worker.run(payload, ctx)
     stdin = process.REDIRECT_DISCARD,
     stdout = process.REDIRECT_PIPE,
     stderr = pipe_stderr and process.REDIRECT_PIPE or process.REDIRECT_DISCARD,
+    -- A cancel also stops the children, such as a background command that keeps stdout open.
+    kill_tree = payload.kill_tree == true,
   })
   if not proc then
     ctx.send { type = "final", payload = {
