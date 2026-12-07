@@ -88,6 +88,18 @@ test.describe("process", function()
     test.equal(code, 12)
   end)
 
+  test.test("runs a low-priority child below normal priority", function()
+    local command = PLATFORM == "Windows"
+      and {"powershell", "-NoProfile", "-Command", "[Diagnostics.Process]::GetCurrentProcess().PriorityClass"}
+      or {"sh", "-c", "nice"}
+    local proc = assert(process.start(command, {
+      stdout = process.REDIRECT_PIPE, stderr = process.REDIRECT_PIPE, low_priority = true,
+    }))
+    test.type(proc:wait(30000), "number")
+    local output = proc:read_stdout(256) or ""
+    test.contains(output, PLATFORM == "Windows" and "BelowNormal" or "10")
+  end)
+
   test.test("supports environment callback options", function()
     local command = PLATFORM == "Windows"
       and "echo %ANVIL_PROCESS_TEST_ENV%"

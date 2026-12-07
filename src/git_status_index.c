@@ -275,6 +275,92 @@ static bool parse_status(AnvilGitStatusSnapshot *snapshot, const AnvilGitStatusB
   return true;
 }
 
+typedef struct IgnoredFolderScan {
+  AnvilGitStatusSnapshot *snapshot;
+  const GitEntry *folder;
+  char *child;
+  size_t child_capacity;
+  bool all_ignored;
+  bool any_child;
+} IgnoredFolderScan;
+
+static SDL_EnumerationResult SDLCALL scan_ignored_child(void *userdata, const char *dirname, const char *fname) {
+  (void)dirname;
+  IgnoredFolderScan *scan = (IgnoredFolderScan *)userdata;
+  if (!strcmp(fname, ".") || !strcmp(fname, "..")) return SDL_ENUM_CONTINUE;
+  size_t name_len = strlen(fname), prefix = scan->folder->path_len + 1;
+  if (name_len > scan->child_capacity - prefix - 1) { scan->all_ignored = false; return SDL_ENUM_SUCCESS; }
+  for (size_t i = 0; i < name_len; i++)
+    scan->child[prefix + i] = scan->snapshot->case_insensitive_paths ? ascii_fold(fname[i]) : fname[i];
+  scan->child[prefix + name_len] = '\0';
+  const GitEntry *entry = entry_for(scan->snapshot, scan->child, prefix + name_len, false);
+  scan->any_child = true;
+  if (entry && (entry->exact_kind == ANVIL_GIT_STATUS_IGNORED || entry->subtree_kind == ANVIL_GIT_STATUS_IGNORED))
+    return SDL_ENUM_CONTINUE;
+  scan->all_ignored = false;
+  return SDL_ENUM_SUCCESS;
+}
+
+static size_t path_depth(const GitEntry *entry) {
+  size_t depth = 0;
+  for (uint32_t i = 0; i < entry->path_len; i++) depth += entry->path[i] == '/';
+  return depth;
+}
+
+static int compare_deeper_first(const void *left, const void *right) {
+  size_t a = path_depth(*(GitEntry *const *)left), b = path_depth(*(GitEntry *const *)right);
+  return a < b ? 1 : a > b ? -1 : 0;
+}
+
+/* `--ignored=matching` does not walk ignored folders, so it is fast. It also lists each path of a
+   folder that holds only ignored paths, where the default mode lists the folder. Read only the
+   folders that hold ignored paths and nothing else that Git reports, deepest first, and mark a
+   folder ignored when each of its children is ignored. A tracked child is absent from the status
+   output, so it keeps its folder visible. */
+static bool mark_ignored_folders(AnvilGitStatusSnapshot *snapshot, const AnvilGitStatusBuildSpec *spec, char **error) {
+  uint32_t count = 0;
+  for (uint32_t i = 0; i < snapshot->capacity; i++) {
+    const GitEntry *entry = &snapshot->entries[i];
+    count += entry->path && entry->exact_kind == ANVIL_GIT_STATUS_NONE &&
+      entry->directory_kind == ANVIL_GIT_STATUS_NONE && entry->subtree_kind == ANVIL_GIT_STATUS_NONE;
+  }
+  if (!count || !snapshot->repository_root[0]) return true;
+  GitEntry **folders = (GitEntry **)SDL_malloc(count * sizeof(*folders));
+  if (!folders) { set_error(error, "out of memory"); return false; }
+  uint32_t used = 0;
+  for (uint32_t i = 0; i < snapshot->capacity; i++) {
+    GitEntry *entry = &snapshot->entries[i];
+    if (entry->path && entry->exact_kind == ANVIL_GIT_STATUS_NONE &&
+        entry->directory_kind == ANVIL_GIT_STATUS_NONE && entry->subtree_kind == ANVIL_GIT_STATUS_NONE)
+      folders[used++] = entry;
+  }
+  SDL_qsort(folders, used, sizeof(*folders), compare_deeper_first);
+  size_t root_len = strlen(snapshot->repository_root);
+  for (uint32_t i = 0; i < used; i++) {
+    if (cancelled(spec)) { SDL_free(folders); set_error(error, "cancelled"); return false; }
+    GitEntry *folder = folders[i];
+    IgnoredFolderScan scan = { snapshot, folder, NULL, (size_t)folder->path_len + 1 + 1024, true, false };
+    char *full = (char *)SDL_malloc(root_len + 1 + folder->path_len + 1);
+    scan.child = (char *)SDL_malloc(scan.child_capacity);
+    if (!full || !scan.child) {
+      SDL_free(full); SDL_free(scan.child); SDL_free(folders);
+      set_error(error, "out of memory");
+      return false;
+    }
+    SDL_snprintf(full, root_len + 1 + folder->path_len + 1, "%s/%s", snapshot->repository_root, folder->path);
+    memcpy(scan.child, folder->path, folder->path_len);
+    scan.child[folder->path_len] = '/';
+    if (SDL_EnumerateDirectory(full, scan_ignored_child, &scan) && scan.all_ignored && scan.any_child) {
+      folder->subtree_kind = ANVIL_GIT_STATUS_IGNORED;
+      snapshot->summary.subtree_summaries++;
+    }
+    SDL_free(full);
+    SDL_free(scan.child);
+  }
+  SDL_free(folders);
+  return true;
+}
+
 static bool parse_numstat(AnvilGitStatusSnapshot *snapshot, const AnvilGitStatusBuildSpec *spec, char **error) {
   FieldCursor cursor = { spec->numstat_text, spec->numstat_text_len, 0 };
   const char *field;
@@ -361,7 +447,8 @@ AnvilGitStatusSnapshot *anvil_git_status_snapshot_build(const AnvilGitStatusBuil
   snapshot->summary.status_bytes = spec->status_text_len;
   snapshot->summary.numstat_bytes = spec->numstat_text_len;
   if (!snapshot->repository_root || !grow(snapshot, INITIAL_CAPACITY) ||
-      !parse_status(snapshot, spec, error) || !parse_numstat(snapshot, spec, error) ||
+      !parse_status(snapshot, spec, error) || !mark_ignored_folders(snapshot, spec, error) ||
+      !parse_numstat(snapshot, spec, error) ||
       !compact_paths(snapshot)) {
     if (error && !*error) set_error(error, "out of memory compacting Git status paths");
     anvil_git_status_snapshot_release(snapshot);

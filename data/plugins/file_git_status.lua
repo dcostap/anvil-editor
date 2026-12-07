@@ -10,6 +10,13 @@ local git_status = require "plugins.git.status_controller"
 local Service = {}
 Service.__index = Service
 local NEGATIVE_MARKER_RETRY = 2
+-- While another app is in front, file changes refresh at most this often and the periodic check waits.
+-- Focus refreshes at once.
+local BACKGROUND_REFRESH_INTERVAL = 10
+
+local function has_focus()
+  return core.window ~= nil and system.window_has_focus(core.window)
+end
 
 local function root_for_path(path, is_directory)
   path = common.normalize_path(path) or path
@@ -84,6 +91,7 @@ function Service.new(options)
     marker_scans = {},
     use_marker_scan = options.use_marker_scan == nil and true or options.use_marker_scan,
     is_active = options.is_active or is_active,
+    has_focus = options.has_focus or has_focus,
     watcher_factory = options.watcher_factory or function() return DirWatch() end,
     publish = options.publish or function() core.redraw = true end,
     build_snapshot = options.build_snapshot,
@@ -390,7 +398,7 @@ function Service:state_for(path, is_directory)
       local state = self.repositories[repo_key]
       if not state then
         state = {
-          repo = repo, last_used = self.clock(), last_refresh = self.clock(),
+          repo = repo, last_used = self.clock(), last_refresh = -math.huge,
           has_published = false, error_key = nil,
         }
         state.controller = git_status.new {
@@ -589,6 +597,7 @@ end
 function Service:update()
   if self.closed then return end
   local now = self.clock()
+  local focused = self.has_focus()
   for key, state in pairs(self.repositories) do
     if now - state.last_used > 120 and not self.is_active(state.repo.root) then
       self:release(key, state)
@@ -601,10 +610,11 @@ function Service:update()
         core.log_quiet("Shared Git watch failed; periodic checks remain active: %s", tostring(err))
       end
       local controller = state.controller
-      if not controller.active and now - state.last_refresh >= 60 and not state.dirty then
+      if focused and not controller.active and now - state.last_refresh >= 60 and not state.dirty then
         self:mark_dirty(state, "periodic")
       end
-      if state.dirty and not controller.active and now >= state.due then
+      if state.dirty and not controller.active and now >= state.due
+          and (focused or now - state.last_refresh >= BACKGROUND_REFRESH_INTERVAL) then
         state.dirty = false
         state.last_refresh = now
         controller:request(state.reason)

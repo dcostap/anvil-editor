@@ -52,6 +52,20 @@ test.describe("Repository Git status controller", function()
     controller:close()
   end)
 
+  test.it("runs its Git queries as low-priority work that skips ignored folders", function()
+    local controller, commands = make_controller()
+    controller:request("initial")
+    controller:update()
+    test.equal(#commands, 2)
+    for _, command in ipairs(commands) do
+      test.ok(command.opts.low_priority, "a background refresh must not compete with foreground apps")
+    end
+    test.ok(table.concat(commands[1].args, " "):find("--ignored=matching", 1, true),
+      "the default ignored mode walks every ignored folder")
+    complete(commands, 0)
+    controller:close()
+  end)
+
   test.it("spaces refreshes further apart when a refresh is slow", function()
     local controller, commands, _, advance = make_controller()
     controller:request("initial")

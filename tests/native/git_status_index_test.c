@@ -6,6 +6,35 @@
 
 #define CHECK(expr) do { if (!(expr)) { fprintf(stderr, "CHECK failed at %s:%d: %s\n", __FILE__, __LINE__, #expr); return 1; } } while (0)
 
+static bool write_file(const char *path) {
+  FILE *file = fopen(path, "wb");
+  if (!file) return false;
+  fclose(file);
+  return true;
+}
+
+static bool make_tree(const char *root, const char *const *paths) {
+  char path[700];
+  if (!SDL_CreateDirectory(root)) return false;
+  for (; *paths; paths++) {
+    size_t len = strlen(*paths);
+    SDL_snprintf(path, sizeof(path), "%s/%s", root, *paths);
+    if ((*paths)[len - 1] == '/' ? !SDL_CreateDirectory(path) : !write_file(path)) return false;
+  }
+  return true;
+}
+
+static void remove_tree(const char *root, const char *const *paths) {
+  char path[700];
+  size_t count = 0;
+  while (paths[count]) count++;
+  while (count--) {
+    SDL_snprintf(path, sizeof(path), "%s/%s", root, paths[count]);
+    SDL_RemovePath(path);
+  }
+  SDL_RemovePath(root);
+}
+
 static int cancel_checks;
 static bool cancel_after_first(void *userdata) {
   (void)userdata;
@@ -117,6 +146,42 @@ int main(void) {
   CHECK(summary.rejected_records == 2);
   CHECK(!anvil_git_status_snapshot_lookup(snapshot, "../escape.lua", strlen("../escape.lua"), false, &lookup));
   anvil_git_status_snapshot_release(snapshot);
+
+  /* `--ignored=matching` lists the contents of a folder that holds only ignored paths.
+     The snapshot reads such folders and reports them as ignored, like the default mode. */
+  static const char *const tree[] = {
+    "cache/", "cache/.gitignore", "cache/data.bin", "cache/v1/", "cache/v1/blob",
+    "outer/", "outer/inner/", "outer/inner/a.tmp",
+    "mixed/", "mixed/keep.c", "mixed/a.log",
+    NULL,
+  };
+  static const char matching[] =
+    "!! cache/.gitignore\0"
+    "!! cache/data.bin\0"
+    "!! cache/v1/\0"
+    "!! outer/inner/a.tmp\0"
+    "!! mixed/a.log\0";
+  char tree_root[256];
+  SDL_snprintf(tree_root, sizeof(tree_root), "git-status-test-%llu", (unsigned long long)SDL_GetTicksNS());
+  CHECK(make_tree(tree_root, tree));
+  spec.repository_root = tree_root;
+  spec.status_text = matching;
+  spec.status_text_len = sizeof(matching) - 1;
+  snapshot = anvil_git_status_snapshot_build(&spec, &error);
+  remove_tree(tree_root, tree);
+  CHECK(snapshot != NULL);
+  CHECK(anvil_git_status_snapshot_lookup(snapshot, "cache", strlen("cache"), true, &lookup));
+  CHECK(lookup.kind == ANVIL_GIT_STATUS_IGNORED);
+  CHECK(anvil_git_status_snapshot_lookup(snapshot, "outer/inner", strlen("outer/inner"), true, &lookup));
+  CHECK(lookup.kind == ANVIL_GIT_STATUS_IGNORED);
+  CHECK(anvil_git_status_snapshot_lookup(snapshot, "OUTER", strlen("OUTER"), true, &lookup));
+  CHECK(lookup.kind == ANVIL_GIT_STATUS_IGNORED);
+  CHECK(!anvil_git_status_snapshot_lookup(snapshot, "mixed", strlen("mixed"), true, &lookup));
+  CHECK(!anvil_git_status_snapshot_lookup(snapshot, "mixed/keep.c", strlen("mixed/keep.c"), false, &lookup));
+  CHECK(anvil_git_status_snapshot_lookup(snapshot, "mixed/a.log", strlen("mixed/a.log"), false, &lookup));
+  CHECK(lookup.kind == ANVIL_GIT_STATUS_IGNORED);
+  anvil_git_status_snapshot_release(snapshot);
+  spec.repository_root = "C:/repo";
 
   cancel_checks = 0;
   spec.status_text = status;

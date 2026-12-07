@@ -4,7 +4,7 @@ local status = require "plugins.file_git_status"
 
 local function fixture(options)
   options = options or {}
-  local now, publications, active = 0, 0, true
+  local now, publications, active, focused = 0, 0, true, true
   local events = {}
   local discoveries, commands = {}, {}
   local result = { kind = "modified", additions = 2, deletions = 1 }
@@ -27,6 +27,7 @@ local function fixture(options)
     marker_scan = options.marker_scan,
     use_marker_scan = options.use_marker_scan ~= nil and options.use_marker_scan or false,
     is_active = function() return active end,
+    has_focus = function() return focused end,
     watcher_factory = function() return {
       watch = function() end, unwatch = function() end,
       check = function(_, callback)
@@ -52,6 +53,7 @@ local function fixture(options)
     publications = function() return publications end,
     change = function(path, precise, kind) events[#events+1] = { path = path, precise = precise, kind = kind } end,
     set_active = function(value) active = value end,
+    set_focus = function(value) focused = value end,
     set_result = function(value) result = value end,
   }
 end
@@ -340,6 +342,45 @@ test.describe("Shared repository Git status", function()
     service:update()
     test.equal(#commands, 6, "a missed event must still get a later check")
     test.equal(#discoveries, 1, "periodic checks must reuse repository discovery")
+    service:close()
+  end)
+
+  test.it("spaces refreshes while Anvil is in the background", function()
+    local service, discoveries, commands, clock = fixture()
+    service:lookup("C:/repo/one/file.lua")
+    discoveries[1].callback({ root = "C:/repo" })
+    clock.advance(1)
+    service:update()
+    commands[1].callback({ stdout = " M one/file.lua\0" })
+    commands[2].callback({ stdout = "2\t1\tone/file.lua\0" })
+    clock.set_focus(false)
+    clock.advance(600)
+    service:update()
+    clock.advance(1)
+    service:update()
+    test.equal(#commands, 2, "the periodic check must wait while another app is in front")
+    clock.change("C:/repo/one/file.lua")
+    service:update()
+    clock.advance(1)
+    service:update()
+    test.equal(#commands, 4, "a file change must still refresh in the background")
+    commands[3].callback({ stdout = " M one/file.lua\0" })
+    commands[4].callback({ stdout = "3\t1\tone/file.lua\0" })
+    clock.change("C:/repo/one/file.lua")
+    service:update()
+    clock.advance(1)
+    service:update()
+    test.equal(#commands, 4, "background refreshes must stay far apart")
+    clock.advance(30)
+    service:update()
+    test.equal(#commands, 6, "a pending background change must refresh later")
+    commands[5].callback({ stdout = "" })
+    commands[6].callback({ stdout = "" })
+    clock.set_focus(true)
+    service:request(nil, "focus")
+    clock.advance(1)
+    service:update()
+    test.equal(#commands, 8, "focus must refresh at once")
     service:close()
   end)
 

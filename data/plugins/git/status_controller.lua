@@ -251,8 +251,9 @@ function Controller:start_git(generation, root, repo, reason)
     end
   end
   local status_job = self.backend.run_git(repo,
-    { "status", "--porcelain=v1", "--ignored", "--untracked-files=normal", "-z" },
-    { generation = generation, max_output = self.max_output },
+    -- The default ignored mode walks every ignored folder. The snapshot restores its folder results.
+    { "status", "--porcelain=v1", "--ignored=matching", "--untracked-files=normal", "-z" },
+    { generation = generation, max_output = self.max_output, low_priority = true },
     function(result, err)
       if not self:is_current(generation, root) then return end
       if not result then return self:finish_failure(generation, root, "status", err) end
@@ -265,7 +266,7 @@ function Controller:start_git(generation, root, repo, reason)
     local done = false
     local job = self.backend.run_git(repo,
       { "diff", "--numstat", "--no-renames", "-z", revision, "--" },
-      { generation = generation, max_output = self.max_output },
+      { generation = generation, max_output = self.max_output, low_priority = true },
       function(result, err)
         done = true
         if not self:is_current(generation, root) then return end

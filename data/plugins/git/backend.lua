@@ -1041,6 +1041,7 @@ function backend.run_git(repo, args, opts, callback)
       command = command,
       env = opts.env,
       stdin_data = opts.stdin_data,
+      low_priority = opts.low_priority,
       max_output = max_output,
       max_stderr = opts.max_stderr or 512 * 1024,
     },

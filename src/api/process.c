@@ -1061,6 +1061,7 @@ static bool process_start_posix(
   SDL_Environment *env,
   const char *cwd,
   bool detach,
+  bool low_priority,
   int redirects[3],
   long *pid,
   SDL_IOStream *streams[3]
@@ -1121,6 +1122,8 @@ static bool process_start_posix(
     } else if (setsid() < 0) {
       goto child_fail;
     }
+    if (low_priority)
+      (void) nice(10);
 
     for (int stream = STDIN_FD; stream <= STDERR_FD; ++stream) {
       if (!apply_child_redirect(stream, redirects[stream], pipefd))
@@ -1205,6 +1208,7 @@ static int process_start(lua_State *L) {
   const char *cwd = NULL;
   bool detach = false;
   bool kill_tree = false;
+  bool low_priority = false;
 #ifdef _WIN32
   bool launch_background = true;
 #else
@@ -1234,7 +1238,9 @@ static int process_start(lua_State *L) {
     lua_getfield(L, 2, "cwd");     cwd = luaL_optstring(L, -1, NULL);
     if (lua_getfield(L, 2, "kill_tree") == LUA_TBOOLEAN)
       kill_tree = lua_toboolean(L, -1);
-    lua_pop(L, 8);
+    if (lua_getfield(L, 2, "low_priority") == LUA_TBOOLEAN)
+      low_priority = lua_toboolean(L, -1);
+    lua_pop(L, 9);
   }
   if (kill_tree && detach)
     return push_error(L, "cannot detach an owned process tree", ERROR_INVAL);
@@ -1354,7 +1360,7 @@ static int process_start(lua_State *L) {
 #else
   /* Use our POSIX path instead of SDL3 here because we need process groups for
      non-blocking cleanup of shell-launched child processes. */
-  if (!process_start_posix(args, env, cwd, detach, redirects, &native_pid, native_streams)) {
+  if (!process_start_posix(args, env, cwd, detach, low_priority, redirects, &native_pid, native_streams)) {
     if (env) SDL_DestroyEnvironment(env);
     SDL_DestroyProperties(props);
     return push_error(L, NULL, ERROR_INVAL);
@@ -1396,6 +1402,15 @@ static int process_start(lua_State *L) {
 #ifdef _WIN32
   self->pid = (long) SDL_GetNumberProperty(SDL_GetProcessProperties(process), SDL_PROP_PROCESS_PID_NUMBER, 0);
   self->job = job;
+  if (low_priority) {
+    /* Background work yields the CPU to foreground apps. SDL does not expose the creation flags,
+       so the child runs at normal priority until this call. */
+    HANDLE child = OpenProcess(PROCESS_SET_INFORMATION, FALSE, (DWORD) self->pid);
+    if (child) {
+      SetPriorityClass(child, BELOW_NORMAL_PRIORITY_CLASS);
+      CloseHandle(child);
+    }
+  }
 #else
   self->kill_tree = kill_tree;
   self->pid = native_pid;

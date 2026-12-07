@@ -58,6 +58,7 @@ function worker.run(payload, ctx)
     stdout = process.REDIRECT_PIPE,
     stderr = process.REDIRECT_PIPE,
     env = payload.env and env_block(payload.env) or nil,
+    low_priority = payload.low_priority,
   })
   if not proc then
     finish { error = { kind = "start_failed", message = start_err or "process start failed", code = start_code } }

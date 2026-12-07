@@ -228,6 +228,7 @@ local old_start = process.start
 ---@field kill_tree? boolean A kill also stops the child's children, also after the child ended. Closing the process
 ---object stops them too. This option cannot be combined with detach. Windows requires the bundled SDL job support.
 ---@field background? boolean Launch without foreground-window activation on Windows. Defaults to true on Windows.
+---@field low_priority? boolean Run the child below normal CPU priority, so that it never competes with a foreground app.
 ---@field timeout? number Process operation timeout in seconds.
 ---@field stdin? integer
 ---@field stdout? integer

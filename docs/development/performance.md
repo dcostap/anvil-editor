@@ -69,6 +69,16 @@ Do not stop garbage collection to measure allocations. The removed allocation pr
 
 The shared Windows launcher limits each benchmark process tree to 4 GiB of committed memory. A `memory_limit` failure is not a passing measurement. Keep this protection in baseline worktrees too.
 
+## Background work
+
+Anvil must never slow down the app that the user uses, for example a game that uses all CPU cores. Follow these rules for work that the user did not start:
+
+- Start recurring child processes with `process.start {low_priority = true}`, or `low_priority = true` in a `process_capture` payload or a `run_git` call. On Windows the child runs at below-normal priority. On POSIX it runs at nice 10.
+- Start background work from file events. Do not use a timer as the trigger. A periodic check for missed events waits while the Anvil Window does not have focus. A focus change starts the check.
+- Ask external tools for only the data that the View shows. Measure the command in a large repository before you add a flag.
+
+The shared Git status (`data/plugins/file_git_status.lua`) follows these rules. It runs `git status --ignored=matching`, because the default `--ignored` mode reads each ignored folder to its end. In one large repository, that took 1.3 s of CPU against 0.1 s. Matching mode lists each path of a folder that holds only ignored paths, so the snapshot (`src/git_status_index.c`) reads such folders and marks them ignored. While another app is in front, a file change refreshes the status at most every 10 seconds.
+
 ## Logging / diagnostics
 
 Windows shell, Project, Sidebar and Machine server processes write memory samples in their native logs after five and 35 seconds. Then they check every 30 seconds, but write only after a 32 MiB change or a five-minute interval. `src/memory_stats.c` owns process totals, counters and the reporter thread.
