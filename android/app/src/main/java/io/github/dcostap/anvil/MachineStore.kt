@@ -16,8 +16,10 @@ import javax.crypto.spec.GCMParameterSpec
 
 private const val TAG = "AnvilMachine"
 
-// A paired Machine: where to reach it, and this phone's device ID and token there.
-data class MachineRecord(val machine: String, val host: String, val port: Int, val device: String, val token: String) {
+// A paired Machine: where to reach it, and this phone's device ID and token there. `pin` is the fingerprint of the
+// Machine's TLS certificate. A record from before TLS pairing has none and connects without TLS.
+data class MachineRecord(val machine: String, val host: String, val port: Int, val device: String, val token: String,
+    val pin: String? = null) {
     // "desktop-toros8f" for "desktop-toros8f.tailf9fe20.ts.net". An IP address stays whole.
     val name: String get() = if (host.any { it.isLetter() }) host.substringBefore('.') else host
 }
@@ -39,7 +41,7 @@ class MachineStore(context: Context) {
             try {
                 val item = list.getJSONObject(i)
                 MachineRecord(item.getString("machine"), item.getString("host"), item.getInt("port"),
-                    item.getString("device"), decrypt(item.getString("token")))
+                    item.getString("device"), decrypt(item.getString("token")), item.optString("pin").ifEmpty { null })
             } catch (e: Exception) {
                 Log.e(TAG, "Cannot read a paired Machine", e)
                 null
@@ -51,7 +53,7 @@ class MachineStore(context: Context) {
         val list = JSONArray()
         for (record in records) {
             list.put(JSONObject().put("machine", record.machine).put("host", record.host).put("port", record.port)
-                .put("device", record.device).put("token", encrypt(record.token)))
+                .put("device", record.device).put("token", encrypt(record.token)).put("pin", record.pin))
         }
         val next = File(file.parentFile, file.name + ".new")
         next.writeText(list.toString())

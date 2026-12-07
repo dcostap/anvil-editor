@@ -28,6 +28,7 @@ import java.io.DataInputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.util.UUID
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 
@@ -372,7 +373,7 @@ class MachinesTest {
         rule.waitUntil(10_000) { rule.onAllNodes(hasText("Connecting to Pi")).fetchSemanticsNodes().isNotEmpty() }
         val read = request("agent_transcript")
         rule.onNode(hasSetTextAction()).performTextReplacement("Plant tulips")
-        rule.onNodeWithContentDescription("Send").performClick()
+        tapSend()
         rule.waitUntil(10_000) { rule.onAllNodes(hasText("Waiting for Pi")).fetchSemanticsNodes().isNotEmpty() }
         rule.onNode(hasSetTextAction()).performTextReplacement("And daisies")
         // The link also asks for the conversation while the message waits.
@@ -394,7 +395,7 @@ class MachinesTest {
     fun showsASentMessageAtOnceAndRetriesARefusal() = fakeMachine {
         openPi()
         rule.onNode(hasSetTextAction()).performTextReplacement("Water the roses")
-        rule.onNodeWithContentDescription("Send").performClick()
+        tapSend()
         rule.onNodeWithText("Water the roses").assertExists()
         val first = request("chat.send")
         assertEquals("Water the roses", params.getString("text"))
@@ -416,7 +417,7 @@ class MachinesTest {
     fun findsASentMessageOlderThanTheFirstPage() = fakeMachine {
         openPi()
         rule.onNode(hasSetTextAction()).performTextReplacement("Water the roses")
-        rule.onNodeWithContentDescription("Send").performClick()
+        tapSend()
         reply(request("chat.send"), "{}")
         rule.waitUntil(10_000) { rule.onAllNodes(hasText("Sent")).fetchSemanticsNodes().isNotEmpty() }
         rule.onNodeWithContentDescription("Back").performClick()
@@ -481,7 +482,7 @@ class MachinesTest {
         rule.onNodeWithText("Done").performClick()
         rule.waitUntil(5_000) { rule.onAllNodesWithContentDescription("dot.png").fetchSemanticsNodes().isNotEmpty() }
         rule.onNode(hasSetTextAction()).performTextReplacement("Read these")
-        rule.onNodeWithContentDescription("Send").performClick()
+        tapSend()
         val first = request("files.put_temp")
         assertEquals("notes.txt", params.getString("name"))
         reply(first, "{\"path\":\"C:\\\\Temp\\\\anvil-pastes\\\\a\\\\notes.txt\"}")
@@ -641,7 +642,7 @@ class MachinesTest {
         rule.onNodeWithText("Say hello").performClick()
         rule.onNode(hasSetTextAction()).assert(hasText("/hello "))
         rule.onNode(hasSetTextAction()).performTextReplacement("/hello roses")
-        rule.onNodeWithContentDescription("Send").performClick()
+        tapSend()
         val send = request("chat.send")
         assertEquals("/hello roses", params.getString("text"))
         reply(send, "{}")
@@ -681,10 +682,10 @@ class MachinesTest {
         rule.onNode(hasSetTextAction()).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.PasteText) { it() }
         rule.waitUntil(10_000) { rule.onAllNodesWithContentDescription("first.png").fetchSemanticsNodes().isNotEmpty() }
         rule.onNode(hasSetTextAction()).performTextReplacement("Look")
-        rule.onNodeWithContentDescription("Send").performClick()
+        tapSend()
         val upload = request("files.put_temp")
         rule.onNode(hasSetTextAction()).performTextReplacement("Then this")
-        rule.onNodeWithContentDescription("Send").performClick()
+        tapSend()
         reply(upload, "{\"path\":\"C:\\\\Temp\\\\anvil-pastes\\\\a\\\\first.png\"}")
         val first = request("chat.send")
         assertEquals("Look\n\nC:\\Temp\\anvil-pastes\\a\\first.png", params.getString("text"))
@@ -707,7 +708,7 @@ class MachinesTest {
         rule.waitUntil(10_000) { rule.onAllNodes(hasText("Connecting to Pi")).fetchSemanticsNodes().isNotEmpty() }
         val read = request("agent_transcript")
         rule.onNode(hasSetTextAction()).performTextReplacement("Plant tulips")
-        rule.onNodeWithContentDescription("Send").performClick()
+        tapSend()
         rule.onNodeWithContentDescription("Back").performClick()
         fail(read, "not_found", "Pi is not connected yet")
         reply(request("agent_read"), "{}", "{\"instance\":\"i9\"}")
@@ -814,9 +815,17 @@ class MachinesTest {
         store.save(store.load().filter { it.host != host || it.port.toString() != port })
     }
 
+    // The pairing pins the Machine's TLS certificate, and a connection refuses another certificate before it sends
+    // the token.
     @Test
     fun pairsAndShowsTheAgentStatusOfEachProject() {
         pair()
+        val record = MachineStore(InstrumentationRegistry.getInstrumentation().targetContext).load()
+            .single { it.host == host && it.port.toString() == port }
+        assertEquals(arguments.getString("pin"), record.pin)
+        val credentials = JSONObject().put("device", record.device).put("token", record.token)
+        val refused = runCatching { runBlocking { MachineConnection.open(host!!, port!!.toInt(), credentials, "0".repeat(64)) } }
+        assertEquals("certificate", (refused.exceptionOrNull() as? MachineError)?.code)
         rule.onNodeWithText("Approve the edit", substring = true).assertExists()
         rule.onNodeWithText("No Machine").assertDoesNotExist()
         val header = hasText(arguments.getString("project")!!) and hasClickAction()
@@ -837,10 +846,16 @@ class MachinesTest {
         rule.onNode(hasText("note.md", substring = true) and hasClickAction()).performClick()
         rule.onNodeWithText("note contents").assertExists()
         rule.onNode(hasSetTextAction()).performTextReplacement("Continue")
-        rule.onNodeWithContentDescription("Send").performClick()
+        tapSend()
         rule.waitUntil(20_000) { rule.onAllNodes(hasText("Received: Continue")).fetchSemanticsNodes().isNotEmpty() }
         rule.onAllNodesWithContentDescription("Copy")[0].performClick()
         rule.waitUntil(5_000) { rule.onAllNodesWithContentDescription("Copied").fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    // The keyboard opens when a test types, and the composer moves up with it. A tap at a screen position can miss the
+    // moving button, so the test runs the button's click action.
+    private fun tapSend() {
+        rule.onNodeWithContentDescription("Send").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
     }
 
     private fun pair() {

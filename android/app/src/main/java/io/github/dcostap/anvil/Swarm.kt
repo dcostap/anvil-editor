@@ -385,7 +385,7 @@ class MachineLink(
             try {
                 problem(record.host)?.let { throw MachineError("unreachable", it) }
                 val credentials = JSONObject().put("device", record.device).put("token", record.token)
-                val (opened, hello) = MachineConnection.open(record.host, record.port, credentials)
+                val (opened, hello) = MachineConnection.open(record.host, record.port, credentials, record.pin)
                 val list = hello.optJSONArray("features")
                 features = (0 until (list?.length() ?: 0)).map { list!!.getString(it) }.toSet()
                 level = hello.optString("level", "view")
@@ -609,12 +609,14 @@ class Swarm(private val context: Context) {
     }
 
     // Pairs this phone with the Machine at `host:port` through its pairing code. Pairing the same Machine again
-    // replaces its record.
+    // replaces its record. The pairing uses TLS and pins the Machine's certificate, as the desktop does. It trusts
+    // the certificate that it sees first, so a device in the middle at the moment of pairing could take its place.
     suspend fun pair(host: String, port: Int, code: String, name: String): MachineLink {
-        val (connection, hello) = MachineConnection.open(host, port, JSONObject().put("pair", code).put("name", name))
+        val (connection, hello) = MachineConnection.open(host, port, JSONObject().put("pair", code).put("name", name), "")
         connection.close()
         val device = hello.optJSONObject("device") ?: throw MachineError("invalid_reply", "The Machine sent no device token")
-        val record = MachineRecord(hello.getString("machine"), host, port, device.getString("id"), device.getString("token"))
+        val record = MachineRecord(hello.getString("machine"), host, port, device.getString("id"), device.getString("token"),
+            connection.pin)
         val replaced = links.filter { it.record.machine == record.machine }
         val records = links.filter { it !in replaced }.map { it.record } + record
         withContext(Dispatchers.IO) { store.save(records) }

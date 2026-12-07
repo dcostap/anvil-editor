@@ -246,7 +246,7 @@ Full control covers all Projects on the Machine. Limits for each Project are a l
 - Revocation removes the token and closes the device's open connections and streams at once.
 - Machines reach each other through Tailscale or a local network. The server listens on loopback, and Tailscale Serve exposes it. Share on Local Network makes it listen on the local network too. The network is not the authority: each request carries the device token, because any local process can reach loopback.
 - The server has one self-signed TLS certificate. A pairing uses TLS and saves the certificate's SHA-256 fingerprint in the record. Later connections accept only that certificate. The pairing trusts the first certificate that it sees, so a device in the middle at the moment of pairing could take its place. A short code cannot prevent that without a password-based key exchange.
-- On loopback, the server also accepts connections without TLS: from the local owner, from records paired before TLS and from the Companion. Tailscale encrypts those connections between devices.
+- On loopback, the server also accepts connections without TLS: from the local owner and from records paired before TLS, on the desktop or the Companion. Tailscale encrypts those connections between devices.
 - Each identity has a person field and a device field. Only the owner exists at first.
 
 Reference: t3code uses pairing with scoped sessions, read-only guest links and an optional cloud relay. Its server owns all execution, and each client is a thin view.

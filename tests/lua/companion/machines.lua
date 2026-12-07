@@ -76,6 +76,17 @@ test.describe("Companion Machines", function()
     if context.project then test.ok(test.remove_tree(context.project)) end
   end)
 
+  -- The fingerprint of the server's TLS certificate, which a paired phone pins.
+  local function fingerprint(port)
+    local address = require("net").resolve_address("127.0.0.1")
+    wait_until(function() return address:get_status() ~= "waiting" end, "Cannot resolve the loopback address")
+    local socket = assert(require("net").open_tcp(address, port, true, ""))
+    wait_until(function() return socket:get_status() ~= "waiting" end, "The TLS handshake did not finish")
+    local pin = socket:get_peer_fingerprint()
+    socket:close()
+    return assert(pin, "The server sent no certificate")
+  end
+
   -- Starts the server for the test's Project, makes a pairing code with `level` and runs the instrumented test
   -- class on the emulator. Returns the runner's output.
   local function instrument(context, level, class, tests, ready)
@@ -88,7 +99,7 @@ test.describe("Companion Machines", function()
     if ready then ready() end
     -- The emulator reaches this PC's loopback address through 10.0.2.2.
     local code, output = run {context.adb, "-s", context.serial, "shell", "am", "instrument", "-w",
-      "-e", "host", "10.0.2.2", "-e", "port", tostring(found.port), "-e", "code", pairing.code,
+      "-e", "host", "10.0.2.2", "-e", "port", tostring(found.port), "-e", "code", pairing.code, "-e", "pin", fingerprint(found.port),
       "-e", "project", common.basename(context.project), "-e", "class", PACKAGE .. "." .. class,
       PACKAGE .. ".test/androidx.test.runner.AndroidJUnitRunner"}
     test.equal(code, 0, output)

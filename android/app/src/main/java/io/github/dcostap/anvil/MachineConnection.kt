@@ -10,6 +10,13 @@ import org.json.JSONObject
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.security.MessageDigest
+import java.security.cert.CertificateException
+import java.security.cert.X509Certificate
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLEngine
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.X509ExtendedTrustManager
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
@@ -26,7 +33,9 @@ class MachineError(
 class MachineReply(val result: JSONObject, val bytes: ByteArray)
 
 // One connection to a Machine's server (`anvil serve`). `open` sends `hello`, then requests wait for their replies.
-class MachineConnection private constructor(private val socket: Socket) : AutoCloseable {
+// `pin` is the SHA-256 fingerprint of the Machine's TLS certificate, or null on a connection without TLS. `tcp` is
+// the plain socket under a TLS `socket`, or the same socket.
+class MachineConnection private constructor(private val socket: Socket, private val tcp: Socket, val pin: String?) : AutoCloseable {
     private val output = socket.getOutputStream()
     private val pending = ConcurrentHashMap<Int, CompletableDeferred<MachineFrames.Frame>>()
     private val ids = AtomicInteger(0)
@@ -122,11 +131,17 @@ class MachineConnection private constructor(private val socket: Socket) : AutoCl
             Log.d(TAG, "Machine connection ended: $e")
         }
         close()
-    }
-
-    override fun close() {
+        // The TLS socket sends its close message, which is network work, so this thread and not `close` frees it.
         try {
             socket.close()
+        } catch (_: IOException) {
+        }
+    }
+
+    // Closes the plain socket, which needs no network and stops a write that hangs. Safe on the main thread.
+    override fun close() {
+        try {
+            tcp.close()
         } catch (_: IOException) {
         }
         closed.complete(Unit)
@@ -150,17 +165,28 @@ class MachineConnection private constructor(private val socket: Socket) : AutoCl
 
         // Connects and logs in. The connect and the `hello` reply must finish in 10 seconds, because a forwarder,
         // such as Tailscale Serve, can accept a connection that no server answers. Returns the `hello` result.
-        suspend fun open(host: String, port: Int, credentials: JSONObject): Pair<MachineConnection, JSONObject> {
+        // With `pin`, the connection uses TLS and accepts only the certificate with that fingerprint. An empty pin
+        // accepts any certificate, for a pairing; the connection's `pin` then tells which one it was.
+        suspend fun open(host: String, port: Int, credentials: JSONObject, pin: String? = null): Pair<MachineConnection, JSONObject> {
+            val trust = pin?.let { Pinning(it) }
             val connection = withContext(Dispatchers.IO) {
                 val socket = Socket()
                 try {
                     socket.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
+                    socket.tcpNoDelay = true
+                    if (trust == null) return@withContext MachineConnection(socket, socket, null)
+                    val context = SSLContext.getInstance("TLS").apply { init(null, arrayOf(trust), null) }
+                    val tls = context.socketFactory.createSocket(socket, host, port, true) as SSLSocket
+                    tls.soTimeout = CONNECT_TIMEOUT_MS
+                    tls.startHandshake()
+                    tls.soTimeout = 0
+                    MachineConnection(tls, socket, trust.seen)
                 } catch (e: IOException) {
+                    Log.d(TAG, "Cannot connect to $host:$port: $e")
                     socket.close()
+                    if (trust?.refused == true) throw MachineError("certificate", "The Machine at $host has another certificate. Pair it again.")
                     throw MachineError("offline", "Cannot reach $host:$port")
                 }
-                socket.tcpNoDelay = true
-                MachineConnection(socket)
             }
             try {
                 val hello = withTimeout(CONNECT_TIMEOUT_MS.toLong()) {
@@ -176,4 +202,30 @@ class MachineConnection private constructor(private val socket: Socket) : AutoCl
             }
         }
     }
+}
+
+// Accepts only the Machine certificate with the SHA-256 fingerprint `pin`, or any certificate for an empty pin. The
+// Machine makes its own certificate, so no authority signs it: the fingerprint identifies it.
+private class Pinning(private val pin: String) : X509ExtendedTrustManager() {
+    // The fingerprint of the certificate that the Machine sent, and whether it was not the pinned one.
+    @Volatile var seen: String? = null
+    @Volatile var refused = false
+
+    private fun check(chain: Array<out X509Certificate>?) {
+        val certificate = chain?.firstOrNull() ?: throw CertificateException("The Machine sent no certificate")
+        val found = MessageDigest.getInstance("SHA-256").digest(certificate.encoded).joinToString("") { "%02x".format(it) }
+        if (pin.isNotEmpty() && found != pin) {
+            refused = true
+            throw CertificateException("The Machine's certificate is not the paired one")
+        }
+        seen = found
+    }
+
+    override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) = check(chain)
+    override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?, socket: Socket?) = check(chain)
+    override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?, engine: SSLEngine?) = check(chain)
+    override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = throw CertificateException("Not a server")
+    override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?, socket: Socket?) = throw CertificateException("Not a server")
+    override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?, engine: SSLEngine?) = throw CertificateException("Not a server")
+    override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
 }

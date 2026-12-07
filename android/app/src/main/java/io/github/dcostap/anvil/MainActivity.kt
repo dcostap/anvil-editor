@@ -2,6 +2,7 @@ package io.github.dcostap.anvil
 
 import android.os.Build
 import android.os.Bundle
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
@@ -720,6 +721,7 @@ private fun PairScreen(swarm: Swarm, paired: (MachineLink) -> Unit, back: () -> 
                         } catch (e: MachineError) {
                             error = e.message
                         } catch (e: Exception) {
+                            Log.w("AnvilMachine", "The pairing failed", e)
                             error = "The pairing failed: ${e.message}"
                         } finally {
                             pairing = false
