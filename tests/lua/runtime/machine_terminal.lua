@@ -180,6 +180,16 @@ test.describe("Remote Terminal Session", function()
     for _, session in ipairs(waited.sessions or {}) do ids[#ids + 1] = session.id end
     test.contains(ids, started.session_id)
     test.ok(waited.revision > first.revision)
+    -- A closed Pane's session leaves the list.
+    local marker = USERDIR .. PATHSEP .. "terminal-sessions" .. PATHSEP .. started.session_id .. ".closed"
+    local file = assert(io.open(marker, "wb"))
+    file:close()
+    local after_close
+    context.owner:request("terminal.list", {project = context.project, known = waited.revision, wait = true}, nil,
+      function(e, r) after_close = e or r end)
+    wait_until(function() return after_close end, "The waiting list did not answer the closed marker")
+    for _, session in ipairs(after_close.sessions or {}) do test.not_equal(session.id, started.session_id) end
+    os.remove(marker)
     -- The new shell ends: nothing read it.
     test.is_nil(call(context.owner, "terminal.detach", {link = started.link}))
   end)

@@ -138,12 +138,19 @@ function terminal.new(server)
     -- The Project Sidebar saves each Snooze time by Terminal Session. A past time is no Snooze.
     local ok, snoozes = pcall(storage.load, "sidebar", "snoozes")
     snoozes = ok and type(snoozes) == "table" and snoozes or {}
-    for _, name in ipairs(system.list_dir(USERDIR .. PATHSEP .. "terminal-sessions") or {}) do
-      local record = read_record(name:match("^(%x+)%.lua$"))
+    -- The folder keeps the records of closed Panes for 30 days, so most records have a closed marker.
+    -- Find the markers in the listing, and read only the other records.
+    local names, closed = system.list_dir(USERDIR .. PATHSEP .. "terminal-sessions") or {}, {}
+    for _, name in ipairs(names) do
+      local id = name:match("^(%x+)%.closed$")
+      if id then closed[id] = true end
+    end
+    for _, name in ipairs(names) do
+      local id = name:match("^(%x+)%.lua$")
+      local record = id and not closed[id] and read_record(id)
       local key = record and common.path_compare_key(record.project_path)
       if record and record.status == "running" and (not only or key == only)
-          and terminal_link.host_alive(record.host_pid, record.host_creation_time)
-          and not system.get_file_info(closed_marker(record.session_id)) then
+          and terminal_link.host_alive(record.host_pid, record.host_creation_time) then
         local session = {id = record.session_id}
         for _, field in ipairs(LISTED) do session[field] = record[field] end
         -- A Client copies the Agent Address with this name, as the Sidebar does.
@@ -164,8 +171,9 @@ function terminal.new(server)
   end
   server.sessions_by_project = scan
 
-  local function sessions_of(root)
-    return scan(root)[common.path_compare_key(root)] or {}
+  -- `projects` is a scan of all Projects, so one scan can answer each waiting Project.
+  local function sessions_of(root, projects)
+    return (projects or scan(root))[common.path_compare_key(root)] or {}
   end
 
   -- Each Project's last list gets a new revision when it changes. A waiting list request is answered when its
@@ -174,8 +182,8 @@ function terminal.new(server)
   -- An empty list has revision 0 and is not kept, so a Client cannot grow the cache with Project keys that have no
   -- sessions. The other revisions come from one counter, so a list that is made again gets a new revision.
   local lists, waiters, watching, revisions = {}, {}, false, 0
-  local function current(root)
-    local sessions = sessions_of(root)
+  local function current(root, projects)
+    local sessions = sessions_of(root, projects)
     if #sessions == 0 then
       lists[root] = nil
       return {revision = 0, sessions = sessions}
@@ -211,10 +219,10 @@ function terminal.new(server)
       while #waiters > 0 do
         if dirwatch:check(function() end) or first then
           first = false
-          local states = {}
+          local states, projects = {}, scan()
           for i = #waiters, 1, -1 do
             local waiter = waiters[i]
-            states[waiter.root] = states[waiter.root] or current(waiter.root)
+            states[waiter.root] = states[waiter.root] or current(waiter.root, projects)
             if states[waiter.root].revision ~= waiter.known then
               table.remove(waiters, i)
               answer(waiter, states[waiter.root])
