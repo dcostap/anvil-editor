@@ -226,7 +226,7 @@ local old_start = process.start
 ---@class process.options
 ---@field detach? boolean Keep the child alive independently of this process object.
 ---@field kill_tree? boolean A kill also stops the child's children, also after the child ended. Closing the process
----object stops them too. POSIX process groups always do this.
+---object stops them too. This option cannot be combined with detach. Windows requires the bundled SDL job support.
 ---@field background? boolean Launch without foreground-window activation on Windows. Defaults to true on Windows.
 ---@field timeout? number Process operation timeout in seconds.
 ---@field stdin? integer

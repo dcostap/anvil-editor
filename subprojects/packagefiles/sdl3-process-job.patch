@@ -1,0 +1,53 @@
+diff --git a/src/process/windows/SDL_windowsprocess.c b/src/process/windows/SDL_windowsprocess.c
+index dfefa54..da5f1f5 100644
+--- a/src/process/windows/SDL_windowsprocess.c
++++ b/src/process/windows/SDL_windowsprocess.c
+@@ -258,6 +258,9 @@ bool SDL_SYS_CreateProcessWithProperties(SDL_Process *process, SDL_PropertiesID
+     LPWSTR createprocess_env = NULL;
+     LPWSTR createprocess_cwd = NULL;
+     STARTUPINFOW startup_info;
++    STARTUPINFOEXW extended = {0};
++    STARTUPINFOW *startup = &startup_info;
++    HANDLE job = SDL_GetPointerProperty(props, "anvil.process.create.job", NULL);
+     DWORD creation_flags;
+     SECURITY_ATTRIBUTES security_attributes;
+     HANDLE stdin_pipe[2] = { INVALID_HANDLE_VALUE, INVALID_HANDLE_VALUE };
+@@ -464,7 +467,26 @@ bool SDL_SYS_CreateProcessWithProperties(SDL_Process *process, SDL_PropertiesID
+         }
+     }
+ 
+-    if (!CreateProcessW(NULL, createprocess_cmdline, NULL, NULL, TRUE, creation_flags, createprocess_env, createprocess_cwd, &startup_info, &data->process_information)) {
++    if (job) {
++        SIZE_T bytes = 0;
++        InitializeProcThreadAttributeList(NULL, 1, 0, &bytes);
++        extended.lpAttributeList = SDL_malloc(bytes);
++        if (!extended.lpAttributeList || !InitializeProcThreadAttributeList(extended.lpAttributeList, 1, 0, &bytes)) {
++            SDL_free(extended.lpAttributeList);
++            extended.lpAttributeList = NULL;
++            WIN_SetError("InitializeProcThreadAttributeList");
++            goto done;
++        }
++        if (!UpdateProcThreadAttribute(extended.lpAttributeList, 0, ProcThreadAttributeValue(13, FALSE, TRUE, FALSE), &job, sizeof(job), NULL, NULL)) {
++            WIN_SetError("UpdateProcThreadAttribute(JOB_LIST)");
++            goto done;
++        }
++        extended.StartupInfo = startup_info;
++        extended.StartupInfo.cb = sizeof(extended);
++        startup = &extended.StartupInfo;
++        creation_flags |= EXTENDED_STARTUPINFO_PRESENT;
++    }
++    if (!CreateProcessW(NULL, createprocess_cmdline, NULL, NULL, TRUE, creation_flags, createprocess_env, createprocess_cwd, startup, &data->process_information)) {
+         WIN_SetError("CreateProcess");
+         goto done;
+     }
+@@ -493,6 +515,10 @@ bool SDL_SYS_CreateProcessWithProperties(SDL_Process *process, SDL_PropertiesID
+     result = true;
+ 
+ done:
++    if (extended.lpAttributeList) {
++        DeleteProcThreadAttributeList(extended.lpAttributeList);
++        SDL_free(extended.lpAttributeList);
++    }
+     if (startup_info.hStdInput != INVALID_HANDLE_VALUE &&
+         startup_info.hStdInput != stdin_pipe[READ_END]) {
+         CloseHandle(startup_info.hStdInput);

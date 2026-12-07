@@ -338,6 +338,7 @@ if not get_option('source-only')
 
         sdl = cmake.subproject('sdl3', options: sdl_options)
         sdl_dep = sdl.dependency('SDL3-static')
+        add_project_arguments('-DANVIL_SDL_PROCESS_JOB', language: 'c')
         meson.override_dependency('sdl3', sdl_dep)
     endif
 

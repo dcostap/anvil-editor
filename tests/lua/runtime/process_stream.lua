@@ -63,6 +63,19 @@ test.describe("process stream", function()
     test.not_nil(stream.error)
   end)
 
+  test.it("refuses an owned tree when the process requests detach", function()
+    local proc, reason = process.start(lua_command("os.exit(0)"), {kill_tree = true, detach = true})
+    test.is_nil(proc)
+    test.not_nil(reason)
+  end)
+
+  test.it("waits for the exit status after output closes", function()
+    local stream = test.not_nil(process_stream.start(lua_command(
+      "io.stdout:close() io.stderr:close() system.sleep(0.35) os.exit(19)"), {stderr = true}))
+    test.same(read_all_lines(stream), {})
+    test.equal(stream.exit_code, 19)
+  end)
+
   test.it("keeps reading both pipes after the process exits until their output ends", function()
     -- The output collector can publish bytes after the process reports exit.
     local process_api = require "process"
@@ -73,7 +86,10 @@ test.describe("process stream", function()
     local child = {
       read = function(_, stream) return table.remove(pipes[stream], 1) end,
       running = function() return false end,
-      returncode = function() return 17 end,
+      returncode = function(self)
+        if self.exited then return 17 end
+        self.exited = true
+      end,
       kill = function() end,
     }
     local old_process = _G.process
@@ -137,17 +153,17 @@ test.describe("process stream", function()
   end)
 
   test.it("with kill_tree, a cancel stops a child that keeps stdout open after its parent ended", function()
-    test.skip_if(PLATFORM ~= "Windows", "POSIX process groups hold the children")
     local folder = USERDIR .. PATHSEP .. "process-tree-" .. math.floor(system.get_time() * 1000) % 1000000
     test.ok(common.mkdirp(folder))
     local beat = folder .. PATHSEP .. "beat"
     -- The child writes a new count to `beat` until it stops.
-    local child = ("local n = 0 while true do n = n + 1 local f = io.open(%q, 'wb') if f then f:write(n) f:close() end "
+    local child = ("local n = 0 while n < 400 do n = n + 1 local f = io.open(%q, 'wb') if f then f:write(n) f:close() end "
       .. "system.sleep(0.05) end"):format(beat)
     local parent = ("process.start({%q, 'run', '-e', %q}, {detach = true, stdin = process.REDIRECT_DISCARD, "
       .. "stdout = process.REDIRECT_PARENT, stderr = process.REDIRECT_DISCARD}) io.stdout:write('started\\n') "
       .. "io.stdout:flush()"):format(EXEFILE, child)
-    local stream = test.not_nil(process_stream.start(lua_command(parent), { kill_tree = true }))
+    local command = PLATFORM == "Windows" and lua_command(parent) or {"sh", "-c", '"$@" & echo started', "sh", EXEFILE, "run", "-e", child}
+    local stream = test.not_nil(process_stream.start(command, { kill_tree = true }))
     local function count()
       local f = io.open(beat, "rb")
       local text = f and f:read("*a")

@@ -186,6 +186,8 @@ If changing SDL3 behavior for Anvil, do not rely only on committing inside the l
 
 Current Anvil SDL3 patch:
 
+`sdl3-process-job.patch` adds a creation-time Job Object to Windows process launches. Device commands require it. Windows refuses the launch if it cannot assign the job. A build with system SDL does not launch commands that request tree containment.
+
 - `subprojects/packagefiles/sdl3-titlebar-mousemove-opt-in.patch`
 - listed by `diff_files` in `subprojects/sdl3.wrap`
 - makes SDL3's Win32 titlebar synthetic `WM_MOUSEMOVE` workaround opt-in with `ANVIL_SDL3_TITLEBAR_MOUSEMOVE_FIX=1`

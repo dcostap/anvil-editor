@@ -49,7 +49,8 @@ function worker.run(payload, ctx)
   local outstanding = 0
 
   local function abort()
-    proc:kill()
+    local killed, err = proc:kill()
+    if payload.kill_tree and not killed then error(err or "Cannot stop the process tree") end
     ctx.send { type = "cancelled", payload = {} }
   end
 
@@ -78,15 +79,18 @@ function worker.run(payload, ctx)
         return abort()
       end
     elseif stdout_done and stderr_done then
-      break
+      local code = proc:returncode()
+      if code ~= nil then
+        ctx.send { type = "final", payload = { code = code } }
+        return
+      end
+      system.sleep(POLL_SECONDS)
     else
       -- Process exit can precede the output collector. Only nil means EOF;
       -- an empty read means that the pipe has no bytes available yet.
       system.sleep(POLL_SECONDS)
     end
   end
-
-  ctx.send { type = "final", payload = { code = proc:returncode() or 0 } }
 end
 
 return worker

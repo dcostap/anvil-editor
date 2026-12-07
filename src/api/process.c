@@ -83,6 +83,7 @@ typedef struct process_s {
   bool running;
   bool detached;
   bool process_group;
+  bool kill_tree;
   int returncode;
   int deadline;
   long pid;
@@ -593,6 +594,20 @@ static void stop_output_collector(process_t *self) {
   self->output_thread = NULL;
 }
 
+static bool process_exited(process_t *self) {
+#ifndef _WIN32
+  if (self->kill_tree && self->process_group) {
+    /* Keep the leader waitable until close. Its PID cannot become an unrelated group's ID. */
+    siginfo_t info = {0};
+    if (waitid(P_PID, (id_t) self->pid, &info, WEXITED | WNOHANG | WNOWAIT) != 0 || !info.si_pid)
+      return false;
+    self->returncode = info.si_code == CLD_EXITED ? info.si_status : -info.si_status;
+    return true;
+  }
+#endif
+  return wait_process_handle(self->process, self->native, self->pid, false, &self->returncode);
+}
+
 static bool poll_process(process_t *self, int timeout) {
   Uint64 start = SDL_GetTicks();
 
@@ -608,7 +623,7 @@ static bool poll_process(process_t *self, int timeout) {
       break;
     }
 
-    if (wait_process_handle(self->process, self->native, self->pid, false, &self->returncode)) {
+    if (process_exited(self)) {
       self->running = false;
       drain_stream(self, STDOUT_FD, NULL);
       drain_stream(self, STDERR_FD, NULL);
@@ -625,26 +640,16 @@ static bool poll_process(process_t *self, int timeout) {
 }
 
 #ifdef _WIN32
-/* A job that stops its processes when its last handle closes. The children of `pid` that start after the
-   assignment join the job. Returns NULL when Windows refuses the job. */
-static HANDLE create_kill_job(long pid) {
+/* SDL attaches the job during CreateProcessW, before any child code runs. */
+static HANDLE create_kill_job(void) {
   JOBOBJECT_EXTENDED_LIMIT_INFORMATION info;
   HANDLE job = CreateJobObjectW(NULL, NULL);
-  HANDLE process = NULL;
-  bool ok = false;
 
   if (!job)
     return NULL;
   memset(&info, 0, sizeof(info));
   info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-  /* SDL keeps its process handle open, so Windows cannot give this PID to another process yet. */
-  if (pid > 0)
-    process = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, FALSE, (DWORD) pid);
-  ok = process && SetInformationJobObject(job, JobObjectExtendedLimitInformation, &info, sizeof(info))
-    && AssignProcessToJobObject(job, process);
-  if (process)
-    CloseHandle(process);
-  if (!ok) {
+  if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &info, sizeof(info))) {
     CloseHandle(job);
     return NULL;
   }
@@ -665,6 +670,10 @@ static bool signal_process(process_t *self, signal_e sig) {
   }
 #endif
 
+#ifndef _WIN32
+  if (self->kill_tree && self->process_group)
+    return signal_process_group(self->pid, sig);
+#endif
   if ((!self->process && !self->native) || !poll_process(self, 0))
     return false;
 
@@ -1203,6 +1212,8 @@ static int process_start(lua_State *L) {
       kill_tree = lua_toboolean(L, -1);
     lua_pop(L, 8);
   }
+  if (kill_tree && detach)
+    return push_error(L, "cannot detach an owned process tree", ERROR_INVAL);
 
   if (lua_istable(L, 1)) {
     args = build_args_from_table(L, A, 1);
@@ -1297,11 +1308,25 @@ static int process_start(lua_State *L) {
 #ifdef _WIN32
   /* SDL3 handles Windows-specific process details we need, including
      background console-window suppression through the process properties. */
+  HANDLE job = NULL;
+  if (kill_tree) {
+#ifdef ANVIL_SDL_PROCESS_JOB
+    job = create_kill_job();
+#endif
+    if (!job || !SDL_SetPointerProperty(props, "anvil.process.create.job", job)) {
+      if (job) CloseHandle(job);
+      if (env) SDL_DestroyEnvironment(env);
+      SDL_DestroyProperties(props);
+      return push_error(L, "cannot contain child process tree", ERROR_INVAL);
+    }
+  }
   process = SDL_CreateProcessWithProperties(props);
   if (env) SDL_DestroyEnvironment(env);
   SDL_DestroyProperties(props);
-  if (!process)
+  if (!process) {
+    if (job) CloseHandle(job);
     return push_error(L, NULL, ERROR_INVAL);
+  }
 #else
   /* Use our POSIX path instead of SDL3 here because we need process groups for
      non-blocking cleanup of shell-launched child processes. */
@@ -1346,12 +1371,9 @@ static int process_start(lua_State *L) {
   self->pending_eof[STDERR_FD] = self->streams[STDERR_FD] == NULL;
 #ifdef _WIN32
   self->pid = (long) SDL_GetNumberProperty(SDL_GetProcessProperties(process), SDL_PROP_PROCESS_PID_NUMBER, 0);
-  /* A POSIX process group already holds the children. A child that starts before the assignment stays
-     outside the job; a shell assigns long before it starts its command. */
-  if (kill_tree && !detach)
-    self->job = create_kill_job(self->pid);
+  self->job = job;
 #else
-  (void) kill_tree;
+  self->kill_tree = kill_tree;
   self->pid = native_pid;
   if (!self->detached && self->pid > 0)
     self->process_group = true;
@@ -1507,6 +1529,8 @@ static int self_signal(lua_State *L, signal_e sig) {
   bool tree = false;
 #ifdef _WIN32
   tree = self->job != NULL;
+#else
+  tree = self->kill_tree && self->process_group;
 #endif
 
   /* A job can hold children after the process ended. */
@@ -1527,6 +1551,13 @@ static int f_interrupt(lua_State *L) { return self_signal(L, SIGNAL_INTERRUPT); 
 static void process_close(process_t *self, process_kill_list_t *list) {
   process_kill_t *task = NULL;
   stop_output_collector(self);
+#ifndef _WIN32
+  if (self->native && self->kill_tree && self->process_group) {
+    signal_process_group(self->pid, SIGNAL_KILL);
+    self->process_group = false;
+    self->running = true; /* The normal cleanup path now reaps the leader. */
+  }
+#endif
 
   if ((self->process || self->native) && !self->detached && poll_process(self, 0)) {
     signal_process(self, SIGNAL_TERM);
