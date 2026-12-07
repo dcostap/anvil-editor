@@ -135,7 +135,7 @@ The host also decides where agent operations go.
 
 - **Step 3: local routing.** The Pi Machine already gives the session a control credential and publishes it (`core.serve_agents`, `core.control_runtime`). But a local agent call without `project` takes the caller's key and routes to the laptop, which refuses it. Agent operations for such a Terminal go to the Machine that hosts it.
 - **Step 4: addresses.** The Agent Address of such a Terminal names its host and the Project key there as one nested key: `anvil-machine://<host>/anvil-machine://<laptop>/C:\notes`. The normal routing sends a request to the host with the inner key, so agents pass the address unchanged and need no new parameter. On the host, agent operations accept a key for the owner and for the device whose binding names the key's Machine.
-- Editor operations, such as `pane`, need a loaded Project endpoint. A session that the laptop starts on the main PC has none until the main PC loads **notes @ Laptop**.
+- For a hosted Pi, `workspace_state`, `pane` and `open_file` use the laptop's loaded Project endpoint through the Reverse Dial. The main PC need not load **notes @ Laptop**. Agent calls still go to the Pi Machine.
 
 ### The Pi Machine's Terminal service (step 4)
 
@@ -183,7 +183,7 @@ The main PC serves Terminals only for its own Projects today (`project_root` in 
 
 ## Limits
 
-- Editor operations, such as `pane` and `open_file`, do not reach the laptop's Anvil yet. Today only agent operations go to other Machines.
+- The editor route accepts only Workspace State, Pane operations within the Project, and Open File within its root. Other editor tools do not fall back to the Pi Machine for this Project.
 - Two Machines can both have the same path, such as `C:\Projects\x`. A normal tool with that absolute path acts on the Pi Machine. The instructions and the badge make this rare.
 - The Companion does not see these sessions yet, and the phone as a Project's Machine is out of scope for this plan.
 

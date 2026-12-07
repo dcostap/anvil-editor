@@ -373,6 +373,8 @@ test.describe("Anvil Project routing", function()
     local projects = require "core.machine_project"
     local own_id = projects.own_id
     local key = projects.key(string.rep("a", 32), "C:\\notes")
+    local machines = require "core.machine_agents"
+    local request = machines.request
     local control = require("core.control").new(key)
     local hub = require("core.control_server").open(nil, {
       control = function(project) return common.path_equals(project, key) and control or nil end,
@@ -380,10 +382,10 @@ test.describe("Anvil Project routing", function()
       tick = function() control:tick() end,
     })
     local pi, reader = hub:add_client("pi-terminal"), hub:add_client("reader")
-    local function call(args, token)
+    local function call(args, token, name)
       local done, result, failure
       http.post(hub.url .. "/mcp", "application/json", {jsonrpc = "2.0", id = 7, method = "tools/call",
-        params = {name = "agent_read", arguments = args}}, {headers = {Authorization = "Bearer " .. token},
+        params = {name = name or "agent_read", arguments = args}}, {headers = {Authorization = "Bearer " .. token},
         on_done = function(success, error, body) done, result, failure = true, body, not success and error end})
       local deadline = system.get_time() + 20
       repeat hub:poll(); coroutine.yield() until done or system.get_time() > deadline
@@ -405,7 +407,24 @@ test.describe("Anvil Project routing", function()
       result = call({project = projects.key(string.rep("b", 32), key), terminal = "pi-terminal"}, reader.token)
       test.equal(result.isError, false, result.content and result.content[1].text)
       test.equal(result.structuredContent.instance, "pi-one")
+      machines.request = function(machine, method, params, done)
+        test.equal(machine, string.rep("a", 32))
+        test.equal(method, "editor.call")
+        test.equal(params.project, "C:\\notes")
+        test.equal(params.tool, "workspace_state")
+        done(true, {terminals = {["pi-terminal"] = {pane = "laptop-pane"}}})
+      end
+      result = call({}, pi.token, "workspace_state")
+      test.equal(result.isError, false)
+      test.equal(result.structuredContent.caller_pane, "laptop-pane")
+      test.equal(result.structuredContent.project, key)
+      if PLATFORM == "Windows" then
+        result = call({project = key:gsub("notes", "NOTES")}, pi.token, "terminal_start")
+        test.ok(result.isError)
+        test.ok(result.content[1].text:find("cannot run across Machines", 1, true))
+      end
     end)
+    machines.request = request
     projects.own_id = own_id
     hub:close()
     assert(ok, err)

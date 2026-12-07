@@ -78,6 +78,7 @@ test.describe("Reverse Dial", function()
   end)
 
   test.after_each(function(context)
+    if context.editor then context.editor:close(); context.editor = nil end
     for _, client in ipairs(context.clients) do client:close() end
     if context.phone_record then os.remove(context.phone_record) end
     if context.fake then context.fake.listener:close() end
@@ -99,6 +100,34 @@ test.describe("Reverse Dial", function()
     local read_err, _, bytes = call(laptop, "files.read", {path = context.notes})
     test.is_nil(read_err)
     test.equal(bytes, "Laptop copy\n")
+
+    local params = {project = context.project, caller = string.rep("a", 32), tool = "pane",
+      arguments = {action = "split", target_project = context.root}}
+    test.equal((call(context.laptop_owner, "editor.call", params)).code, "forbidden")
+    test.equal((call(laptop, "editor.call", params)).code, "invalid_request")
+    params.tool, params.arguments = "open_file", {path = context.root .. PATHSEP .. "outside.txt"}
+    test.equal((call(laptop, "editor.call", params)).code, "outside_project")
+    params.tool, params.arguments = "terminal_start", {}
+    test.equal((call(laptop, "editor.call", params)).code, "not_supported")
+
+    -- Publish only a laptop endpoint. Stand in for its GUI and record which file the request opens.
+    local control = require("core.control").new(context.project)
+    function control:call(name, args)
+      assert(name == "open_file")
+      return {opened = args.path}
+    end
+    context.editor = require("core.control_server").open(control)
+    write_file(context.laptop_user .. "/control/1.json", json.encode {version = 1, project = context.project,
+      executable = EXEFILE, url = context.editor.url, token = context.editor.token,
+      pid = system.get_process_id(), created = system.get_process_creation_time()})
+    require("core").add_thread(function()
+      while context.editor do context.editor:poll(); coroutine.yield(.01) end
+    end)
+    params.tool, params.arguments = "open_file", {path = "notes.md", request_id = "remote-open"}
+    local open_err, _, opened = call(laptop, "editor.call", params)
+    test.is_nil(open_err, open_err and open_err.message)
+    test.ok(common.path_equals(json.decode(opened).opened,
+      context.store .. PATHSEP .. context.notes:gsub("^(%a):", "%1")))
 
     -- The laptop serves the main PC as a device, never as its owner. A device cannot start a Project's layout.
     local layout_err = call(laptop, "layout.set", {project = context.project, base = 0, layout = {}})

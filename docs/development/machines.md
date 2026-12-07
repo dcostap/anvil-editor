@@ -163,6 +163,8 @@ The Pi Machine serves the Terminal Sessions of a Project key of another Machine,
 
 Run `runtime/machine_reverse.lua`, `runtime/process_stream.lua` and `node --test tests/pi-device.test.cjs` after changes.
 
+On Windows, `editor.call` accepts `workspace_state`, `pane`, and `open_file` through an authenticated Full Work Permission connection. The request names a served Project with a loaded editor endpoint. Pane moves cannot name another Project. Open File accepts only files under the Project root. The host identifies the caller's Pane from the returned Terminal Session ID. It does not send caller credentials or close privileges to the editor. Run `ui/control_transport.lua` and `runtime/machine_reverse.lua` after routing changes.
+
 ### File access and the Machine guard
 
 `core.fs` holds the Project content of a Project process. `fs.use_machine(discovery, roots)` makes the process use a Machine. `roots` lists the Project's paths.

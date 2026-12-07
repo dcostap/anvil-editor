@@ -207,6 +207,41 @@ function M.new(server, live_record)
   end
   local methods = {}
   for method in pairs(agents.methods) do methods[method] = function(...) return call(method, ...) end end
+  methods["editor.call"] = function(client, id, params)
+    if not client.reverse or client.reverse ~= client.device then
+      return server.fail(client, id, "forbidden", "Editor calls need a Work Permission through its Reverse Dial")
+    end
+    local root = server.project_root(params.project)
+    if not root then return server.fail(client, id, "outside_project", "This Machine has no such Project") end
+    local name, args = params.tool, params.arguments
+    if not agents.editor_methods[name] then return server.fail(client, id, "not_supported", "Unsupported editor tool") end
+    if type(params.caller) ~= "string" or #params.caller ~= 32 or not params.caller:match("^[0-9a-f]+$") then
+      return server.fail(client, id, "invalid_request", "Invalid caller Terminal ID")
+    end
+    if type(args) ~= "table" or args.project ~= nil or args.target_project ~= nil then
+      return server.fail(client, id, "invalid_request", "The editor call must stay in this Project")
+    end
+    if name == "open_file" then
+      if type(args.path) ~= "string" then return server.fail(client, id, "invalid_path", "Name a file") end
+      local path, code, message, disk = server.check_path(common.is_absolute_path(args.path) and args.path or root .. PATHSEP .. args.path)
+      if not path then return server.fail(client, id, code, message) end
+      if not common.path_belongs_to(path, root) then return server.fail(client, id, "outside_project", "File outside this Project") end
+      if not common.path_belongs_to(disk, require("machine").final_path(server.disk_path(root))) then
+        return server.fail(client, id, "outside_project", "File outside this Project")
+      end
+      args.path = disk
+    end
+    if not hub then return server.fail(client, id, "disabled", "Agent control is disabled") end
+    if client.editor_pending then return server.fail(client, id, "busy", "An editor request is pending") end
+    client.editor_pending = true
+    hub:editor_call(root, name, args, function(ok, value)
+      client.editor_pending = nil
+      if client.dead then return end
+      if not ok then return server.fail(client, id, "failed", value) end
+      if name == "workspace_state" then value.projects = nil end
+      server.reply(client, id, {result = {}}, json.encode(value))
+    end, function() return client.dead end, "work:" .. client.device .. ":" .. params.caller)
+  end
   -- `pi.new {project}` opens a Terminal in a new Pane of the Project and types `pi`, as the Sidebar's New Pi does.
   -- A Project that no desktop Window shows loads first, without focus. The desktop keeps its focus. The reply gives
   -- the Terminal Session's ID; Pi connects a few seconds later.

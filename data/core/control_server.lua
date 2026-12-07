@@ -486,6 +486,24 @@ function M:hub_tool(client, request, args, name, tool_result, control, external_
     args.project = nil
     return self:run(client, target, name, args, client.caller, sender, tool_result)
   end
+  -- The hosted Pi's own editor is on the Project's Machine. Never fall back to a desktop on this PC.
+  local caller_project = hub.project_of(client.caller)
+  local machine, path = projects.parse(caller_project)
+  if machine and common.path_equals(caller_project, project) then
+    if not machine_agents.editor_methods[name] then return tool_result(false, "This editor tool cannot run across Machines") end
+    args.project = nil
+    client.forwarding, client.deadline = true, system.get_time() + 48
+    return machine_agents.request(machine, "editor.call", {project = path, tool = name, arguments = args,
+      caller = client.caller}, function(ok, value)
+      if ok and name == "workspace_state" then
+        value.project, value.caller_terminal = caller_project, client.caller
+        local terminal = value.terminals and value.terminals[client.caller]
+        value.caller_pane = terminal and terminal.pane
+        value.projects = {[caller_project] = {project = caller_project}}
+      end
+      tool_result(ok, value)
+    end, function() return client.dead end)
+  end
   -- The Project process owns its Panes, so it answers editor operations.
   return self:endpoint(client, project, function(found, err)
     if not found then return tool_result(false, err) end
@@ -516,11 +534,13 @@ end
 
 -- Calls the editor tool `name` in the Project process of the loaded Project `project`. `done(ok, value)` gets the
 -- tool's result or its error. The Machine server uses it for the few editor actions that a paired device may ask for.
-function M:editor_call(project, name, args, done, cancelled)
+function M:editor_call(project, name, args, done, cancelled, caller)
   local client = {}
   self:endpoint(client, project, function(found, err)
+    if cancelled and cancelled() then return end
     if not found then return done(false, err) end
-    project_request(found, {jsonrpc = "2.0", id = 1, method = "tools/call", params = {name = name, arguments = args}},
+    project_request(found, {jsonrpc = "2.0", id = 1, method = "tools/call", params = {name = name, arguments = args,
+      _meta = caller and {anvil_caller = caller} or nil}},
       function(body)
         local result = body and body.result
         if type(result) ~= "table" then return done(false, body and body.error and body.error.message or "Project control is unavailable") end

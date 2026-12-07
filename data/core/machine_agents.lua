@@ -2,6 +2,7 @@
 local core = require "core"
 local json = require "core.lsp.json"
 local M = { methods = { agent_read = true, agent_send = true, agent_wait = true, agent_transcript = true, agent_interrupt = true } }
+M.editor_methods = {workspace_state = true, pane = true, open_file = true}
 
 -- Sends one request to Machine `id`. One connection per call bounds its lifetime and never replays a request after
 -- a disconnect. `done(ok, value)` gets the decoded reply bytes, or else the result. The reply can take `timeout`
@@ -9,7 +10,9 @@ local M = { methods = { agent_read = true, agent_send = true, agent_wait = true,
 function M.request(id, method, params, done, cancelled, timeout)
   if type(id) ~= "string" or #id ~= 32 or not id:match("^%x+$") then return done(false, "Invalid Machine ID") end
   local project = require "core.machine_project"
-  local client = require("core.machine_client").new(project.machine_file(id))
+  local file = method == "editor.call" and (USERDIR .. PATHSEP .. "machine" .. PATHSEP .. "reverse" .. PATHSEP .. id .. ".json")
+    or project.machine_file(id)
+  local client = require("core.machine_client").new(file)
   core.add_thread(function()
     local deadline = system.get_time() + 10
     while client.state == "connecting" and system.get_time() < deadline and not cancelled() do coroutine.yield(.01) end

@@ -25,6 +25,8 @@ Use `agent_read` with the copied `project` and `terminal`. Use the returned `ins
 
 A Machine address names the host by ID. Anvil routes reads, transcripts, sends, waits and interrupts through that Machine's authenticated connection. The destination must grant Full control. Pairing in one direction does not grant control in the reverse direction. No editor Pane needs to remain open on the host. The Terminal Session and Pi must still be running. Machine addresses never fall back to a same-named local Project.
 
+A Pi hosted on another Machine can inspect its Project's Workspace, split a Pane, or open a Project file. Omit `project` to target the loaded Project on the Project's Machine. These calls use the Reverse Dial, not the Pi Machine's desktop. `workspace_state` lists only that Project. Use the returned Pane IDs with `pane`. Cross-Project moves are not supported on this route.
+
 The default target is the caller's Project. Operations preserve focus unless `focus: true` requests a change. A focus request, also `pane` with `action: "focus"`, selects the Project in its Window, as a Sidebar row click does. Otherwise a background Project changes focus that no Window shows. A confirmation can take focus. Snooze hides its Pane through the normal Snooze behavior.
 
 A `pane` or `terminal` close request approves the calling agent's own running Terminal Session, identified by its credential. Other Views keep their normal close checks, including unsaved files and busy Terminals in Navigation History. Reconnecting sessions still require confirmation. No `force` argument is available. Self-close can stop the agent before the tool reply arrives.

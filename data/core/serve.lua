@@ -54,6 +54,7 @@ local FULL_CONTROL = {["layout.set"] = true, ["files.write"] = true, ["files.put
 -- Tailscale Serve and other forwarders need a port that stays the same across restarts.
 local DEFAULT_PORT, OWNER_CHECK_SECONDS = 7690, 1
 if PLATFORM == "Windows" then
+  FEATURES[#FEATURES + 1], FULL_CONTROL["editor.call"] = "editor.call", true
   for method in pairs(require("core.machine_agents").methods) do
     FEATURES[#FEATURES + 1], FULL_CONTROL[method] = method, true
   end
