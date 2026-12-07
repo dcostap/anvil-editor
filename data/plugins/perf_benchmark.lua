@@ -9,6 +9,10 @@ end
 
 if not truthy(os.getenv("ANVIL_PERF_BENCHMARK")) then return {} end
 
+-- A private Win32 desktop cannot own the foreground. Measure frames as if Anvil were in front, not at the
+-- background frame rate.
+system.app_has_focus = function() return true end
+
 local core = require "core"
 local common = require "core.common"
 local command = require "core.command"

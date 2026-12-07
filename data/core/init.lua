@@ -3705,6 +3705,9 @@ local run_skip_no_focus   = 0
 local run_burst_events    = 0
 local run_has_focus       = true
 local run_next_frame_time = 0
+-- While another app is in front and the user gives no input, draw at most this many frames each second.
+local BACKGROUND_FPS = 4
+local run_last_draw_time = 0
 local perf_last_redraw_time = nil
 local perf_smoothed_fps = 0
 local focus_diag_last_state = nil
@@ -3844,6 +3847,8 @@ function core.run_step(options)
   if core.window then
     record_input_window_focus(system.window_has_focus(core.window), "native-focus-transition", false)
   end
+  -- Input over an unfocused Window, such as a wheel scroll, starts a burst and draws at full rate.
+  local background_frames = core.window ~= nil and run_burst_events <= now and not system.app_has_focus(core.window)
 
   local function run_step_sleep(seconds)
     seconds = seconds or 0
@@ -3944,7 +3949,8 @@ function core.run_step(options)
   -- window is focused makes every scheduler wake run a full core.step().
   if core.redraw then
     run_skip_no_focus = core.frame_start + 5
-    run_next_step     = nil
+    run_next_step     = background_frames
+      and math.min(run_next_step or math.huge, run_last_draw_time + 1 / BACKGROUND_FPS) or nil
   end
 
   -- detect events that arrived via SDL_AppEvent before this iteration
@@ -4063,7 +4069,8 @@ function core.run_step(options)
         run_next_step = nil
       end
     else -- if we redrew, then make sure we only draw at most FPS/sec
-      if active_present_paced then
+      run_last_draw_time = now
+      if active_present_paced and not background_frames then
         -- A present-paced renderer already waited for vsync inside
         -- renderer.end_frame(). Do not add SDL_Delay jitter after it.
         run_next_frame_time = now
@@ -4071,7 +4078,7 @@ function core.run_step(options)
         skipped_post_present_sleep = true
       else
         local elapsed    = now - core.frame_start
-        local next_frame = math.max(0, 1 / core.fps - elapsed)
+        local next_frame = math.max(0, 1 / (background_frames and BACKGROUND_FPS or core.fps) - elapsed)
         run_next_frame_time = now + next_frame
         run_next_step = run_next_step or run_next_frame_time
         run_step_sleep(math.min(uncapped and 0 or 1, next_frame, time_to_wake))

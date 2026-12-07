@@ -776,7 +776,7 @@ function core.run_step()
         local menu_moves = draw_menu(surface, width, height)
         renderer.end_frame()
         core.redraw = false
-        local delay = surface.view:animation_delay(now)
+        local delay = surface.view:animation_delay(now, not system.app_has_focus(core.window))
         if menu_moves then delay = math.min(delay or math.huge, 1 / core.fps) end
         surface.spin_at = delay and now + delay
       end

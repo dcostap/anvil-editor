@@ -779,6 +779,11 @@ static int f_window_has_focus(lua_State *L) {
   lua_pushboolean(L, anvil_window_focus(ren)); return 1;
 }
 
+static int f_app_has_focus(lua_State *L) {
+  RenWindow *ren = *(RenWindow**)luaL_checkudata(L, 1, API_TYPE_RENWINDOW);
+  lua_pushboolean(L, anvil_window_app_focus(ren)); return 1;
+}
+
 static int f_terminal_preparation(lua_State *L) {
   uint32_t eligible = (lua_toboolean(L, 1) ? ANVIL_PREPARED_SHELL : 0) |
     (lua_toboolean(L, 2) ? ANVIL_PREPARED_PI : 0);
@@ -3371,6 +3376,7 @@ static const luaL_Reg lib[] = {
   { "drag_files",            f_drag_files            },
   { "clear_ime",             f_clear_ime             },
   { "window_has_focus",      f_window_has_focus      },
+  { "app_has_focus",         f_app_has_focus         },
   { "window_should_render",  f_window_should_render  },
   { "terminal_preparation",  f_terminal_preparation  },
   { "window_focus_diagnostics", f_window_focus_diagnostics },

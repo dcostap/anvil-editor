@@ -75,6 +75,7 @@ local SHIMMER_TRAVEL, SHIMMER_PERIOD, SHIMMER_FRAME = 1.3, 1.3, 1 / 30
 -- The longest step between two frames. After a pause, an animation starts where it stopped.
 local MAX_STEP = 1 / 30
 local FRAME = 1 / 120
+local BACKGROUND_FPS = 4
 
 local DAY = 24 * 60 * 60
 local WEEK, MONTH = 7 * DAY, 30 * DAY
@@ -2504,10 +2505,12 @@ function SidebarView:draw_attention_pills()
   end
 end
 
--- Seconds until the next spinner frame, elapsed-time update, animation frame or hover tooltip.
-function SidebarView:animation_delay(clock)
+-- Seconds until the next spinner frame, elapsed-time update, animation frame or hover tooltip. With `background`,
+-- another app is in front, and the spinner and the shimmer turn at most BACKGROUND_FPS times each second.
+function SidebarView:animation_delay(clock, background)
   local delay = self.spinning and tab.spinner_delay(clock) or nil
   if self.shimmer_delay then delay = math.min(delay or math.huge, self.shimmer_delay) end
+  if delay and background then delay = math.max(delay, 1 / BACKGROUND_FPS) end
   if self.animating or self.focus_feedback:active(clock) then delay = math.min(delay or math.huge, FRAME) end
   if self.ticking then delay = math.min(delay or 1, 1 - clock % 1) end
   if self.tooltip_text then

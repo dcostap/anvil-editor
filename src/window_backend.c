@@ -64,6 +64,19 @@ bool anvil_window_focus(RenWindow *ren) {
 #endif
   return (SDL_GetWindowFlags(ren->cache.window) & SDL_WINDOW_INPUT_FOCUS) != 0;
 }
+bool anvil_window_app_focus(RenWindow *ren) {
+#ifdef _WIN32
+  /* A window without a Win32 handle, such as one of the dummy video driver, uses its own focus. */
+  if (anvil_window_hosted(ren) ||
+      SDL_GetPointerProperty(SDL_GetWindowProperties(ren->cache.window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL)) {
+    DWORD pid = 0;
+    HWND foreground = GetForegroundWindow();
+    if (foreground) GetWindowThreadProcessId(foreground, &pid);
+    return pid && (pid == GetCurrentProcessId() || pid == anvil_hosted_surface_shell_pid());
+  }
+#endif
+  return anvil_window_focus(ren);
+}
 bool anvil_window_should_render(RenWindow *ren) {
   return !anvil_window_hosted(ren) || anvil_hosted_surface_should_render();
 }
