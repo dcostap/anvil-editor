@@ -34,10 +34,10 @@ test.describe("Machine server", function()
   end
 
   -- Returns the reply's JSON and bytes, or nil when the server closes the connection.
-  local function call(client, method, params)
+  local function call(client, method, params, payload)
     local id = client.next_id
     client.next_id = id + 1
-    test.ok(client.socket:write(machine.frame("request", id, json.encode({method = method, params = params}))))
+    test.ok(client.socket:write(machine.frame("request", id, json.encode({method = method, params = params}), payload)))
     local deadline = system.get_time() + 10
     while system.get_time() < deadline do
       local kind, reply_id, body, bytes = client.decoder:next()
@@ -260,6 +260,26 @@ test.describe("Machine server", function()
     test.equal(hello.level, level)
     return hello.device, client, code
   end
+
+  test.it("transfers binary chunks without replacing a destination", function(context)
+    local c = owner(context)
+    local dest = context.project .. PATHSEP .. "copy.bin"
+    local function step(op, offset, bytes)
+      return call(c, "files.transfer", {op = op, path = dest, offset = offset}, bytes)
+    end
+    local bytes = "\000\255\128test"
+    test.not_nil(step("send").result)
+    test.equal(step("chunk", 0, bytes).result.hash, machine.content_version(bytes))
+    test.is_nil(system.get_file_info(dest))
+    test.not_nil(step("finish", #bytes).result)
+    test.not_nil(step("send").error)
+    test.equal(step("receive").result.size, #bytes)
+    local reply, got = step("chunk", 0)
+    test.equal(reply.result.hash, machine.content_version(bytes))
+    test.equal(got, bytes)
+    test.not_nil(step("finish", #bytes).result)
+    c.socket:close()
+  end)
 
   test.it("pairs a device with a one-time code, and the device logs in with its own token", function(context)
     local device, client, code = pair(context, "full")

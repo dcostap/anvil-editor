@@ -11,7 +11,7 @@ Example: the laptop opens `C:\notes` as a local Project. The user starts **New P
 ## Model
 
 - **Pi stays complete.** It starts as a normal Pi, with all of the owner's extensions, custom tools, skills and settings. Its normal tools act on its Pi Machine.
-- **Anvil adds Device Tools.** `data/tools/agent-sessions/pi-device.cjs` adds `device_read`, `device_write`, `device_edit`, `device_bash` and `device_search` to a hosted Pi. These tools act on the Project's Machine.
+- **Anvil adds Device Tools.** `data/tools/agent-sessions/pi-device.cjs` adds file, command, search and copy tools to a hosted Pi.
 - **New names, not replacements.** The owner's custom tools already replace `read`, `edit`, `write` and `bash`. New names prevent two extensions from claiming one tool.
 - **Pi knows that it uses two computers.** Its instructions get one paragraph that names the Project's Machine and folder, tells it to use the Device Tools for them, and says that its normal tools act on its Pi Machine.
 - **Pi works in a work folder.** Pi starts in a work folder on its Pi Machine, not in a Project folder. A normal tool with a relative path acts on that folder, never on a Project file on the wrong Machine.
@@ -70,6 +70,7 @@ Each desktop Anvil already runs `anvil serve`, so the laptop already serves its 
 | `device_edit` | `files.read`, then a conditional `files.write` with the read version |
 | `device_bash` | New `exec` operation: runs a command in a folder, streams its output and returns its exit code. Needs Full control. |
 | `device_search` | `search.start` and `search.read`, with the bundled `rg` of the Project's Machine |
+| `device_copy` | Copies one file between the Pi Machine and the Project's Machine, in either direction. It verifies each binary chunk and never replaces an existing destination. File contents stay out of the conversation. |
 
 Rules:
 

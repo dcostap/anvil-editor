@@ -44,7 +44,7 @@ function fakeMachine(files, handle = () => undefined) {
         const { method, params } = request;
         if (handle(method, params, bytes, (value, out) => reply(id, value, out), socket) !== undefined) continue;
         if (method === "hello") {
-          reply(id, { result: { protocol: 1, machine: LAPTOP, os: "Windows", level: "full", features: ["exec.start"] } });
+          reply(id, { result: { protocol: 1, machine: LAPTOP, os: "Windows", level: "full", features: ["exec.start", "files.transfer"] } });
         } else if (method === "files.read") {
           if (!(params.path in files)) reply(id, { error: { code: "not_found", message: "The file does not exist" } });
           else reply(id, { result: { version: version(files[params.path]) } }, content(files[params.path]));
@@ -108,11 +108,38 @@ async function eventually(check, message) {
   }
 }
 
+test("copies a binary larger than one file frame in either direction", async () => {
+  const source = crypto.randomBytes(17 * 1024 * 1024 + 19), chunks = [];
+  let send;
+  const t = await setup({}, (method, p, bytes, reply) => {
+    if (method !== "files.transfer") return;
+    if (p.op === "send" || p.op === "receive") {
+      send = p.op === "send";
+      reply({ result: { size: source.length } });
+    } else if (p.op === "chunk") {
+      if (send) chunks.push(bytes);
+      else bytes = source.subarray(p.offset, p.offset + 1024 * 1024);
+      reply({ result: { hash: crypto.createHash("sha256").update(bytes).digest("hex") } }, send ? undefined : bytes);
+    } else reply({ result: {} });
+    return true;
+  });
+  try {
+    const pi_path = path.join(t.dir, "sample.exe"), params = { pi_path, project_path: "sample.exe" };
+    await fs.writeFile(pi_path, source);
+    const sent = await t.run("device_copy", { ...params, direction: "send" });
+    assert.match(sent.content[0].text, /SHA-256:/);
+    assert.ok(Buffer.concat(chunks).equals(source));
+    await fs.unlink(pi_path);
+    await t.run("device_copy", { ...params, direction: "receive" });
+    assert.ok((await fs.readFile(pi_path)).equals(source));
+  } finally { await t.close(); }
+});
+
 test("reads, writes and edits the Project's files on the other Machine", async () => {
   const files = { "C:\\notes\\a.md": "one\r\ntwo\r\nthree\r\n" };
   const t = await setup(files);
   try {
-    assert.deepEqual([...t.tools.keys()].sort(), ["device_bash", "device_edit", "device_read", "device_search", "device_write"]);
+    assert.deepEqual([...t.tools.keys()].sort(), ["device_bash", "device_copy", "device_edit", "device_read", "device_search", "device_write"]);
     const read = await t.run("device_read", { path: "a.md", offset: 2, limit: 1 });
     assert.equal(read.content[0].text, "two\r\n\n[2 more lines. Use offset=3 to continue.]");
 

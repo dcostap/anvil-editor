@@ -152,7 +152,7 @@ Run `runtime/machine_reverse.lua` after changes.
 
 At most 8 commands run at the same time, on their own worker pool, so they never stop a search. A new command gets `busy` when 8 run. A command stops when its Client closes, or when the Client sends no read for 60 seconds after the last reply. A finished command keeps its last output until a read takes it. Commands start with `process.start {kill_tree = true}`. On Windows the command and its children are in a Job Object, so a stop also ends a child that keeps the output open after the shell ended. On POSIX the process group does this.
 
-`data/tools/agent-sessions/pi-device.cjs` gives a Pi the Device Tools `device_read`, `device_write`, `device_edit`, `device_bash` and `device_search` when `ANVIL_TERMINAL_PROJECT` is the key of a Project on another Machine. `pi.cjs` loads it; `ANVIL_PI_DEVICE=0` turns it off.
+`data/tools/agent-sessions/pi-device.cjs` gives a hosted Pi the Device Tools `device_read`, `device_write`, `device_edit`, `device_bash`, `device_search` and `device_copy`. `pi.cjs` loads them when `ANVIL_TERMINAL_PROJECT` identifies a Project on another Machine. `ANVIL_PI_DEVICE=0` turns them off. `device_copy` uses a separate Full connection for each transfer. Each request carries at most 1 MiB of file data. The receiver publishes the temporary file only after verification.
 
 - The tools connect only through the Reverse Dial file, never through a paired record, so the end of the Work Permission stops them. `hello` sends the Machine ID from the key as `relay`, and the reply must name that Machine.
 - Paths use the form of the other Machine, from its `hello`. A relative path starts at the Project's folder. On Windows a drive-relative or root-relative path is refused.

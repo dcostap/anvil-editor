@@ -5,6 +5,7 @@
 "use strict";
 const fs = require("fs");
 const net = require("net");
+const crypto = require("crypto");
 const path = require("path");
 const { StringDecoder } = require("string_decoder");
 
@@ -202,7 +203,9 @@ module.exports = function (pi) {
   try { own = fs.readFileSync(path.join(userdir, "machine", "id"), "utf8").trim(); } catch {}
   const [, machine, folder] = parsed;
   if (machine === own) return;
-  const device = link(path.join(userdir, "machine", "reverse", `${machine}.json`), machine);
+  const recordFile = path.join(userdir, "machine", "reverse", `${machine}.json`);
+  const device = link(recordFile, machine);
+  const transfers = new Set();
 
   // Paths keep the form of the Project's Machine. A relative path starts at the Project's folder. The Machine
   // server checks that the result is in one of its Projects.
@@ -383,6 +386,59 @@ module.exports = function (pi) {
       }
     } });
 
+  pi.registerTool({ name: "device_copy", label: "Copy between Machines",
+    description: "Copy one file, including large binaries, between the Pi Machine and the Project's Machine. Never overwrites. Use send for Pi to Project or receive for Project to Pi. Give an absolute path on the Pi Machine.",
+    parameters: { type: "object", required: ["direction", "pi_path", "project_path"], properties: {
+      direction: { type: "string", enum: ["send", "receive"] }, pi_path: { type: "string" }, project_path: { type: "string" } } },
+    async execute(_id, { direction, pi_path, project_path }, signal) {
+      if (!["send", "receive"].includes(direction) || !path.isAbsolute(pi_path)) throw new Error("Give a direction and an absolute Pi Machine path");
+      const upload = direction === "send", transfer = link(recordFile, machine);
+      transfers.add(transfer);
+      let file, temp, offset = 0;
+      const digest = crypto.createHash("sha256");
+      try {
+        signal?.throwIfAborted();
+        const c = await until(transfer.connect(), signal);
+        if (!c.hello.features?.includes("files.transfer")) throw new Error("Update Anvil on the Project's Machine to copy files");
+        const call = (params, bytes) => { signal?.throwIfAborted(); return until(c.send("files.transfer", params, bytes), signal); };
+        const start = await call({ op: direction, path: resolve(c, project_path) });
+        if (upload) file = await fs.promises.open(pi_path, "r");
+        else {
+          await fs.promises.mkdir(path.dirname(pi_path), { recursive: true });
+          const candidate = `${pi_path}.anvil-copy-${crypto.randomUUID()}`;
+          file = await fs.promises.open(candidate, "wx", 0o600); temp = candidate;
+        }
+        const stat = await file.stat();
+        if (!stat.isFile()) throw new Error("Expected a regular file");
+        const size = upload ? stat.size : start.result.size;
+        if (!Number.isSafeInteger(size) || size < 0) throw new Error("Invalid file size");
+        const buffer = upload && Buffer.allocUnsafe(1024 * 1024);
+        while (offset < size) {
+          let bytes;
+          if (upload) {
+            const { bytesRead } = await file.read(buffer, 0, Math.min(buffer.length, size - offset));
+            bytes = buffer.subarray(0, bytesRead);
+          }
+          const reply = await call({ op: "chunk", offset }, bytes);
+          if (!upload) bytes = reply.bytes;
+          if (!bytes.length || offset + bytes.length > size || crypto.createHash("sha256").update(bytes).digest("hex") !== reply.result.hash) throw new Error("Copy verification failed");
+          if (!upload) await file.writeFile(bytes);
+          digest.update(bytes); offset += bytes.length;
+        }
+        if (upload && (await file.stat()).mtimeMs !== stat.mtimeMs) throw new Error("Source changed during copy");
+        await file.close(); file = null;
+        await call({ op: "finish", offset });
+        if (!upload) await fs.promises.link(temp, pi_path);
+        return text(`Copied ${offset} bytes. SHA-256: ${digest.digest("hex")}`);
+      } finally {
+        transfer.close();
+        transfers.delete(transfer);
+        if (file) await file.close();
+        if (temp) await fs.promises.unlink(temp);
+      }
+    },
+  });
+
   pi.registerTool({ name: "device_search", label: "Search on the Project's Machine",
     description: "Search file contents on the Project's Machine with ripgrep. Gives file:line:text for each match. path is a folder or file in the Project's folder.",
     parameters: { type: "object", required: ["pattern"], properties: { pattern: { type: "string", description: "A regular expression, or text with literal" },
@@ -427,11 +483,11 @@ module.exports = function (pi) {
   pi.on("before_agent_start", async event => {
     const agents = await projectInstructions();
     const paragraph = `\n\n# Project on another Machine\nYour Project is ${folder} on ${device.name()}, another computer. ` +
-      `Use device_read, device_write, device_edit, device_bash and device_search for its files and commands; relative paths start at ${folder}. ` +
+      `Use device_copy to copy files between Machines. Use device_read, device_write, device_edit, device_bash and device_search for its files and commands; relative paths start at ${folder}. ` +
       `Your other tools, such as read, edit, write and bash, act on this PC, where you run. Your working folder on this PC holds no Project files.` +
       (agents ? `\n\nProject instructions from ${device.name()} (${folder}), AGENTS.md:\n${agents}` : "");
     return { systemPrompt: event.systemPrompt + paragraph };
   });
 
-  pi.on("session_shutdown", () => device.close());
+  pi.on("session_shutdown", () => { device.close(); for (const transfer of transfers) transfer.close(); });
 };

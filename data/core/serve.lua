@@ -18,6 +18,7 @@ local FEATURES = {"projects.list", "files.list", "files.changes", "files.stat", 
 local SERVICES = {"core.serve_files", "core.serve_search", "core.serve_layout", "core.serve_external", "core.serve_ports",
   "core.serve_exec"}
 FEATURES[#FEATURES + 1] = "projects.paths"
+FEATURES[#FEATURES + 1] = "files.transfer"
 for _, name in ipairs({"external.register", "external.list", "external.read", "external.post", "chat.read", "chat.recipients", "chat.send", "chat.reply"}) do
   FEATURES[#FEATURES + 1] = name
 end
@@ -44,7 +45,7 @@ end
 local MAX_CLIENTS, MAX_REQUEST_JSON, MAX_FILE, HELLO_TIMEOUT = 32, 64 * 1024, 16 * 1024 * 1024, 10
 local MAX_SAVES, PAIRING_TIME, PAIRING_ATTEMPTS, MAX_NAME = 1024, 300, 5, 100
 -- A View device only reads. These methods need Full control.
-local FULL_CONTROL = {["layout.set"] = true, ["files.write"] = true, ["files.put_temp"] = true, ["clipboard.set"] = true, ["files.mkdir"] = true, ["files.move"] = true,
+local FULL_CONTROL = {["files.transfer"] = true, ["layout.set"] = true, ["files.write"] = true, ["files.put_temp"] = true, ["clipboard.set"] = true, ["files.mkdir"] = true, ["files.move"] = true,
   ["files.copy"] = true, ["files.delete"] = true, ["pairing.start"] = true, ["devices.list"] = true, ["devices.revoke"] = true,
   ["terminal.start"] = true, ["pi.new"] = true, ["pi.start"] = true, ["terminal.snooze"] = true, ["projects.fold"] = true, ["terminal.close"] = true, ["pi.models"] = true, ["pi.configure"] = true,
   ["pi.image"] = true, ["pi.compact"] = true, ["sharing.set"] = true, ["external.register"] = true, ["external.post"] = true, ["chat.read"] = true,

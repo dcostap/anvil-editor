@@ -231,7 +231,71 @@ function files.new(server)
     end
   end
 
-  return {["files.list"] = list, ["files.changes"] = changes, ["files.stat"] = stat_paths,
+  -- Each copy uses a dedicated Reverse Dial connection. Closing it discards unfinished work.
+  local function discard(client)
+    local t = client.transfer
+    if not t then return end
+    client.transfer = nil
+    if t.file then t.file:close() end
+    if t.temp then
+      local _, _, _, disk = server.check_path(t.temp_path)
+      if disk == t.temp then os.remove(t.temp) end
+    end
+  end
+  server.on_close(discard)
+  local function transfer(client, id, p, bytes)
+    local t, result, out = client.transfer, {}, nil
+    local function fail(message)
+      discard(client)
+      return server.fail(client, id, "transfer_failed", message)
+    end
+    if p.op == "send" or p.op == "receive" then
+      if t then return fail("A transfer is already open") end
+      local path, code, message, disk = server.check_path(p.path)
+      if not path then return server.fail(client, id, code, message) end
+      t = {path = path, disk = disk, offset = 0, upload = p.op == "send"}
+      if t.upload then
+        if system.get_file_info(disk) then return fail("Destination already exists") end
+        local suffix = ".anvil-copy-" .. require("net").random_token()
+        t.temp_path = path .. suffix
+        local parent = common.dirname(disk)
+        if not system.get_file_info(parent) and not common.mkdirp(parent) then return fail("Cannot create destination folder") end
+        local _, _, _, temp = server.check_path(t.temp_path)
+        if not temp or system.get_file_info(temp) then return fail("Cannot create temporary file") end
+        t.temp = temp
+      elseif (system.get_file_info(disk) or {}).type ~= "file" then return fail("Expected a source file") end
+      t.file = io.open(t.temp or disk, t.upload and "wb" or "rb")
+      if not t.file then return fail("Cannot open file") end
+      client.transfer = t
+      if not t.upload then result.size = t.file:seek("end"); t.file:seek("set") end
+    elseif not t or p.offset ~= t.offset then return fail("Unexpected transfer offset")
+    elseif p.op == "chunk" then
+      if t.upload then
+        if #bytes == 0 or #bytes > 1024 * 1024 or not t.file:write(bytes) then return fail("Cannot write chunk") end
+      else
+        local err
+        out, err = t.file:read(1024 * 1024)
+        if err then return fail("Cannot read chunk") end
+        bytes = out or ""
+      end
+      result.hash = require("machine").content_version(bytes)
+      t.offset = t.offset + #bytes
+    elseif p.op == "finish" then
+      local ok = t.file:close(); t.file = nil
+      if not ok then return fail("Cannot close file") end
+      if t.upload then
+        local _, _, _, dest = server.check_path(t.path)
+        local _, _, _, temp = server.check_path(t.temp_path)
+        if dest ~= t.disk or temp ~= t.temp or not system.publish_new_file(temp, dest) then
+          return fail("Cannot publish file. The destination must not exist.")
+        end
+      end
+      client.transfer = nil
+    else return fail("Unknown transfer operation") end
+    server.reply(client, id, {result = result}, out)
+  end
+
+  return {["files.transfer"] = transfer, ["files.list"] = list, ["files.changes"] = changes, ["files.stat"] = stat_paths,
     ["files.list_dir"] = list_dir, ["files.mkdir"] = mkdir, ["files.move"] = move, ["files.copy"] = copy,
     ["files.delete"] = delete}
 end

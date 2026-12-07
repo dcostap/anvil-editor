@@ -1656,6 +1656,21 @@ static int f_atomic_replace_file(lua_State *L) {
 }
 
 
+/* Publish a completed copy only when the destination does not exist. */
+static int f_publish_new_file(lua_State *L) {
+  const char *src = luaL_checkstring(L, 1), *dst = luaL_checkstring(L, 2);
+#ifdef _WIN32
+  LPWSTR a = utfconv_utf8towc(src), b = utfconv_utf8towc(dst);
+  bool ok = a && b && MoveFileExW(a, b, 0);
+  SDL_free(a); SDL_free(b);
+#else
+  bool ok = link(src, dst) == 0;
+  if (ok) unlink(src);
+#endif
+  lua_pushboolean(L, ok);
+  return 1;
+}
+
 /* Publishes a replacement without first deleting the target. POSIX rename
    keeps open readers on the old file; new readers get the replacement.
    Windows filesystems without that support keep the legacy rename path. */
@@ -3457,6 +3472,7 @@ static const luaL_Reg lib[] = {
   { "sync_file",             f_sync_file             },
   { "atomic_replace_file",   f_atomic_replace_file   },
   { "replace_file",          f_replace_file          },
+  { "publish_new_file",      f_publish_new_file      },
   { "load_file",             f_load_file             },
   { "get_display_info",      f_get_display_info      },
   { "open_file_dialog",      f_open_file_dialog      },
