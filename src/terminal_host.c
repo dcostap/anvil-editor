@@ -1719,7 +1719,14 @@ int anvil_terminal_host_main(int argc, char **argv) {
     uint64_t revision = InterlockedCompareExchange64(&host.model_revision, 0, 0);
     if (!host.prepared && host.model && revision != host.snapshot_revision && now - host.snapshot_at >= 20000)
       save_snapshot(&host, false);
-    Sleep(10);
+    /* A Client connection wakes the loop at once. Output reaches Clients without this loop. The status and
+       registry flags that other threads set need a short tick only while the shell has recent output or input. */
+    uint64_t output_at = (uint64_t)InterlockedCompareExchange64(&host.last_output, 0, 0);
+    uint64_t input_at = (uint64_t)InterlockedCompareExchange64(&host.last_input, 0, 0);
+    uint64_t recent = output_at > input_at ? output_at : input_at;
+    DWORD tick = recent + 1000 > now || exited_at ? 10 : 50;
+    if (accepting) WaitForSingleObject(accept.hEvent, tick);
+    else Sleep(tick);
   }
 cleanup:
   if (revival_lock) { ReleaseMutex(revival_lock); CloseHandle(revival_lock); }
