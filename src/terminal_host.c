@@ -9,7 +9,6 @@
 #include "session_end.h"
 #include "terminal_recovery.h"
 #include "process_identity.h"
-#include <tlhelp32.h>
 #include <winternl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1086,55 +1085,69 @@ static bool shell_busy(TerminalHost *host, char *command, size_t capacity, DWORD
   DWORD pid = GetProcessId(host->pty.process);
   FILETIME shell_created, unused;
   bool shell_time = GetProcessTimes(host->pty.process, &shell_created, &unused, &unused, &unused) != FALSE;
-  HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-  if (snapshot == INVALID_HANDLE_VALUE) return true;
-  PROCESSENTRY32W entry = { .dwSize = sizeof(entry) };
+  /* The kill job holds the shell and each process that it starts. Reading its short list costs
+     microseconds; a snapshot of each process on the system costs about 6 ms of CPU. */
+  ULONG_PTR ids[2 + 256];
+  JOBOBJECT_BASIC_PROCESS_ID_LIST *list = (JOBOBJECT_BASIC_PROCESS_ID_LIST *)ids;
+  if (!host->pty.job || !QueryInformationJobObject(host->pty.job, JobObjectBasicProcessIdList, ids, sizeof(ids), NULL))
+    return true;
+  /* `ProcessIdList` is declared with one element. Index past it through a plain pointer. */
+  const ULONG_PTR *members = (const ULONG_PTR *)((const char *)list + offsetof(JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList));
+  typedef LONG (WINAPI *QueryProcess)(HANDLE, ULONG, void *, ULONG, ULONG *);
+  QueryProcess query = (QueryProcess)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationProcess");
+  if (!query) return true;
   bool busy = false;
-  if (!Process32FirstW(snapshot, &entry)) busy = true;
-  else do { if (entry.th32ParentProcessID == pid) {
-      HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, entry.th32ProcessID);
-      /* Windows reuses process IDs. A process whose parent ended before the shell
-         started can name the shell's ID as its parent. A child is never older. */
-      FILETIME created;
-      if (process && shell_time && GetProcessTimes(process, &created, &unused, &unused, &unused) &&
-          CompareFileTime(&created, &shell_created) < 0) {
-        if (host->ignored_child_pid != entry.th32ProcessID) {
-          host->ignored_child_pid = entry.th32ProcessID;
-          host_log(host, "ignored process %lu: it predates the shell whose reused ID it names as parent",
-            (unsigned long)entry.th32ProcessID);
-        }
-        CloseHandle(process);
-        continue;
+  for (DWORD index = 0; index < list->NumberOfProcessIdsInList; index++) {
+    DWORD child = (DWORD)members[index];
+    if (child == pid) continue;
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, child);
+    if (!process) continue;
+    struct { LONG_PTR exit_status; void *peb; ULONG_PTR affinity; LONG_PTR priority; ULONG_PTR id, parent; } basic;
+    if (query(process, 0 /* ProcessBasicInformation */, &basic, sizeof(basic), NULL) < 0 || basic.parent != pid) {
+      CloseHandle(process);
+      continue;
+    }
+    wchar_t image[MAX_PATH] = L"";
+    DWORD image_length = MAX_PATH;
+    if (!QueryFullProcessImageNameW(process, 0, image, &image_length)) image[0] = 0;
+    const wchar_t *exe = wcsrchr(image, L'\\') ? wcsrchr(image, L'\\') + 1 : image;
+    /* Windows reuses process IDs. A process whose parent ended before the shell
+       started can name the shell's ID as its parent. A child is never older. */
+    FILETIME created;
+    if (shell_time && GetProcessTimes(process, &created, &unused, &unused, &unused) &&
+        CompareFileTime(&created, &shell_created) < 0) {
+      if (host->ignored_child_pid != child) {
+        host->ignored_child_pid = child;
+        host_log(host, "ignored process %lu: it predates the shell whose reused ID it names as parent",
+          (unsigned long)child);
       }
-      busy = true;
-      /* A prompt helper is a child, but not a command worth offering again.
-         Keep scanning: another child can hold the interrupted command. */
-      if (!_wcsicmp(entry.szExeFile, L"oh-my-posh.exe") || !_wcsicmp(entry.szExeFile, L"starship.exe")) {
-        if (process) CloseHandle(process);
-        continue;
+      CloseHandle(process);
+      continue;
+    }
+    busy = true;
+    /* A prompt helper is a child, but not a command worth offering again.
+       Keep scanning: another child can hold the interrupted command. */
+    if (!_wcsicmp(exe, L"oh-my-posh.exe") || !_wcsicmp(exe, L"starship.exe")) {
+      CloseHandle(process);
+      continue;
+    }
+    *command_pid = child;
+    ULONG needed = 0;
+    query(process, 60 /* ProcessCommandLineInformation */, NULL, 0, &needed);
+    uint8_t *buffer = needed && needed <= 32768 ? malloc(needed) : NULL;
+    if (buffer && query(process, 60, buffer, needed, &needed) >= 0) {
+      struct { USHORT length, maximum; wchar_t *buffer; } *text = (void *)buffer;
+      uintptr_t start = (uintptr_t)buffer, ptr = (uintptr_t)text->buffer;
+      if (ptr >= start && ptr - start <= needed && text->length <= needed - (ptr - start)) {
+        int count = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text->buffer, text->length / 2,
+          command, (int)capacity - 1, NULL, NULL);
+        if (count > 0) command[count] = 0;
       }
-      *command_pid = entry.th32ProcessID;
-      typedef LONG (WINAPI *QueryProcess)(HANDLE, ULONG, void *, ULONG, ULONG *);
-      QueryProcess query = (QueryProcess)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationProcess");
-      ULONG needed = 0;
-      if (process && query) query(process, 60 /* ProcessCommandLineInformation */, NULL, 0, &needed);
-      uint8_t *buffer = needed && needed <= 32768 ? malloc(needed) : NULL;
-      if (buffer && query(process, 60, buffer, needed, &needed) >= 0) {
-        struct { USHORT length, maximum; wchar_t *buffer; } *text = (void *)buffer;
-        uintptr_t start = (uintptr_t)buffer, ptr = (uintptr_t)text->buffer;
-        if (ptr >= start && ptr - start <= needed && text->length <= needed - (ptr - start)) {
-          int count = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text->buffer, text->length / 2,
-            command, (int)capacity - 1, NULL, NULL);
-          if (count > 0) command[count] = 0;
-        }
-      }
-      free(buffer);
-      if (process) CloseHandle(process);
-      break;
-    } }
-    while (Process32NextW(snapshot, &entry));
-  if (!busy && GetLastError() != ERROR_NO_MORE_FILES) busy = true;
-  CloseHandle(snapshot);
+    }
+    free(buffer);
+    CloseHandle(process);
+    break;
+  }
   return busy;
 }
 
