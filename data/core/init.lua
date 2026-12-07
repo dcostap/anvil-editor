@@ -3445,6 +3445,8 @@ local run_threads_mode = "all"
 local last_run_threads_slowest_loc = ""
 local last_run_threads_slowest_ms = 0
 local last_run_threads_runs = 0
+-- Idle work since the last unfocused heartbeat: run steps, core steps, and coroutine resumes by place.
+local idle_diag = { steps = 0, core_steps = 0, wakes = {} }
 
 local run_threads = coroutine.wrap(function()
   while true do
@@ -3474,6 +3476,7 @@ local run_threads = coroutine.wrap(function()
             )
           end
           runs = runs + 1
+          idle_diag.wakes[thread.loc] = (idle_diag.wakes[thread.loc] or 0) + 1
           local thread_times = core.thread_time_stats
           if thread_times then thread_times[thread.loc] = (thread_times[thread.loc] or 0) + end_time end
           if end_time > slowest_time then
@@ -3841,6 +3844,7 @@ function core.run_step(options)
     end
   end
   core.frame_start = now
+  idle_diag.steps = idle_diag.steps + 1
 
   -- Win32 focus is authoritative in system.window_has_focus(). Poll it before
   -- input dispatch because SDL can omit both events during an Alt-Tab cycle.
@@ -3995,6 +3999,7 @@ function core.run_step(options)
     if immediate or not run_next_step or now >= run_next_step then
       local core_step_start = system.get_time()
       did_core_step = true
+      idle_diag.core_steps = idle_diag.core_steps + 1
       did_redraw    = core.step(run_next_frame_time, options, core.perf_frame_stats)
       core_step_ms  = (system.get_time() - core_step_start) * 1000
       gc_phase_end("step_other")
@@ -4218,6 +4223,7 @@ function core.run_step(options)
       focus_diag_unfocused_since = focus_diag_now
       focus_diag_next_native_poll = focus_diag_now
       focus_diag_next_heartbeat = focus_diag_now + FOCUS_DIAG_HEARTBEAT_SECONDS
+      idle_diag.steps, idle_diag.core_steps, idle_diag.wakes = 0, 0, {}
     end
     if focus_diag_now >= focus_diag_next_native_poll then
       local native = current_native_diagnostics()
@@ -4237,6 +4243,13 @@ function core.run_step(options)
         focus_diag_last_native_key = native_key
         if heartbeat then
           focus_diag_next_heartbeat = focus_diag_now + FOCUS_DIAG_HEARTBEAT_SECONDS
+          local wakes = {}
+          for loc, count in pairs(idle_diag.wakes) do wakes[#wakes + 1] = { loc = loc, count = count } end
+          table.sort(wakes, function(a, b) return a.count > b.count end)
+          for i = 1, math.min(3, #wakes) do wakes[i] = string.format("%s=%d", wakes[i].loc, wakes[i].count) end
+          core.log_quiet("Idle work: steps=%d core_steps=%d coroutine_wakes={%s}", idle_diag.steps,
+            idle_diag.core_steps, table.concat(wakes, " ", 1, math.min(3, #wakes)))
+          idle_diag.steps, idle_diag.core_steps, idle_diag.wakes = 0, 0, {}
         end
       end
       focus_diag_next_native_poll = focus_diag_now + FOCUS_DIAG_NATIVE_POLL_SECONDS
