@@ -88,7 +88,7 @@ function search.new(server)
   local function answer(state)
     local waiter = state.waiter
     if not waiter or (#state.output == 0 and not state.finished) then return end
-    state.waiter = nil
+    state.waiter, state.last_read = nil, system.get_time()
     local bytes = table.concat(state.output)
     state.output, state.bytes = {}, 0
     local result = {done = state.finished or nil}
@@ -102,7 +102,7 @@ function search.new(server)
   -- Keep result paths in the requested cwd, while ripgrep uses its checked disk path.
   local function pump(state)
     while searches[state.id] == state do
-      if state.client.dead or system.get_time() - state.last_read > IDLE_SECONDS then
+      if state.client.dead or not state.waiter and system.get_time() - state.last_read > IDLE_SECONDS then
         server.log("Machine server search ends: id=%s client=%s", state.id, state.client.dead and "gone" or "idle")
         return remove(state)
       end

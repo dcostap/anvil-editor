@@ -3643,19 +3643,23 @@ end, {
 -- Project's Machine through Device Tools.
 function M.dialed_this_pc()
   local machine = fs.machine and machine_project.parse(machine_project.current)
-  return machine ~= nil and system.get_file_info(USERDIR .. PATHSEP .. "machine" .. PATHSEP .. "reverse"
-    .. PATHSEP .. machine .. ".json") ~= nil
+  if machine and system.get_file_info(USERDIR .. PATHSEP .. "machine" .. PATHSEP .. "reverse"
+      .. PATHSEP .. machine .. ".json") then
+    local host = machine_project.own_id()
+    return machine_project.valid_id(host), host
+  end
+  return false
 end
 
 command.add(M.dialed_this_pc, {
-  ["terminal:open_pi_on_this_pc"] = command.palette(function()
+  ["terminal:open_pi_on_this_pc"] = command.palette(function(host)
     local context = command.get_invocation_context() or {}
     return M.open {
       pane = context.source_pane,
       placement = context.placement or "current",
       direction = context.direction,
       focus = true,
-      host = machine_project.own_id(),
+      host = host,
       pi = true,
       reason = "terminal-open-pi-on-this-pc",
     } ~= nil

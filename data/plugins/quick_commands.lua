@@ -70,6 +70,7 @@ function Output:cancel_scan()
 end
 
 function Output:prepare_points_of_interest(on_ready)
+  if self.terminal.host then on_ready(false) return end
   local session = self.terminal.session
   local capture = session and session:text_capture()
   if not capture or type(capture.text) ~= "string" then on_ready(false) return end
