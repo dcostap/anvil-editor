@@ -655,6 +655,14 @@ function M:poll()
   if self.hub then self.hub.tick() elseif self.control.tick then self.control:tick() end
 end
 
+-- True while a request is in progress. Idle long polls (`holding`, `waiting`) need no fast polling.
+function M:active()
+  for _, client in ipairs(self.clients) do
+    if not client.holding and not client.waiting then return true end
+  end
+  return false
+end
+
 function M:close()
   for _, client in ipairs(self.clients) do
     if client.transcript then client.control:cancel_transcript(client.transcript.query) end

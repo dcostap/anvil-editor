@@ -130,8 +130,9 @@ function M.new(server, live_record)
         end
         next_check = system.get_time() + 2
       end
-      -- Pi exchanges every half second. A new connection waits at most one idle step.
-      coroutine.yield(hub and #hub.clients > 0 and .02 or .1)
+      -- Pi exchanges every half second and holds its request open between exchanges. A new connection waits at
+      -- most one idle step. Poll fast only while a request is in progress.
+      coroutine.yield(hub and hub:active() and .02 or .1)
     end
   end)
   -- The live record of `params.terminal` when it is in `params.project` and `client` may reach that Project: a served

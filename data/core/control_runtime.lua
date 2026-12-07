@@ -119,7 +119,8 @@ function M.start()
     while not stopped and server and generation == current do
       local polled, failure = pcall(server.poll, server)
       if not polled then core.log_quiet("Control: poll failed: %s", tostring(failure)) end
-      coroutine.yield(0.02)
+      -- This thread sets the Project's wake rate. Poll fast only while a request is in progress.
+      coroutine.yield(server and server:active() and 0.02 or 0.1)
     end
   end)
 end
