@@ -14,7 +14,7 @@ Example: the laptop opens `C:\notes` as a local Project. The user starts **New P
 - **Anvil adds Device Tools.** Anvil's Pi extension (`data/tools/agent-sessions/pi-control.cjs`) adds `device_read`, `device_write`, `device_edit`, `device_bash` and `device_search` to a session whose Pi Machine is not the Project's Machine. These tools act on the Project's Machine.
 - **New names, not replacements.** The owner's custom tools already replace `read`, `edit`, `write` and `bash`. New names prevent two extensions from claiming one tool.
 - **Pi knows that it uses two computers.** Its instructions get one paragraph that names the Project's Machine and folder, tells it to use the Device Tools for them, and says that its normal tools act on its Pi Machine.
-- **Pi's working folder is empty.** Pi starts in a private, empty folder on its Pi Machine. A normal tool with a relative path then fails with "file not found", and does not read a file on the wrong Machine.
+- **Pi works in a work folder.** Pi starts in a work folder on its Pi Machine, not in a Project folder. A normal tool with a relative path acts on that folder, never on a Project file on the wrong Machine.
 - **The Project folder's `AGENTS.md` comes from the Project's Machine.** The extension reads it through the Reverse Dial and adds it to Pi's instructions as text. It never loads extensions or skills from the Project's Machine.
 
 A vanilla Pi gets the same Device Tools. The owner's extensions need no change. Later, an extension can call the Reverse Dial itself, for example to run Everything search on the laptop.
@@ -24,26 +24,22 @@ A vanilla Pi gets the same Device Tools. The owner's extensions need no change. 
 ### Commands
 
 - **New Pi** keeps its meaning: the Project's Machine is the Pi Machine.
-- **New Pi on X** is one command for each other Machine that can be the Pi Machine for this Project: it is paired, connected and has the Work Permission. Pi runs on X with Device Tools for this Project.
+- **New Pi on X** is one command for each Machine that can be the Pi Machine for this Project but is not its Machine. X can be this PC: **New Pi on This PC**. See [Commands](#commands-1) for when each command shows. Pi runs on X with Device Tools for this Project.
 - Without such a Machine, the menu and the Command Palette show no **New Pi on** command.
 - Anvil remembers no default and detects no Pi or login. If Pi on X fails to start, the Pane shows Pi's own error.
 - Each **New Pi on X** is a separate command, so the user can bind a key to it.
 
 ### On the laptop
 
-The Project is a normal local Project. Terminals in it run on the laptop. The Pi Pane looks like any Pi Pane. Its tab shows a badge with the Pi Machine, such as **⇄ Main PC**. A file that Pi edits reloads in its open Buffer as usual.
+The Project is a normal local Project. Terminals in it run on the laptop. The Pi Pane looks like any Pi Pane. Its tab shows **Runs on Main PC**. A file that Pi edits reloads in its open Buffer as usual.
 
 ### On the main PC
 
-The Sidebar shows **notes @ Laptop**, as for any Project on another Machine. The File Tree, search and Buffers use the laptop's files. Terminals in this Project run on the laptop. The same Pi session shows as a Pane with the badge **⇄ Laptop**.
-
-### On the phone
-
-The session shows under the main PC like any other Pi session, with the name of the Project's Machine and the folder.
+The Sidebar shows **notes @ Laptop**, as for any Project on another Machine. The File Tree, search and Buffers use the laptop's files. Terminals in this Project run on the laptop, except a Pi from **New Pi on This PC**. The same Pi session shows as a Pane with **Runs on Main PC**.
 
 ### When the Project's Machine goes offline
 
-The session keeps running on the Pi Machine. The badge shows that the Project's Machine is offline. A Device Tool fails with an offline error. It never falls back to the Pi Machine. When the link returns, the session continues.
+The session keeps running on the Pi Machine. A Device Tool fails with an offline error. It never falls back to the Pi Machine. When the link returns, the session continues.
 
 ## Reverse Dial
 
@@ -81,24 +77,119 @@ Rules:
 - After a lost reply, the result is "outcome unknown". Anvil never sends a write or a command again.
 - A failed Device Tool never runs on the Pi Machine.
 
-## Session ownership
+## Sessions and Panes
 
-Decide this in a design note before the Device Tools. The starting rule:
+Two identities decide the design. **The Project key says where the work is:** `anvil-machine://<Project's Machine>/<folder>` (`core.machine_project`). **The host says where the shell runs.** The examples use the laptop as the Project's Machine and the main PC as the Pi Machine.
 
-- The session record lives on the Pi Machine. It holds the device target: the Project's Machine ID and the folder.
-- A Pane that shows a Terminal of another Machine is local to each PC. It is not part of the Project's shared layout, as Untitled, Snoozed and tool Panes are not. The laptop and the main PC each hold a Pane for the same session. A move of the Pane on one PC does not move it on the other.
-- Revival must keep the device target. Today, revival rebuilds only the program, the script and `--session` (`data/plugins/terminal.lua`). A session that loses its target must not start as a normal Pi in the empty folder.
+### The session record
+
+- The Terminal Session and its record live on the Pi Machine, as for any Pi. The record's `project_path` is the Project key, such as `anvil-machine://<laptop>/C:\notes`. The host writes its launch Project to the record and to `ANVIL_TERMINAL_PROJECT` (`src/terminal_host.c`), so the record needs no new field.
+- The shell starts in a **work folder** on the Pi Machine: `USERDIR/machine/work/<hash of the key>`. Anvil makes it at launch and uses it again at revival. The host records the shell's last folder, not its starting folder, so Anvil derives the work folder from the key each time. The sessions of one Project share it.
+- The shell names the Machine key as the canonical identity of a Project on a Machine (`src/anvil_shell.c`), and the Sidebar scan matches a record to an existing row by that text (`src/project_sidebar_scan.c`). So the main PC lists the session under **notes @ Laptop** while that row exists. The scan does not create a row.
+
+### The Project key in every Terminal path
+
+`project_path("project")` returns the Project's native path, not its key (`data/plugins/terminal.lua`). Launch, attach, claim, replacement, Reopen and Snooze wake use it. A claim can write that path over a correct record.
+
+Rule: **a View whose host is not the Project's Machine names its Project by the key in every path.** It never claims the session by the native path. Other Views keep the native path, also when their Project is on a Machine.
+
+### How Pi finds its target
+
+Pi's extension reads `ANVIL_TERMINAL_PROJECT`. When the key names a Machine that is not its own Machine (`USERDIR/machine/id`), Pi gets Device Tools for the key's Machine and folder. Pi needs no other variable and no entry in its session file.
+
+- **Revival.** A revival with a snapshot uses the record's `project_path` again and resumes Pi with `--session`, so the revived Pi has the same target. A revival without a snapshot, or with a rejected Pi report, starts a new Pi in the work folder with the same key. Step 3 tests both.
+- **A resumed conversation follows its Project.** A laptop conversation that the user resumes in a main-PC Project acts on the main PC.
+- **Moves.** Pi reads its environment once, so a move cannot change its target. Anvil refuses a cross-Project transfer of such a Pane before it detaches the session, also for a Terminal in Pane History.
+
+### The Terminal View's host
+
+Today a Terminal View runs its session on the Project's Machine. It chooses by `fs.machine` (`TerminalView:create_session`). A Terminal View gets an optional **host**: the Machine ID where its session runs. Without a host, the View uses the Project's Machine, as today.
+
+| Host | Session |
+|---|---|
+| None | The Project's Machine, as today |
+| This PC | A local session, also in a Project on another Machine |
+| Another Machine | `machine_terminal.connect` with a Client for that Machine's file (`machine_project.machine_file`), not `fs.machine` |
+
+The host applies to each shell operation, not only to the session:
+
+- The Workspace saves the host with the session ID. Duplicate and Snooze wake keep it. Snooze stays local.
+- File drops, image paste and clipboard forwarding go to the host. Today they choose `fs.machine`, which would send a main-PC shell's paste to the laptop.
+- These Views take no prepared Terminal or Pi spare.
+- A Sidebar Terminal row carries its host. A local record's host is this PC. Opening a row uses its host, not only the Project's Machine list (`terminal.lua`).
+
+The work folder is outside the Project's roots, so the Machine guard allows it. The guard stays unchanged. If the guard refuses the work folder, the start fails; it never uses the Project's folder.
+
+### Layout
+
+These Panes stay local to each PC. The laptop owns the layout of **notes @ Laptop**, and it refuses a whole layout update with a Terminal that it does not host (`core.serve_layout`). So the client publisher (`core.shared_layout`) leaves out a View whose host is not the Project's Machine, in its common rule for Pane contents, before it binds a shared Pane ID. It already leaves out unnamed editors, tool Views and Snoozed groups. Capture and apply both use the rule, so an applied layout never detaches or closes such a Pane. Each PC keeps a separate Pane identity for its Pane.
+
+### Device Tools and the laptop
+
+- Device Tools use the Reverse Dial route, the file in `USERDIR/machine/reverse`, also when the main PC also has a paired record for the laptop. So removing the Work Permission stops them.
+- The laptop gets a new `exec` operation with Full control. It runs a command in a folder of one of its Projects and streams its output. The server lists it in its features. A Device Tool fails with a clear error when the feature or the permission is missing.
+
+### Agent operations
+
+The host also decides where agent operations go.
+
+- **Step 3: local routing.** The Pi Machine already gives the session a control credential and publishes it (`core.serve_agents`, `core.control_runtime`). But a local agent call without `project` takes the caller's key and routes to the laptop, which refuses it. Agent operations for such a Terminal go to the Machine that hosts it.
+- **Step 4: addresses.** **Copy Agent Address**, `workspace_state`, reply routes and server checks carry the host. The Project key keeps the laptop's ID.
+- Editor operations, such as `pane`, need a loaded Project endpoint. A session that the laptop starts on the main PC has none until the main PC loads **notes @ Laptop**.
+
+### The Pi Machine's Terminal service (step 4)
+
+The main PC serves Terminals only for its own Projects today (`project_root` in `core.serve_terminal`). For a Machine key:
+
+- The owner, and a device whose binding names the key's Machine, can list and attach the key's sessions. The binding is the `machine` that `reverse.offer` saved on the device. An attach by session ID checks the binding against the record's key, not a key from the request. A View device attaches view-only. This rule stays out of the file checks of `project_root`.
+- A new `pi.start {project, cols, rows, cell_width, cell_height}` needs Full control. It starts the shell in the work folder with the key as its Project, attaches the caller as Controller and types `pi`. After a lost reply, the Client attaches by ID; it never starts again or falls back to `terminal.start`. `pi.new` stays unchanged: it loads a desktop Project and opens a Pane.
+- `pi.start` refuses a key whose Machine has no live Reverse Dial, with "The laptop has not dialed this PC".
+
+### Commands
+
+| Project | Command | Shown when | Start |
+|---|---|---|---|
+| **notes @ Laptop**, on the main PC | **New Pi on This PC** (step 3) | The laptop dialed this PC | A local start with the key. The View's host is this PC. |
+| Local, on the laptop | **New Pi on Main PC** (step 4) | The laptop has a Full record for the main PC and gave it a Work Permission | `pi.start` on the main PC. The View's host is the main PC. |
+
+**New Pi** keeps its meaning: Pi on the Project's Machine. **New Pi on This PC** is the one exception to the rule that a Project on a Machine runs its Terminals there. A Project on one Machine with Pi on a third Machine is out of scope.
+
+### Badge, close and end
+
+- A Terminal View whose host is not the Project's Machine shows **Runs on X**, with the host's name, on every PC. The Project row already names the Project's Machine. Step 3 adds it, because a shell on the main PC can stay in the Pane after Pi exits.
+- Close and end follow the normal Terminal rules. A close detaches while other Clients show the session, and the last close ends the shell.
+- When Pi exits, its shell on the Pi Machine stays in the Pane. In this plan Pi keeps all its tools on the Pi Machine, so that shell gives no new access.
+
+### Deferred
+
+- The main PC shows the session only while **notes @ Laptop** is in its Sidebar. A start from the laptop does not add the row.
+- The laptop shows the session while its Pane is open, through the Pane report. After a detach, the laptop does not list the session.
+- The Companion does not see these sessions. Its Project list holds only local folders, and the binding rule excludes a phone. A later design adds discovery and access rules, without exposing Machine keys as local folders.
+
+### Checks
+
+- Start on the main PC (step 3) and from the laptop (step 4).
+- Launch, attach, claim, replacement, Reopen and Snooze wake keep the key in the record.
+- A session that no main-PC Pane shows: select it in the Sidebar, also after a Dormant Project loads.
+- Revival with and without a snapshot, with the same target.
+- The Pane on both PCs at once, with the normal Controller and Viewer rules.
+- The laptop offline: the main PC's Pane stays, and Device Tools fail with an offline error.
+- The main PC offline: the laptop's Pane reconnects.
+- A layout capture and apply leave such a Pane alone.
+- Drops and pastes go to the host.
+- A cross-Project transfer is refused before the detach.
+- Another device cannot list or attach the laptop's sessions on the main PC.
 
 ## Limits
 
 - Editor operations, such as `pane` and `open_file`, do not reach the laptop's Anvil yet. Today only agent operations go to other Machines.
 - Two Machines can both have the same path, such as `C:\Projects\x`. A normal tool with that absolute path acts on the Pi Machine. The instructions and the badge make this rare.
-- The Companion only follows sessions. The phone as a Project's Machine is out of scope for this plan.
+- The Companion does not see these sessions yet, and the phone as a Project's Machine is out of scope for this plan.
 
 ## Order of work
 
 1. **Reverse Dial.** The main PC opens **notes @ Laptop** as a Project on another Machine. Include the token test and the "same PC" audit. This step is useful without Pi.
-2. **Design note** for session ownership, the Pane on each PC, revival and the **New Pi on X** commands.
-3. **Device Tools**, with the `exec` operation. Test with two Windows PCs that hold different files at the same path. Each Device Tool must act on the laptop, and the main PC's file must not change.
-4. **New Pi on X** on the laptop, with the badge.
+2. **Design note:** [Sessions and Panes](#sessions-and-panes).
+3. **Pi on the main PC for notes @ Laptop.** **New Pi on This PC**, the Terminal View's host and its shell operations, the key in every Terminal path, the work folder, the layout rule, the move rule, local agent routing, the badge, the laptop's `exec` operation and the Device Tools. Test with two Windows PCs that hold different files at the same path. Each Device Tool must act on the laptop, and the main PC's file must not change.
+4. **New Pi on Main PC on the laptop.** `pi.start`, the Terminal service rules for Machine keys, a laptop View whose host is the main PC, and Agent Addresses with their host.
 5. **Editor operations** routed to the laptop's Anvil, so Pi can split Panes there.
