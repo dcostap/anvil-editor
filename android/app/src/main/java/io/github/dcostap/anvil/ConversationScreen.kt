@@ -264,6 +264,7 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
         took()
     }
     var attaching by remember { mutableStateOf(false) }
+    val afterKeyboard = rememberAfterKeyboard()
     // The photo in the editor, and what Done does with the result.
     var editing by remember { mutableStateOf<Pair<android.graphics.Bitmap, (android.graphics.Bitmap) -> Unit>?>(null) }
     fun add(uris: List<Uri>) = scope.launch {
@@ -462,9 +463,9 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
             }
             Composer(field, link.attachments(conversation), connecting = connecting,
                 working = working, stopping = stopping, canStop = link.level == "full" && online,
-                canAttach = "files.put_temp" in link.features || link.features.isEmpty(), setup = setup, choose = { choosing = true },
-                context = piContext, openContext = { contextOpen = true },
-                paste = { add(it) }, attach = { attaching = true }, open = ::open, remove = { link.replace(conversation, it.id, null) },
+                canAttach = "files.put_temp" in link.features || link.features.isEmpty(), setup = setup, choose = { afterKeyboard { choosing = true } },
+                context = piContext, openContext = { afterKeyboard { contextOpen = true } },
+                paste = { add(it) }, attach = { afterKeyboard { attaching = true } }, open = ::open, remove = { link.replace(conversation, it.id, null) },
                 send = { actionError = null; link.send(project.path, conversation, isCommand(field.text.toString())); toBottom() },
                 stop = {
                     stopping = true

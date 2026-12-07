@@ -365,7 +365,7 @@ Each tool call is one compact row, as in Pi's terminal: a check, a cross for an 
 
 Send uses `chat.send` with the Terminal ID and the original conversation instance. The message shows at the bottom at once, with its delivery under it: Waiting for the connection, Sending, Sent (or Queued for Pi while Pi works), or a problem with Edit and Retry. A message that waits goes out by itself when the Machine connects, because no request left the phone. After a disconnect during a send, the message says "Delivery not confirmed" and does not retry by itself. Pi's transcript removes the message when it shows the same text. A message that is older than the first page, for example after Pi wrote many entries while you were away, is found with a transcript search. When Pi starts a new conversation in the Terminal, the screen shows the new one. Drafts, attachments and sent messages stay in memory for that instance. While Pi works and the draft is empty, the send button stops Pi.
 
-The conversation's top bar has a folder button, which opens the Project's files, and a More button, which opens the session menu of home without Open.
+The conversation's top bar has a folder button, which opens the Project's files, and a More button, which opens the session menu of home without Open. The folder and More buttons, the plus button, the model and the context use first close the keyboard, then open their screen or sheet, so the two do not slide at the same time.
 
 A draft that starts with `/` lists Pi's commands that match it; a tap puts the command in the draft. A command that Pi runs leaves no message, so its row goes when Pi accepts it.
 

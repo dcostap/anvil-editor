@@ -14,6 +14,15 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.flow.first
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
@@ -71,6 +80,23 @@ fun Modifier.press(shape: Shape = RectangleShape, onLongClick: (() -> Unit)? = n
 fun SheetHandle() {
     Box(Modifier.padding(vertical = 14.dp).size(36.dp, 4.dp)
         .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f), RoundedCornerShape(2.dp)))
+}
+
+// Runs `open`, which shows a sheet or a screen, after the keyboard has closed, so the two do not slide at the same time.
+@Composable
+fun rememberAfterKeyboard(): (() -> Unit) -> Unit {
+    val keyboard = LocalSoftwareKeyboardController.current
+    val ime = WindowInsets.ime
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    return remember(keyboard, ime, density, scope) { { open ->
+        if (ime.getBottom(density) == 0) open()
+        else scope.launch {
+            keyboard?.hide()
+            withTimeoutOrNull(600) { snapshotFlow { ime.getBottom(density) }.first { it == 0 } }
+            open()
+        }
+    } }
 }
 
 // Rows fade in and out, and the rows below slide, when a fold opens or closes. While a conversation row opens or

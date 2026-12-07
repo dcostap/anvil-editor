@@ -847,13 +847,14 @@ private fun ChatActions(link: MachineLink, project: Project, terminal: Terminal,
     val actions = SessionActions(scope, clipboard, tell, files) { _, _, _ -> }
     var menu by remember { mutableStateOf<Menu?>(null) }
     var now by remember { mutableStateOf(System.currentTimeMillis() / 1000) }
-    IconButton(onClick = { files(link, found) }) { Icon(painterResource(R.drawable.ic_folder), "Files") }
-    IconButton(onClick = {
+    val afterKeyboard = rememberAfterKeyboard()
+    IconButton(onClick = { afterKeyboard { files(link, found) } }) { Icon(painterResource(R.drawable.ic_folder), "Files") }
+    IconButton(onClick = { afterKeyboard {
         now = System.currentTimeMillis() / 1000
         // The list can lack the Agent Name that the open conversation already knows.
         val named = if (listed.agentName.isNotEmpty()) listed else listed.copy(agentName = link.chat(listed.id).setup?.name.orEmpty())
         menu = Menu(link, found, named, opened = true)
-    }) { Icon(painterResource(R.drawable.ic_more), "More") }
+    } }) { Icon(painterResource(R.drawable.ic_more), "More") }
     menu?.let { SessionMenuSheet(it, actions, now) { next -> menu = next } }
 }
 
