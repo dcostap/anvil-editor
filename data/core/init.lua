@@ -4048,7 +4048,9 @@ function core.run_step(options)
         -- not inherit a high-refresh monitor's full render cadence here: an
         -- expired frame deadline otherwise turns 165 Hz into 165 empty Lua
         -- callbacks per second even though no UI work is scheduled.
-        local idle_event_poll = 1 / math.min(core.fps, 60)
+        -- A hidden Project draws nothing, and another app in front sends no input. Both wake on shell input and
+        -- coroutine deadlines, so a slow poll is sufficient.
+        local idle_event_poll = (background_frames or not render_enabled) and 0.1 or 1 / math.min(core.fps, 60)
         nframe = nframe > 0 and math.min(nframe, idle_event_poll) or idle_event_poll
         local b = (uncapped and run_burst_events > now) and rendering_speed or nframe
         -- Sleep instead of SDL_WaitEvent: SDL3 callbacks prohibit blocking waits

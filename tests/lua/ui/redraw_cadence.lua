@@ -68,6 +68,28 @@ local function probe(kind)
   end
   assert(idle and view.drawn_value == "before", "the View did not reach idle")
 
+  if kind == "idle" then
+    -- The longest sleep of one idle step. The cursor blink is far away, so only the event poll limits it.
+    local function idle_sleep(app_focus, shown)
+      system.app_has_focus = function() return app_focus end
+      visible = shown
+      local longest = 0
+      system.idle = function(seconds) longest = math.max(longest, seconds) end
+      now = now + 1
+      core.blink_start = now - 0.05
+      core.run_step()
+      system.idle = function() end
+      return longest
+    end
+    local front = idle_sleep(true, true)
+    assert(front > 0 and front <= 1 / 60 + 0.001, "the visible Project polls too slowly in front: " .. front)
+    local hidden = idle_sleep(true, false)
+    assert(hidden >= 0.1, "the hidden Project polls for input: " .. hidden)
+    local behind = idle_sleep(false, true)
+    assert(behind >= 0.1, "the Project polls for input while another app is in front: " .. behind)
+    return
+  end
+
   if kind == "language" then
     -- Content detection publishes its worker result through this public API.
     core.add_thread(function()
@@ -194,6 +216,7 @@ test.describe("Redraw scheduling", function()
     { "worker", "draws a worker result at the next frame without input" },
     { "hidden", "retains a hidden Project's worker result until rendering resumes" },
     { "save", "redraws the clean state after a background save without input" },
+    { "idle", "polls for input often only while the Project is visible and Anvil is in front" },
     { "language", "redraws an inferred Language Mode without input" },
   }
   for _, case in ipairs(cases) do
