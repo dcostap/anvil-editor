@@ -609,8 +609,8 @@ test("Pi runs commands and compactions for the phone, and reports its context an
     }, registerTool() {}, registerMcpServer() {}, unregisterMcpServer() {},
     events: {emit(name, data) { listeners.get(name)?.(data); }, on(name, fn) { listeners.set(name, fn); }},
     getThinkingLevel: () => "high", appendEntry() {}, sendMessage() {}, getSettings: () => ({compaction: {enabled: true}}),
-    getCommands: () => [{name: "hello", description: "Say hello", source: "extension"},
-      {name: "skill:review", description: "Review code", source: "skill"}],
+    getCommands: () => [{name: "hello", description: "Say hello", source: "extension"}, {name: "legacy", description: "No source"},
+      {name: "plan", description: "Plan the work", source: "prompt"}, {name: "skill:review", description: "Review code", source: "skill"}],
     sendUserMessage(content, options) { delivered.push([content, options]); }};
   const server = http.createServer(async (req, res) => {
     let body = "";
@@ -641,9 +641,10 @@ test("Pi runs commands and compactions for the phone, and reports its context an
     require("../data/tools/agent-sessions/pi-control.cjs")(pi);
     await handlers.get("session_start")({reason: "startup"}, ctx);
     await until(() => bodies.length >= 2);
-    // The phone completes commands from this list. Pi's own /compact works from the phone too.
+    // The phone completes commands from this list: Pi's own /compact, prompt templates and skills. An extension command
+    // can open a picker in Pi's Terminal, so the phone does not offer it.
     assert.deepEqual(bodies[0].commands, [{name: "compact", description: "Compact the session context"},
-      {name: "hello", description: "Say hello"}, {name: "skill:review", description: "Review code"}]);
+      {name: "plan", description: "Plan the work"}, {name: "skill:review", description: "Review code"}]);
     assert.equal(latest.compact_with_model, false, "Without an extension, Pi cannot compact with another model");
     // Pi asks the Machine to hold its report until work arrives. A server that answers at once still gets a report
     // only every half second.
@@ -658,13 +659,15 @@ test("Pi runs commands and compactions for the phone, and reports its context an
     assert.ok(readAnswered - readAsked < 300, `The answers took ${readAnswered - readAsked} ms after Pi got the reads`);
 
     // A known command runs as a command. Text that only looks like one goes to the model.
-    assert.equal((await human("cmd-a", "/hello world")).status, "accepted");
-    assert.deepEqual(delivered.at(-1), ["/hello world", {expandPromptTemplates: true}]);
+    assert.equal((await human("cmd-a", "/plan world")).status, "accepted");
+    assert.deepEqual(delivered.at(-1), ["/plan world", {expandPromptTemplates: true}]);
+    assert.match((await human("cmd-x", "/hello")).error, /Terminal/, "An extension command stays in Pi's Terminal");
+    assert.match((await human("cmd-y", "/legacy")).error, /Terminal/, "A command of an unknown kind stays there too");
     assert.equal((await human("cmd-b", "/etc/hosts is wrong")).status, "accepted");
     assert.deepEqual(delivered.at(-1), ["/etc/hosts is wrong", {deliverAs: "steer"}]);
     assert.match((await human("cmd-c", "/tree")).error, /Terminal/, "Pi's screens stay in its Terminal");
     idle = false;
-    assert.match((await human("cmd-d", "/hello")).error, /idle/, "A command waits until Pi is idle");
+    assert.match((await human("cmd-d", "/plan")).error, /idle/, "A command waits until Pi is idle");
     assert.match((await human("cmd-e", "/compact")).error, /idle/, "A compaction never stops Pi's work");
     idle = true;
     assert.equal((await human("cmd-f", "/compact keep the test names")).status, "accepted");

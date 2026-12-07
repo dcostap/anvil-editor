@@ -631,6 +631,59 @@ class MachinesTest {
         reply(plain, "{}")
     }
 
+    // Pi's picker commands open the phone's own sheets, not a picker in Pi's Terminal. Each shows only when its sheet
+    // can work.
+    @Test
+    fun opensItsOwnSheetsForPiPickerCommands() = fakeMachine {
+        openPi(features = "\"terminal.list\",\"pi.models\",\"pi.compact\"")
+        reply(request("pi.models"), phoneSetup.replace("\"id\":\"fast\"},", "\"id\":\"deep\"},"))
+        repeatedBytes["agent_transcript"] = "{\"instance\":\"i1\",\"messages\":[],\"context\":" +
+            "{\"tokens\":56400,\"window\":400000,\"percent\":14.1,\"auto\":true,\"compacting\":false}}"
+        rule.waitUntil(10_000) { rule.onAllNodes(hasText("14.1%/400k")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNode(hasSetTextAction()).performTextReplacement("/th")
+        rule.onNodeWithText("/thinking").performClick()
+        rule.waitUntil(5_000) { rule.onAllNodes(hasText("Thinking")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNode(hasSetTextAction()).assert(hasText(""))
+        rule.onNodeWithText("high").performClick()
+        val thinking = request("pi.configure")
+        assertEquals("high", params.getString("thinking"))
+        reply(thinking, "{}")
+        rule.onNodeWithText("Deep").performClick()
+        rule.waitUntil(5_000) { rule.onAllNodes(hasText("Thinking")).fetchSemanticsNodes().isEmpty() }
+        rule.onNode(hasSetTextAction()).performTextReplacement("/compact-with-model")
+        tapSend()
+        rule.waitUntil(5_000) { rule.onAllNodes(hasText("Compact with model")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("Fast").performClick()
+        val compact = request("pi.compact")
+        assertEquals(listOf("local", "fast"), listOf("provider", "model").map { params.getString(it) })
+        reply(compact, "{}")
+        rule.onNode(hasSetTextAction()).assert(hasText(""))
+        // A word without the slash is a message.
+        rule.onNode(hasSetTextAction()).performTextReplacement("model")
+        tapSend()
+        val send = request("chat.send")
+        assertEquals("model", params.getString("text"))
+        reply(send, "{}")
+    }
+
+    // Without the extension that compacts with a chosen model, and with a model that has one thinking level, the phone
+    // offers neither command. It still offers its model sheet.
+    @Test
+    fun offersOnlyThePickerCommandsThatCanWork() = fakeMachine {
+        openPi(features = "\"terminal.list\",\"pi.models\",\"pi.compact\"")
+        reply(request("pi.models"), phoneSetup.replace("\"compact_with_model\":true", "\"compact_with_model\":false"))
+        repeatedBytes["agent_transcript"] = "{\"instance\":\"i1\",\"messages\":[],\"context\":" +
+            "{\"tokens\":56400,\"window\":400000,\"percent\":14.1,\"auto\":true,\"compacting\":false}}"
+        rule.waitUntil(10_000) { rule.onAllNodes(hasText("14.1%/400k")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithContentDescription("Model: Fast").assertExists()
+        rule.onNode(hasSetTextAction()).performTextReplacement("/")
+        rule.onNodeWithText("/model").assertExists()
+        rule.onNodeWithText("/thinking").assertDoesNotExist()
+        rule.onNodeWithText("/compact-with-model").assertDoesNotExist()
+        rule.onNodeWithText("/model").performClick()
+        rule.waitUntil(5_000) { rule.onAllNodes(hasText("Deep")).fetchSemanticsNodes().isNotEmpty() }
+    }
+
     // A draft that starts with "/" offers Pi's commands. A command that Pi ran leaves no message. The conversation copies
     // its Agent Address.
     @Test

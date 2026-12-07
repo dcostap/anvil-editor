@@ -106,17 +106,17 @@ fun ContextMeter(context: PiContext, modifier: Modifier = Modifier, open: () -> 
 // it is idle. "Compact with model" shows when a Pi extension compacts with a chosen model.
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ContextSheet(context: PiContext, setup: PiSetup?, idle: Boolean, usage: suspend () -> JSONObject?, dismiss: () -> Unit,
-    compact: (PiModel?) -> Unit) {
+fun ContextSheet(context: PiContext, setup: PiSetup?, idle: Boolean, usage: suspend () -> JSONObject?, picking: Boolean = false,
+    dismiss: () -> Unit, compact: (PiModel?) -> Unit) {
     val colors = MaterialTheme.colorScheme
-    var picking by remember { mutableStateOf(false) }
+    @Suppress("NAME_SHADOWING") var picking by remember { mutableStateOf(picking) }
     var totals by remember { mutableStateOf<JSONObject?>(null) }
     LaunchedEffect(Unit) { totals = usage() }
     ModalBottomSheet(onDismissRequest = dismiss, dragHandle = { SheetHandle() }, contentWindowInsets = { WindowInsets.navigationBars }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = colors.surface) {
         if (picking && setup != null) {
             Text("Compact with model", Modifier.padding(start = 20.dp, bottom = 8.dp), color = colors.onSurfaceVariant, fontSize = 13.sp)
-            ModelList(setup.models, { false }) { model, _ -> dismiss(); compact(model) }
+            ModelList(setup.models, { false }) { model, _ -> dismiss(); if (idle) compact(model) }
             return@ModalBottomSheet
         }
         Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {

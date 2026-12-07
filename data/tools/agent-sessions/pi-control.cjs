@@ -20,6 +20,9 @@ const levelsOf = model => !model.reasoning ? ["off"] : LEVELS.filter(level => {
 const TERMINAL_COMMANDS = new Set(["settings", "model", "tree", "thinking", "scoped-models", "export", "import", "share",
   "bug", "copy", "name", "session", "changelog", "hotkeys", "fork", "clone", "trust", "login", "logout", "new", "resume",
   "reload", "quit"]);
+// The kinds of Pi commands that other devices can run: they only expand text. An extension command can open a picker
+// in Pi's Terminal, where the sender cannot see it.
+const REMOTE_SOURCES = new Set(["prompt", "skill"]);
 // An extension that compacts with a chosen model listens for this on Pi's event bus. See docs/agent-control.md.
 const COMPACT_WITH_MODEL = "compaction:with-model";
 // The phone uploads files to the Machine's paste folder (`files.put_temp`) and names each one on its own line.
@@ -248,7 +251,8 @@ module.exports = function (pi) {
   function phoneLists() {
     if (Date.now() - listsTime > 10000) {
       listsTime = Date.now();
-      const commands = [{name: "compact", description: "Compact the session context"}, ...(pi.getCommands?.() || [])];
+      const commands = [{name: "compact", description: "Compact the session context"},
+        ...(pi.getCommands?.() || []).filter(command => REMOTE_SOURCES.has(command.source))];
       lists = {models: JSON.stringify(choices().slice(0, 256).map(model => ({provider: model.provider, id: model.id,
         name: model.name || model.id, levels: levelsOf(model)}))),
         commands: JSON.stringify(commands.slice(0, 256).map(({name, description}) =>
@@ -286,12 +290,15 @@ module.exports = function (pi) {
       compacting: inspect.compacting(), ...(compactionError ? {error: compactionError} : {})};
   }
   // A message that names a command runs it, as in Pi's editor. Returns false for other text, such as "/etc/hosts".
+  // Other commands, such as an extension's, run only in Pi's Terminal. The phone opens its own sheets for the useful ones.
   function runCommand(text) {
     const match = /^\/([\w:.-]+)(?:\s+([\s\S]*))?$/.exec(text.trim());
     if (!match) return false;
     const [, name, args = ""] = match;
     if (name === "compact") { compact(undefined, undefined, args.trim()); return true; }
-    if ((pi.getCommands?.() || []).some(command => command.name === name)) {
+    const known = (pi.getCommands?.() || []).find(command => command.name === name);
+    if (known && !REMOTE_SOURCES.has(known.source)) throw new Error(`Pi runs /${name} only in its Terminal`);
+    if (known) {
       if (!ctx.isIdle()) throw new Error(`Pi runs /${name} only while idle. Send it again when Pi finishes.`);
       pi.sendUserMessage(text.trim(), {expandPromptTemplates: true});
       return true;

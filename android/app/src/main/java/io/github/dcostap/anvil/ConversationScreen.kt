@@ -20,6 +20,7 @@ import androidx.compose.foundation.content.hasMediaType
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.luminance
@@ -120,6 +121,8 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
     var stopping by remember { mutableStateOf(false) }
     var piContext by chat::piContext
     var contextOpen by remember { mutableStateOf(false) }
+    // The context sheet opens on its model list, for /compact-with-model.
+    var compactingWith by remember { mutableStateOf(false) }
     var failureSeen by chat::failureSeen
     val conversation = terminal.id to instance
     val outbox = link.outbox(conversation)
@@ -313,6 +316,8 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
     var viewing by remember { mutableStateOf<ImageBitmap?>(null) }
     // Pi's model and thinking level. The newest change in the transcript, from here or the desktop, reads them again.
     var setup by chat::setup
+    // The draft, which the link keeps as a text field state, so the keyboard can paste images into it.
+    val field = link.field(conversation)
     var choosing by remember { mutableStateOf(false) }
     val changed by remember { derivedStateOf { messages.lastOrNull { it.optString("role") == "model" || it.optString("role") == "thinking_level" }?.optString("id") } }
     LaunchedEffect(instance, changed, online) {
@@ -357,8 +362,26 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
         val first = text.trim().split(Regex("""\s"""), 2)[0]
         return first.startsWith("/") && setup?.commands?.any { "/" + it.name == first } == true
     }
-    // The draft, which the link keeps as a text field state, so the keyboard can paste images into it.
-    val field = link.field(conversation)
+    // Pi compacts only while idle, so the context sheet and /compact-with-model offer it only then.
+    val compactable = !working && "pi.compact" in link.features
+    // Pi's picker commands open the phone's own sheets, because Pi would open its picker in its Terminal. Each shows
+    // only when its sheet can work: /compact-with-model needs the Pi extension that compacts with a chosen model.
+    val known = setup
+    val sheets = buildList {
+        if (known != null && known.models.isNotEmpty()) add(PiCommand("model", "Choose the model"))
+        if ((known?.current?.levels?.size ?: 0) > 1) add(PiCommand("thinking", "Choose the thinking level"))
+        if (known != null && known.compactWithModel && known.models.isNotEmpty() && piContext != null && compactable)
+            add(PiCommand("compact-with-model", "Compact with a chosen model"))
+    }
+    // Opens the sheet of a picker command, such as "/model", and clears the draft. False for other text.
+    fun openSheet(text: String): Boolean {
+        val name = sheets.firstOrNull { "/" + it.name == text.trim() }?.name ?: return false
+        afterKeyboard {
+            field.clearText()
+            if (name == "compact-with-model") { compactingWith = true; contextOpen = true } else choosing = true
+        }
+        return true
+    }
     // The images of an entry, which Pi saved for this phone.
     @Composable
     fun EntryImages(message: JSONObject) {
@@ -466,12 +489,16 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
                         messages.clear(); older = ""; partial = ""; loaded = false; readError = null; revision++
                     } else "Dismiss" to { actionError = null })
             }
-            Composer(field, link.attachments(conversation), connecting = connecting,
+            Composer(field, link.attachments(conversation), sheets + setup?.commands.orEmpty(), connecting = connecting,
                 working = working, stopping = stopping, canStop = link.level == "full" && online,
                 canAttach = "files.put_temp" in link.features || link.features.isEmpty(), setup = setup, choose = { afterKeyboard { choosing = true } },
                 context = piContext, openContext = { afterKeyboard { contextOpen = true } },
                 paste = { add(it) }, attach = { afterKeyboard { attaching = true } }, open = ::open, remove = { link.replace(conversation, it.id, null) },
-                send = { actionError = null; link.send(project.path, conversation, isCommand(field.text.toString())); toBottom() },
+                pick = { if (!openSheet("/" + it.name)) field.setTextAndPlaceCursorAtEnd("/${it.name} ") },
+                send = {
+                    actionError = null
+                    if (!openSheet(field.text.toString())) { link.send(project.path, conversation, isCommand(field.text.toString())); toBottom() }
+                },
                 stop = {
                     stopping = true
                     scope.launch {
@@ -492,7 +519,8 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
     }
     if (choosing) setup?.let { ModelSheet(it, dismiss = { choosing = false }, choose = ::configure) }
     if (contextOpen) piContext?.let {
-        ContextSheet(it, setup, idle = !working && "pi.compact" in link.features, usage = ::usage, dismiss = { contextOpen = false },
+        ContextSheet(it, setup, idle = compactable, usage = ::usage, picking = compactingWith,
+            dismiss = { contextOpen = false; compactingWith = false },
             compact = ::compact)
     }
     viewing?.let { ImageViewer(it) { viewing = null } }
@@ -611,10 +639,10 @@ private fun Modifier.fadeTop() = graphicsLayer { compositingStrategy = Compositi
 // offers Pi's commands. While Pi starts, the user can write and send; the message goes when Pi is ready.
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun Composer(field: TextFieldState, attachments: List<Attachment>, connecting: Boolean, working: Boolean,
+private fun Composer(field: TextFieldState, attachments: List<Attachment>, commands: List<PiCommand>, connecting: Boolean, working: Boolean,
     stopping: Boolean, canStop: Boolean, canAttach: Boolean, setup: PiSetup?, choose: () -> Unit, context: PiContext?,
     openContext: () -> Unit, paste: (List<Uri>) -> Unit, attach: () -> Unit, open: (Attachment) -> Unit, remove: (Attachment) -> Unit,
-    send: () -> Unit, stop: () -> Unit) {
+    pick: (PiCommand) -> Unit, send: () -> Unit, stop: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val canSend = field.text.isNotBlank() || attachments.isNotEmpty()
     val stops = working && !canSend && canStop
@@ -628,12 +656,10 @@ private fun Composer(field: TextFieldState, attachments: List<Attachment>, conne
         val typed = field.text.toString()
         val word = typed.removePrefix("/")
         val offered = if (!typed.startsWith("/") || typed.any { it.isWhitespace() }) emptyList()
-            else setup?.commands.orEmpty().filter { it.name.startsWith(word) }.ifEmpty {
-                setup?.commands.orEmpty().filter { word in it.name }
-            }.take(6)
+            else commands.filter { it.name.startsWith(word) }.ifEmpty { commands.filter { word in it.name } }.take(6)
         if (offered.isNotEmpty()) Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
             for (command in offered) key(command.name) {
-                Row(Modifier.fillMaxWidth().press { field.setTextAndPlaceCursorAtEnd("/${command.name} ") }
+                Row(Modifier.fillMaxWidth().press { pick(command) }
                     .padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     Text("/" + command.name, color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1)
