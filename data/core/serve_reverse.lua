@@ -409,6 +409,12 @@ function M.new(ctx)
     end
   end
 
+  -- True while Machine `id` has a link to this PC.
+  function R.dialed(id)
+    local entry = machines[id]
+    return entry ~= nil and entry.count > 0
+  end
+
   R.methods = {["work.set"] = set_work, ["reverse.offer"] = offer}
   return R
 end

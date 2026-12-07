@@ -370,7 +370,9 @@ test.describe("Anvil Project routing", function()
   -- New Pi on This PC: the Terminal's Project is the key of a Project on another Machine, and its Pi runs here.
   test.it("keeps the agent operations of a Pi on this PC for a Project on another Machine here", function()
     local common = require "core.common"
-    local key = require("core.machine_project").key(string.rep("a", 32), "C:\\notes")
+    local projects = require "core.machine_project"
+    local own_id = projects.own_id
+    local key = projects.key(string.rep("a", 32), "C:\\notes")
     local control = require("core.control").new(key)
     local hub = require("core.control_server").open(nil, {
       control = function(project) return common.path_equals(project, key) and control or nil end,
@@ -398,7 +400,13 @@ test.describe("Anvil Project routing", function()
       local result = call({terminal = "pi-terminal"}, reader.token)
       test.equal(result.isError, false, result.content and result.content[1].text)
       test.equal(result.structuredContent.instance, "pi-one")
+      -- A copied Agent Address names this PC as the host and the Project key there. It stays on this PC too.
+      projects.own_id = function() return string.rep("b", 32) end
+      result = call({project = projects.key(string.rep("b", 32), key), terminal = "pi-terminal"}, reader.token)
+      test.equal(result.isError, false, result.content and result.content[1].text)
+      test.equal(result.structuredContent.instance, "pi-one")
     end)
+    projects.own_id = own_id
     hub:close()
     assert(ok, err)
   end)

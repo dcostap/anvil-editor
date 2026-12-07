@@ -79,6 +79,7 @@ test.describe("Reverse Dial", function()
 
   test.after_each(function(context)
     for _, client in ipairs(context.clients) do client:close() end
+    if context.phone_record then os.remove(context.phone_record) end
     if context.fake then context.fake.listener:close() end
     machine_server.stop(context.laptop)
     machine_server.stop(context.main)
@@ -102,6 +103,81 @@ test.describe("Reverse Dial", function()
     -- The laptop serves the main PC as a device, never as its owner. A device cannot start a Project's layout.
     local layout_err = call(laptop, "layout.set", {project = context.project, base = 0, layout = {}})
     test.equal(layout_err and layout_err.code, "not_ready")
+  end)
+
+  -- New Pi on Main PC: the laptop starts Pi's shell on the main PC for its own Project.
+  test.it("lets the laptop start Pi's shell on the main PC for its Project, and reach only its own sessions", function(context)
+    test.skip_if(PLATFORM ~= "Windows", "Terminal hosts use ConPTY")
+    local machine_project = require "core.machine_project"
+    call(context.laptop_owner, "work.set", {machine = context.main_discovery.machine, on = true})
+    wait_until(function() return system.get_file_info(context.relay_file) ~= nil end, "The laptop did not dial")
+    -- The laptop's Client for the main PC uses its paired record.
+    local as_laptop = context.client(context.laptop_user .. PATHSEP .. "machines" .. PATHSEP
+      .. context.main_discovery.machine .. ".json")
+    wait_ready(as_laptop)
+    local key = machine_project.key(context.laptop_discovery.machine, context.project)
+    local size = {shell = "", scrollback_lines = 1000, cols = 80, rows = 24, cell_width = 8, cell_height = 16}
+    local function start(client, project)
+      local params = {project = project}
+      for name, value in pairs(size) do params[name] = value end
+      return call(client, "pi.start", params)
+    end
+
+    local err, started = start(as_laptop, key)
+    test.is_nil(err, err and err.message)
+    local id = started.session_id
+    local text = assert(io.open(context.main_user .. PATHSEP .. "terminal-sessions" .. PATHSEP .. id .. ".lua", "rb"))
+    local record = load(text:read("*a"), "=record", "t", {})()
+    text:close()
+    test.equal(record.project_path, key)
+    local work = context.main_user .. PATHSEP .. "machine" .. PATHSEP .. "work"
+    test.ok(common.path_belongs_to(record.cwd, work), "The shell did not start in the work folder: " .. record.cwd)
+
+    -- The laptop lists and attaches the sessions of its Project on the main PC.
+    local list_err, listed = call(as_laptop, "terminal.list", {project = key})
+    test.is_nil(list_err)
+    test.equal(listed.sessions[1] and listed.sessions[1].id, id)
+    local attach = {id = id}
+    for name, value in pairs(size) do attach[name] = value end
+    local attach_err, attached = call(as_laptop, "terminal.attach", attach)
+    test.is_nil(attach_err, attach_err and attach_err.message)
+    call(as_laptop, "terminal.detach", {link = attached.link})
+
+    -- Another Full device of the main PC has no binding to the laptop. It reaches neither the session nor the key.
+    local _, pairing = call(context.main_owner, "pairing.start", {level = "full"})
+    local paired, pair_err, other_path
+    MachineClient.pair("127.0.0.1", context.main_discovery.port, pairing.code, "Phone", function(...)
+      paired, pair_err, other_path = true, ...
+    end)
+    wait_until(function() return paired end, "The second pairing did not end")
+    test.is_nil(pair_err)
+    context.phone_record = other_path
+    local phone = context.client(other_path)
+    wait_ready(phone)
+    test.equal((call(phone, "terminal.attach", attach)).code, "not_found")
+    test.equal((call(phone, "terminal.list", {project = key})).code, "outside_project")
+    test.equal((start(phone, key)).code, "outside_project")
+
+    -- The laptop reaches no other Machine's Project, also with a key that normalizes to another key. The main PC
+    -- starts Pi only for a Machine that dialed it.
+    local other = machine_project.key(string.rep("c", 32), context.project)
+    test.equal((start(as_laptop, other)).code, "outside_project")
+    test.equal((call(as_laptop, "terminal.list", {project = other})).code, "outside_project")
+    local dotted = machine_project.key(context.laptop_discovery.machine, context.project .. "\\..\\notes")
+    test.equal((call(as_laptop, "terminal.list", {project = dotted})).code, "outside_project")
+    test.equal((start(context.main_owner, other)).code, "not_dialed")
+
+    -- A shell that its Client never read ends with its link, as after a lost reply.
+    local unread_err, unread = start(as_laptop, key)
+    test.is_nil(unread_err, unread_err and unread_err.message)
+    local unread_file = assert(io.open(context.main_user .. PATHSEP .. "terminal-sessions" .. PATHSEP
+      .. unread.session_id .. ".lua", "rb"))
+    local unread_record = load(unread_file:read("*a"), "=record", "t", {})()
+    unread_file:close()
+    call(as_laptop, "terminal.detach", {link = unread.link})
+    wait_until(function()
+      return not require("terminal_link").host_alive(unread_record.host_pid, unread_record.host_creation_time)
+    end, "The unread shell kept running")
   end)
 
   test.it("runs a command on the laptop in a Project folder", function(context)

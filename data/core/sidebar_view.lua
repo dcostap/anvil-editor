@@ -270,8 +270,9 @@ end, {
     view:rebuild_rows()
   end,
   -- These show their Project, so the user sees the new Pane or an unsaved-file question.
-  ["sidebar:perform"] = function(view, path, name, pane)
-    view.action("request", "select", path, {action = "perform", command = name, pane = pane})
+  ["sidebar:perform"] = function(view, path, name, pane, machine)
+    view.action("request", "select", path, {action = "perform", command = name, pane = pane or nil,
+      machine = machine or nil})
   end,
   ["sidebar:close_pane"] = function(view, path, pane)
     view.action("request", "select", path, {action = "close", pane = pane})
@@ -280,8 +281,8 @@ end, {
   ["sidebar:open_project_window"] = function(view, project) view.action("open_window", project.row_id) end,
   ["sidebar:unload_project"] = function(view, project) view.action("unload", project.row_id) end,
   ["sidebar:copy_project_path"] = function(view, project) view.action("copy_path", project.row_id) end,
-  ["sidebar:copy_agent_address"] = function(_, path, pane, session)
-    require("core.agent_address")(path, pane, session)
+  ["sidebar:copy_agent_address"] = function(_, path, pane, session, host)
+    require("core.agent_address")(path, pane, session, host)
   end,
   ["sidebar:show_project_in_folder"] = function(view, project) view.action("show_in_folder", project.row_id) end,
 })
@@ -295,7 +296,7 @@ function SidebarView:context_menu(row)
       local target = {session = row.tab.terminal.session, pane = pane, path = path}
       if row.tab.terminal.state == "running" and row.tab.terminal.app == "pi" and target.session then
         items[#items + 1] = {label = "Copy Agent Address", icon = icons.path, command = "sidebar:copy_agent_address",
-          args = {self, path, pane, target.session}}
+          args = {self, path, pane, target.session, row.tab.terminal.host}}
       end
       -- An agent's question needs an answer, not a look.
       if row.attention and row.attention ~= "blocked" then
@@ -332,12 +333,19 @@ function SidebarView:context_menu(row)
         args = {self, project.path, "terminal:open_at_project_root"}}
       items[#items + 1] = {label = "New Pi", icon = icons.pi, command = "sidebar:perform",
         args = {self, project.path, "terminal:open_pi"}}
-      -- A Project on another Machine that dialed this PC can run Pi here.
-      local machine = require("core.machine_project").parse(project.path)
+      -- A Project on another Machine that dialed this PC can run Pi here. A Project on this PC can run Pi on each
+      -- Machine that has its Work Permission.
+      local machine_project = require "core.machine_project"
+      local machine = machine_project.parse(project.path)
       if machine and system.get_file_info(USERDIR .. PATHSEP .. "machine" .. PATHSEP .. "reverse" .. PATHSEP
           .. machine .. ".json") then
         items[#items + 1] = {label = "New Pi on This PC", icon = icons.pi, command = "sidebar:perform",
           args = {self, project.path, "terminal:open_pi_on_this_pc"}}
+      elseif not machine and not project.scratch then
+        for _, work in ipairs(machine_project.work_machines()) do
+          items[#items + 1] = {label = "New Pi on " .. work.name, icon = icons.pi, command = "sidebar:perform",
+            args = {self, project.path, "terminal:open_pi_on_machine", false, work.machine}}
+        end
       end
     end
     items[#items + 1] = {label = "New Empty Text Editor", icon = icons.new_file, command = "sidebar:perform",

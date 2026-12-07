@@ -8,6 +8,34 @@ local Project = require "core.project"
 local terminal = require "plugins.terminal"
 local test = require "core.test"
 
+test.describe("Pi Machine picker", function()
+  test.it("asks before launch and uses the selected Machine", function()
+    local projects, command = require "core.machine_project", require "core.command"
+    local work, open = projects.work_machines, terminal.open
+    local hosts = {{name = "Office", machine = "aaaa"}, {name = "Home", machine = "bbbb"}}
+    local launched
+    projects.work_machines = function() return hosts end
+    terminal.open = function(options) launched = options; return true end
+    local ok, err = pcall(function()
+      test.ok(command.perform("terminal:open_pi_on_machine"))
+      test.equal(core.active_view, core.global_prompt_bar)
+      core.global_prompt_bar:exit(false)
+      test.is_nil(launched)
+      table.remove(hosts, 1)
+      test.ok(command.perform_with_context("terminal:open_pi_on_machine", {placement = "new"}))
+      test.equal(core.active_view, core.global_prompt_bar)
+      test.is_nil(launched)
+      core.global_prompt_bar:set_text("Home")
+      core.global_prompt_bar:submit()
+      test.equal(launched.host, "bbbb")
+      test.equal(launched.placement, "new")
+    end)
+    if core.active_view == core.global_prompt_bar then core.global_prompt_bar:exit(false) end
+    projects.work_machines, terminal.open = work, open
+    assert(ok, err)
+  end)
+end)
+
 -- Seam: Terminal Views in a Project process that uses a Machine. The Machine has its own user folder, so its
 -- Terminal hosts write their records there, not in this process's user folder.
 test.describe("Terminal on a Machine", function()

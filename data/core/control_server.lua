@@ -397,10 +397,11 @@ end
 function M:hub_call(client, request, params, args, tool_result)
   local hub, name = self.hub, params.name
   local projects = require "core.machine_project"
-  -- A key of this Machine names a local Project.
+  -- A key of this Machine names a local Project. A nested key names a Project of another Machine with a Pi here.
+  local hosted
   if type(args.project) == "string" then
     local machine, path = projects.parse(args.project)
-    if machine and machine == projects.own_id() then args.project = path end
+    if machine and machine == projects.own_id() then args.project, hosted = path, projects.is_key(path) end
   end
   -- The Control that knows the caller: its Terminal's Project. Without a Terminal, the Project that it names.
   local control = self:home(client.caller)
@@ -419,16 +420,17 @@ function M:hub_call(client, request, params, args, tool_result)
       for _, agent in ipairs(value.agents or {}) do
         if agent.name == args.from_agent then
           local source = {external = agent.name, machine = machine, path = path, deadline = system.get_time() + 3600}
-          return self:hub_tool(client, request, args, name, tool_result, control, source)
+          return self:hub_tool(client, request, args, name, tool_result, control, source, hosted)
         end
       end
       tool_result(false, "No External Agent " .. args.from_agent .. " in this Project")
     end, function() return client.dead end)
   end
-  return self:hub_tool(client, request, args, name, tool_result, control)
+  return self:hub_tool(client, request, args, name, tool_result, control, nil, hosted)
 end
 
-function M:hub_tool(client, request, args, name, tool_result, control, external_source)
+-- `hosted` keeps the agent operations of a Project key of another Machine on this PC.
+function M:hub_tool(client, request, args, name, tool_result, control, external_source, hosted)
   local hub, projects = self.hub, require "core.machine_project"
   local peer = control and control.peers[client.caller]
   local source = peer and {terminal = client.caller, instance = peer.instance, reply_channel = peer.reply_channel, control = control}
@@ -466,7 +468,7 @@ function M:hub_tool(client, request, args, name, tool_result, control, external_
     local machine, path = projects.parse(project)
     -- A Pi that runs on this PC for a Project on another Machine has its Control here. Without `project`, its
     -- agent operations stay on this PC.
-    local hosted = args.project == nil and hub.project_of(client.caller) == project
+    hosted = hosted or args.project == nil and hub.project_of(client.caller) == project
     if machine and not hosted then
       -- Another Machine keeps its own agents. A reply comes back on the same route.
       sender_project = path

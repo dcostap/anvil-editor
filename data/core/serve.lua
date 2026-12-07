@@ -34,7 +34,7 @@ end
 if PLATFORM == "Windows" then
   SERVICES[#SERVICES + 1] = "core.serve_terminal"
   for _, name in ipairs({"terminal.list", "terminal.attach", "terminal.read", "terminal.write", "terminal.detach",
-      "terminal.start", "pi.new", "terminal.snooze", "terminal.close", "pi.models", "pi.configure", "pi.image", "pi.compact",
+      "terminal.start", "pi.new", "pi.start", "terminal.snooze", "terminal.close", "pi.models", "pi.configure", "pi.image", "pi.compact",
       "projects.fold"}) do
     FEATURES[#FEATURES + 1] = name
   end
@@ -46,7 +46,7 @@ local MAX_SAVES, PAIRING_TIME, PAIRING_ATTEMPTS, MAX_NAME = 1024, 300, 5, 100
 -- A View device only reads. These methods need Full control.
 local FULL_CONTROL = {["layout.set"] = true, ["files.write"] = true, ["files.put_temp"] = true, ["clipboard.set"] = true, ["files.mkdir"] = true, ["files.move"] = true,
   ["files.copy"] = true, ["files.delete"] = true, ["pairing.start"] = true, ["devices.list"] = true, ["devices.revoke"] = true,
-  ["terminal.start"] = true, ["pi.new"] = true, ["terminal.snooze"] = true, ["projects.fold"] = true, ["terminal.close"] = true, ["pi.models"] = true, ["pi.configure"] = true,
+  ["terminal.start"] = true, ["pi.new"] = true, ["pi.start"] = true, ["terminal.snooze"] = true, ["projects.fold"] = true, ["terminal.close"] = true, ["pi.models"] = true, ["pi.configure"] = true,
   ["pi.image"] = true, ["pi.compact"] = true, ["sharing.set"] = true, ["external.register"] = true, ["external.post"] = true, ["chat.read"] = true,
   ["chat.recipients"] = true, ["chat.send"] = true, ["chat.reply"] = true, ["ports.open"] = true, ["ports.read"] = true,
   ["ports.write"] = true, ["ports.close"] = true, ["work.set"] = true, ["exec.start"] = true, ["exec.read"] = true,
@@ -893,7 +893,28 @@ local function start(listed)
       end
     end,
     project_root = project_root, holds_project = holds_project, log = log,
-    private = server.private, on_close = function(fn) server.on_close[#server.on_close + 1] = fn end}
+    private = server.private, on_close = function(fn) server.on_close[#server.on_close + 1] = fn end,
+    -- A Project on another Machine with Terminals on this PC, such as a Pi for it. The owner reaches its sessions.
+    -- A Full device reaches them when its Reverse Dial binding names the key's Machine. A View device never does:
+    -- after a revoke, it could bind the same Machine ID. Path comparison normalizes the whole key, so the key must
+    -- be canonical: a lowercase Machine ID, and an absolute path with no `.` or `..` part and no nested key.
+    -- Returns the key, or nil.
+    machine_key = function(client, key)
+      local machine_project = require "core.machine_project"
+      local machine_id, path = machine_project.parse(key)
+      if not machine_id or machine_id == server.machine or not machine_id:match("^[0-9a-f]+$")
+          or machine_project.is_key(path) or not (path:match("^%a:[/\\]") or path:match("^[/\\]")) then
+        return nil
+      end
+      for part in path:gmatch("[^/\\]+") do
+        if part == "." or part == ".." then return nil end
+      end
+      if client.level ~= "full" then return nil end
+      if not client.device then return key end
+      local device = find_device(client.device)
+      return device and device.machine == machine_id and key or nil
+    end,
+    dialed = function(machine_id) return reverse ~= nil and reverse.dialed(machine_id) end}
   for _, module in ipairs(SERVICES) do
     for name, method in pairs(require(module).new(service_context)) do services[name] = method end
   end

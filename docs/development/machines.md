@@ -159,6 +159,8 @@ At most 8 commands run at the same time, on their own worker pool, so they never
 - Reads give at most 2000 lines and 50 KiB. Commands give their last 2000 lines.
 - Before each turn, the extension adds the Project, the rule for the tools and the Project folder's `AGENTS.md` to the system prompt.
 
+The Pi Machine serves the Terminal Sessions of a Project key of another Machine, such as a Pi for the laptop's Project. `terminal.list`, `terminal.attach`, the agent operations and the `pi.*` controls accept such a key for the owner, and for a Full device whose Reverse Dial binding names the key's Machine (`machine_key` in the service context). A View device never gets this access, because after a revoke it could bind the same Machine ID. The key must be canonical: a lowercase Machine ID and an absolute path with no `.` or `..` part and no nested key. Path comparison normalizes the whole key, so another form could name another Machine's Project. `pi.start {project, shell, scrollback_lines, cols, rows, cell_width, cell_height}` needs Full control and the same rule. It starts the shell in `machine_project.work_folder(key)` and refuses a Machine without a live link with `not_dialed`. The Client types `pi`. An unread shell ends with its link, so a lost reply leaves no Pi.
+
 Run `runtime/machine_reverse.lua`, `runtime/process_stream.lua` and `node --test tests/pi-device.test.cjs` after changes.
 
 ### File access and the Machine guard

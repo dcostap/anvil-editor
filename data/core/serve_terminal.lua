@@ -56,9 +56,13 @@ local function size_param(params, name, high)
   return type(value) == "number" and value % 1 == 0 and value >= 1 and value <= high
 end
 
--- `server` gives: reply, fail, project_root, check_path, disk_path, log and on_close.
+-- `server` gives: reply, fail, project_root, machine_key, dialed, check_path, disk_path, log and on_close.
 function terminal.new(server)
   local links, sequence = {}, 0
+  -- A Project of this Machine, or the key of a Project on another Machine whose sessions `client` may reach.
+  local function served(client, project)
+    return server.project_root(project) or server.machine_key(client, project)
+  end
   -- Local MCP credentials follow live Terminal Sessions, not the saved list of shared Projects.
   local function live_record(id)
     local record = read_record(id)
@@ -70,7 +74,7 @@ function terminal.new(server)
 
   local function find_record(client, id, params)
     local record = read_record(params.id)
-    if record and record.status == "running" and server.project_root(record.project_path)
+    if record and record.status == "running" and served(client, record.project_path)
         and not system.get_file_info(closed_marker(params.id)) then
       return record
     end
@@ -104,7 +108,7 @@ function terminal.new(server)
         end
         info.link = state.id
         local record = live_record(info.session_id)
-        if record and server.project_root(record.project_path) then
+        if record and served(state.client, record.project_path) then
           info.pane_identity = record.pane_identity
           observe(record)
         end
@@ -167,13 +171,20 @@ function terminal.new(server)
   -- Each Project's last list gets a new revision when it changes. A waiting list request is answered when its
   -- Project's list changes. Only a change in the session folder wakes the waits, so a waiting Client costs no
   -- traffic.
-  local lists, waiters, watching = {}, {}, false
+  -- An empty list has revision 0 and is not kept, so a Client cannot grow the cache with Project keys that have no
+  -- sessions. The other revisions come from one counter, so a list that is made again gets a new revision.
+  local lists, waiters, watching, revisions = {}, {}, false, 0
   local function current(root)
-    local state = lists[root] or {revision = 0}
     local sessions = sessions_of(root)
+    if #sessions == 0 then
+      lists[root] = nil
+      return {revision = 0, sessions = sessions}
+    end
+    local state = lists[root]
     local text = common.serialize(sessions, {sort = true})
-    if text ~= state.text then
-      state = {revision = state.revision + 1, text = text, sessions = sessions}
+    if not state or text ~= state.text then
+      revisions = revisions + 1
+      state = {revision = revisions, text = text, sessions = sessions}
       lists[root] = state
     end
     return state
@@ -221,7 +232,7 @@ function terminal.new(server)
   -- `terminal.list {project, known, wait}` lists the Project's sessions and gives the list's `revision`. With
   -- `wait` and the current revision as `known`, the reply waits until the list changes.
   local function list(client, id, params)
-    local root = server.project_root(params.project)
+    local root = served(client, params.project)
     if not root then return server.fail(client, id, "outside_project", "This Machine has no such Project") end
     local state = current(root)
     if params.wait == true and params.known == state.revision then
@@ -297,6 +308,29 @@ function terminal.new(server)
     add_link(client, id, link, "starts a Terminal Session in " .. root, true)
   end
 
+  -- `pi.start {project, shell, scrollback_lines, cols, rows, cell_width, cell_height}` starts a shell on this PC for
+  -- `project`, the key of a Project on another Machine, and attaches the Client as its Controller. The shell starts
+  -- in the key's work folder. The Client types `pi`, so a shell whose reply was lost ends before Pi starts, as for
+  -- `terminal.start`. Pi then works on the other Machine with Device Tools, through that Machine's Reverse Dial.
+  local function start_pi(client, id, params)
+    if not valid_size(client, id, params) then return end
+    local key = server.machine_key(client, params.project)
+    if not key then return server.fail(client, id, "outside_project", "This Machine cannot run Pi for this Project") end
+    local machine_id = require("core.machine_project").parse(key)
+    if not server.dialed(machine_id) then
+      return server.fail(client, id, "not_dialed", "The Project's Machine has not dialed this PC")
+    end
+    if type(params.shell) ~= "string" or type(params.scrollback_lines) ~= "number" then
+      return server.fail(client, id, "invalid_request", "The shell and the scrollback lines are not valid")
+    end
+    if not room(client, id) then return end
+    local ok, link = pcall(terminal_link.launch, {project = key, cwd = require("core.machine_project").work_folder(key),
+      shell = params.shell, scrollback_lines = math.floor(params.scrollback_lines), cols = params.cols, rows = params.rows,
+      cell_width = params.cell_width, cell_height = params.cell_height, name = device_name(client.name)})
+    if not ok then return server.fail(client, id, "invalid_request", tostring(link)) end
+    add_link(client, id, link, "starts Pi's shell for " .. key, true)
+  end
+
   local function find(client, id, params)
     local state = links[params.link]
     if state and state.client == client and not state.attach_waiter then return state end
@@ -339,6 +373,7 @@ function terminal.new(server)
 
   agents["terminal.list"], agents["terminal.attach"], agents["terminal.read"] = list, attach, read
   agents["terminal.write"], agents["terminal.detach"], agents["terminal.start"] = write, detach, start
+  agents["pi.start"] = start_pi
   return agents
 end
 

@@ -62,7 +62,7 @@ function tab.describe(pane, number)
     item.name = tab.stable_title(item.name)
     item.terminal = {session = view.session_id, state = view.state, busy = view.busy, bell = view.bell_at,
       activity = view.get_activity and view:get_activity() or nil,
-      app = view.state == "running" and view.agent_app or nil, model = view.agent_model}
+      app = view.state == "running" and view.agent_app or nil, model = view.agent_model, host = view.host}
     return item
   end
   local icon = view_icons.for_view(view)

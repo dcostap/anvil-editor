@@ -182,9 +182,14 @@ Only hosts that write `movable = true` in their record accept the message. Older
 
 Run `ui/pane_transfer.lua`, `ui/sidebar_view.lua` and the `launch-terminal-move` shell probe after changes.
 
-## A Terminal on this PC for a Project on another Machine
+## A Terminal whose host is not the Project's Machine
 
-A Terminal View has an optional `host`: the Machine ID where its session runs. Without it, the session runs on the Project's Machine. **New Pi on This PC** (`terminal:open_pi_on_this_pc`) sets the host to this PC in a Project on another Machine. The command shows only while that Machine's Reverse Dial file exists. See [Pi from another Machine](../pi-from-another-machine.md#sessions-and-panes).
+A Terminal View has an optional `host`: the Machine ID where its session runs. Without it, the session runs on the Project's Machine. Such a View runs Pi, which works on the Project's Machine with Device Tools. See [Pi from another Machine](../pi-from-another-machine.md#sessions-and-panes). Two hosts are possible:
+
+- **New Pi on This PC** (`terminal:open_pi_on_this_pc`) sets the host to this PC in a Project on another Machine. The command shows only while that Machine's Reverse Dial file exists. The rules below apply to this host.
+- **New Pi on <Machine>** (`terminal:open_pi_on_machine`) sets the host to another Machine in a Project on this PC. The Sidebar shows one item for each Machine in `machine_project.work_machines()`: this PC gave it a Work Permission and has a Full record for it. The Sidebar passes the selected Machine as an argument. Without an argument, the command opens the **Pi Machine** picker. The View connects with one shared Client for the host's paired record and starts with `pi.start`, with this PC's key for the Project. A lost session on the host does not start again. Its name ends with **Runs on <Machine>**.
+
+For a View whose host is this PC:
 
 - The session is a normal local session. Its record and `ANVIL_TERMINAL_PROJECT` name the Project key, such as `anvil-machine://<id>/C:\notes`, in every path: launch, attach, claim, reattach and revival. `pi-device.cjs` reads the key and gives Pi Device Tools.
 - The shell starts in the work folder `USERDIR/machine/work/<hash of the key>`, never in the Project's folder. Replacement and revival start there too, not in the shell's last folder.
@@ -195,6 +200,8 @@ A Terminal View has an optional `host`: the Machine ID where its session runs. W
 - The View takes no prepared session. It cannot move to another Project. It stays out of the shared layout (`core.shared_layout`).
 - Its name ends with **Runs on This PC**.
 - Agent operations without `project` from its Pi stay on this PC (`core.control_server`).
+
+For both hosts, **Copy Agent Address** names the host and the Project key there: `anvil-machine://<host>/anvil-machine://<Project's Machine>/<folder>`. On the host, `core.control_server` keeps the agent operations of such an address on this PC.
 
 Run `ui/machine_terminal.lua` after changes.
 

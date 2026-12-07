@@ -134,10 +134,19 @@ function M.new(server, live_record)
       coroutine.yield(hub and #hub.clients > 0 and .02 or .1)
     end
   end)
+  -- The live record of `params.terminal` when it is in `params.project` and `client` may reach that Project: a served
+  -- Project, or the key of a Project on another Machine with a Pi here (`machine_key`). Local MCP can know more.
+  local function reachable(client, params)
+    local record = type(params.terminal) == "string" and live_record(params.terminal)
+    if not record or type(params.project) ~= "string" or not common.path_equals(record.project_path, params.project)
+        or not (server.project_root(params.project) or server.machine_key(client, params.project)) then
+      return nil
+    end
+    return record
+  end
   local function call(method, client, id, args)
-    -- Machine clients can access only served Projects, even when local MCP knows more Projects.
-    local record = live_record(args.terminal)
-    if not record or not server.project_root(args.project) or not common.path_equals(record.project_path, args.project) then
+    local record = reachable(client, args)
+    if not record then
       return server.fail(client, id, "not_found", "This Project has no such running Terminal Session")
     end
     if os.getenv("ANVIL_CONTROL") == "0" then return server.fail(client, id, "disabled", "Agent control is disabled") end
@@ -303,9 +312,9 @@ function M.new(server, live_record)
       end, function() return client.dead end)
   end
   -- The conversation of a running Terminal of the Project, or nil, an error code and a message.
-  local function conversation(params)
-    local record = type(params.terminal) == "string" and live_record(params.terminal)
-    if not record or type(params.project) ~= "string" or not common.path_equals(record.project_path, params.project) then
+  local function conversation(client, params)
+    local record = reachable(client, params)
+    if not record then
       return nil, "not_found", "This Project has no such running Terminal Session"
     end
     local item = observe(record)
@@ -318,7 +327,7 @@ function M.new(server, live_record)
   -- `pi.models {project, terminal}` gives Pi's conversation, model and thinking level, the models of its /model, the
   -- commands that it runs for a device, whether an extension compacts with a chosen model, and the Agent Name.
   methods["pi.models"] = function(client, id, params)
-    local peer, code, message = conversation(params)
+    local peer, code, message = conversation(client, params)
     if not peer then return server.fail(client, id, code, message) end
     if not peer.models then return server.fail(client, id, "not_supported", "Reload Pi to choose its model here") end
     server.reply(client, id, {result = {instance = peer.instance, model = peer.model, thinking = peer.thinking,
@@ -334,7 +343,7 @@ function M.new(server, live_record)
         or params.instructions ~= nil and (type(params.instructions) ~= "string" or #params.instructions > 8192) then
       return server.fail(client, id, "invalid_request", "Name the conversation, and optionally a model and instructions")
     end
-    local peer, control, message = conversation(params)
+    local peer, control, message = conversation(client, params)
     if not peer then return server.fail(client, id, control, message) end
     local request = net.random_token()
     local ok, err = pcall(control.queue_agent_command, control, params, {action = "compact", id = request,
@@ -355,7 +364,7 @@ function M.new(server, live_record)
         or params.model == nil and params.thinking == nil then
       return server.fail(client, id, "invalid_request", "Name the conversation, and a model, a thinking level or both")
     end
-    local peer, control, message = conversation(params)
+    local peer, control, message = conversation(client, params)
     if not peer then return server.fail(client, id, control, message) end
     local request = net.random_token()
     local ok, err = pcall(control.queue_agent_command, control, params, {action = "configure", id = request,
@@ -375,8 +384,7 @@ function M.new(server, live_record)
     if info and info.modified and os.time() - info.modified > 7 * 24 * 3600 then os.remove(images .. "/" .. name) end
   end
   methods["pi.image"] = function(client, id, params)
-    local record = type(params.terminal) == "string" and live_record(params.terminal)
-    if not record or type(params.project) ~= "string" or not common.path_equals(record.project_path, params.project) then
+    if not reachable(client, params) then
       return server.fail(client, id, "not_found", "This Project has no such running Terminal Session")
     end
     local name = params.name

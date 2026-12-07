@@ -24,10 +24,10 @@ A vanilla Pi gets the same Device Tools. The owner's extensions need no change. 
 ### Commands
 
 - **New Pi** keeps its meaning: the Project's Machine is the Pi Machine.
-- **New Pi on X** is one command for each Machine that can be the Pi Machine for this Project but is not its Machine. X can be this PC: **New Pi on This PC**. See [Commands](#commands-1) for when each command shows. Pi runs on X with Device Tools for this Project.
+- **New Pi on X** runs Pi on the selected Machine with Device Tools for this Project. X can be this PC: **New Pi on This PC**. See [Commands](#commands-1) for availability.
 - Without such a Machine, the menu and the Command Palette show no **New Pi on** command.
 - Anvil remembers no default and detects no Pi or login. If Pi on X fails to start, the Pane shows Pi's own error.
-- Each **New Pi on X** is a separate command, so the user can bind a key to it.
+- On the laptop, run `terminal:open_pi_on_machine` from the Command Palette or a key binding to choose the Pi Machine. The picker opens even for one Machine. Cancel it to start nothing. The Sidebar also offers **New Pi on X** for each eligible Machine. Selecting a named item starts Pi there without a second prompt.
 
 ### On the laptop
 
@@ -134,7 +134,7 @@ These Panes stay local to each PC. The laptop owns the layout of **notes @ Lapto
 The host also decides where agent operations go.
 
 - **Step 3: local routing.** The Pi Machine already gives the session a control credential and publishes it (`core.serve_agents`, `core.control_runtime`). But a local agent call without `project` takes the caller's key and routes to the laptop, which refuses it. Agent operations for such a Terminal go to the Machine that hosts it.
-- **Step 4: addresses.** **Copy Agent Address**, `workspace_state`, reply routes and server checks carry the host. The Project key keeps the laptop's ID.
+- **Step 4: addresses.** The Agent Address of such a Terminal names its host and the Project key there as one nested key: `anvil-machine://<host>/anvil-machine://<laptop>/C:\notes`. The normal routing sends a request to the host with the inner key, so agents pass the address unchanged and need no new parameter. On the host, agent operations accept a key for the owner and for the device whose binding names the key's Machine.
 - Editor operations, such as `pane`, need a loaded Project endpoint. A session that the laptop starts on the main PC has none until the main PC loads **notes @ Laptop**.
 
 ### The Pi Machine's Terminal service (step 4)
@@ -142,15 +142,16 @@ The host also decides where agent operations go.
 The main PC serves Terminals only for its own Projects today (`project_root` in `core.serve_terminal`). For a Machine key:
 
 - The owner, and a device whose binding names the key's Machine, can list and attach the key's sessions. The binding is the `machine` that `reverse.offer` saved on the device. An attach by session ID checks the binding against the record's key, not a key from the request. A View device attaches view-only. This rule stays out of the file checks of `project_root`.
-- A new `pi.start {project, cols, rows, cell_width, cell_height}` needs Full control. It starts the shell in the work folder with the key as its Project, attaches the caller as Controller and types `pi`. After a lost reply, the Client attaches by ID; it never starts again or falls back to `terminal.start`. `pi.new` stays unchanged: it loads a desktop Project and opens a Pane.
-- `pi.start` refuses a key whose Machine has no live Reverse Dial, with "The laptop has not dialed this PC".
+- A new `pi.start {project, shell, scrollback_lines, cols, rows, cell_width, cell_height}` needs Full control. It starts the shell in the work folder with the key as its Project and attaches the caller as Controller. The Client then types `pi`, as for a local New Pi. A shell whose Client never read it ends with its link, as for `terminal.start`. So after a lost reply, no Pi runs, and the Client can start again. It never falls back to `terminal.start`. `pi.new` stays unchanged: it loads a desktop Project and opens a Pane.
+- `pi.start` refuses a key whose Machine has no live Reverse Dial with `not_dialed`, "The Project's Machine has not dialed this PC".
+- A laptop View whose session is gone on the main PC does not start a new shell there, because that shell would have no Pi. The user starts a new Pi.
 
 ### Commands
 
 | Project | Command | Shown when | Start |
 |---|---|---|---|
 | **notes @ Laptop**, on the main PC | **New Pi on This PC** (step 3) | The laptop dialed this PC | A local start with the key. The View's host is this PC. |
-| Local, on the laptop | **New Pi on Main PC** (step 4) | The laptop has a Full record for the main PC and gave it a Work Permission | `pi.start` on the main PC. The View's host is the main PC. |
+| Local, on the laptop | **New Pi on Main PC** (step 4), one Sidebar item for each such Machine, with its name | The laptop has a Full record for the main PC and gave it a Work Permission | `pi.start` on the main PC. The View's host is the main PC. |
 
 **New Pi** keeps its meaning: Pi on the Project's Machine. **New Pi on This PC** is the one exception to the rule that a Project on a Machine runs its Terminals there. A Project on one Machine with Pi on a third Machine is out of scope.
 

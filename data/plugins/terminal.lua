@@ -194,22 +194,41 @@ local function start_directory(mode)
   return path
 end
 
--- A View whose host is this PC runs its session here, also in a Project on another Machine. A Pi in it works on the
--- Project's Machine through Device Tools. See docs/pi-from-another-machine.md.
-local function own_host(host)
-  return host ~= nil and fs.machine ~= nil and host == machine_project.own_id()
+-- A View's host is the Machine where its session runs, when that is not the Project's Machine. It runs Pi, which
+-- works on the Project's Machine through Device Tools. See docs/pi-from-another-machine.md. Two hosts are possible:
+-- this PC for a Project on another Machine, and another Machine for a Project on this PC. Returns the host or nil.
+local function valid_host(host)
+  if type(host) ~= "string" or not host:match("^%x+$") then return nil end
+  local own = machine_project.own_id()
+  if fs.machine then return host == own and host or nil end
+  return own and host ~= own and host or nil
 end
 
--- The shell's work folder on this PC for the Project `key` on another Machine. The sessions of one Project share it.
-local function work_folder(key)
-  local a, b = 0, 0
-  for i = 1, #key do
-    local byte = key:byte(i)
-    a, b = (a * 31 + byte) % 4294967296, (b * 131 + byte) % 4294967296
+-- One Client for each other Machine that hosts Views of this process. It uses the paired record, never a Reverse
+-- Dial file: `pi.start` needs Full control. The Client reads the file again at each connect, so a new pairing works.
+local host_clients, host_users = {}, {}
+local function host_client(host)
+  local client = host_clients[host]
+  if not client or client.state == "closed" then
+    client = require("core.machine_client").new(USERDIR .. PATHSEP .. "machines" .. PATHSEP .. host .. ".json")
+    host_clients[host] = client
   end
-  local path = USERDIR .. PATHSEP .. "machine" .. PATHSEP .. "work" .. PATHSEP .. string.format("%08x%08x", a, b)
-  common.mkdirp(path)
-  return path
+  return client
+end
+
+-- Each connection to a host holds its Client. After the last one ends, the Client closes when the final detach
+-- had time to go out, unless a new connection holds it again.
+local function release_host(host)
+  host_users[host] = host_users[host] - 1
+  if host_users[host] > 0 then return end
+  core.add_thread(function()
+    coroutine.yield(5)
+    local client = host_clients[host]
+    if host_users[host] == 0 and client then
+      client:close()
+      host_clients[host] = nil
+    end
+  end)
 end
 
 -- A shell on a Machine has `remote` folders. This PC cannot check them.
@@ -381,9 +400,13 @@ function TerminalView:new(options)
   self.cols, self.rows = 80, 24
   self.color_cache = {}
   -- The Machine ID where the session runs. Without it, the session runs on the Project's Machine.
-  self.host = own_host(options.host) and options.host or nil
+  self.host = valid_host(options.host)
+  -- A host on another Machine runs the session there. Both hosts name the Project by its key.
+  self.host_client = self.host and not fs.machine and host_client(self.host) or nil
+  self.project_key = self.host and (machine_project.current
+    or machine_project.key(machine_project.own_id(), project_path("project")))
   self.launch_options = {
-    cwd = self.host and work_folder(common.path_compare_key(machine_project.current))
+    cwd = self.host and fs.machine and machine_project.work_folder(self.project_key)
       or options.cwd or start_directory(options.cwd_mode or terminal_config.cwd_mode),
     shell = options.shell or terminal_config.shell,
   }
@@ -451,7 +474,7 @@ function TerminalView:start_session(options)
   end
   local session, pi_command_sent
   self.pane_identity = not record or record.pane_identity
-  if not options.session_id and not fs.machine then
+  if not options.session_id and not fs.machine and not self.host then
     session, pi_command_sent = take_prepared_session(native_options, options.pi)
   end
   if pi_command_sent then self.start_pi = nil end
@@ -492,8 +515,9 @@ function TerminalView:start_session(options)
     core.log_quiet("Terminal session %d start failed: %s", self.log_id, self.launch_error)
     return
   end
-  -- A View whose host is this PC runs Pi. A new shell that replaces its session starts Pi again.
-  if self.host and not native_options.session_id and not native_options.revive_from then self.start_pi = true end
+  -- A View with a host runs Pi. A new shell, also one that replaces its session on this PC, starts Pi again.
+  local attached = native_options.session_id or self.host_client and options.session_id
+  if self.host and not attached and not native_options.revive_from then self.start_pi = true end
   self.session = session
   self.existing_host = native_options.session_id ~= nil or (self:shell_machine() ~= nil and options.session_id ~= nil)
   -- A revived session keeps the activity time its host recorded.
@@ -512,13 +536,14 @@ end
 
 -- The Machine Client that runs this View's shell, or nil when the shell runs on this PC.
 function TerminalView:shell_machine()
-  return not self.host and fs.machine or nil
+  if not self.host then return fs.machine end
+  return self.host_client
 end
 
 -- The Project in the session record. A View whose host is not the Project's Machine names it by its key, so the
 -- record and Pi keep the Project's Machine.
 function TerminalView:record_project_path()
-  return self.host and machine_project.current or project_path("project")
+  return self.project_key or project_path("project")
 end
 
 local function terminal_title(self)
@@ -536,7 +561,8 @@ end
 
 function TerminalView:get_name()
   local title = terminal_title(self)
-  return self.host and title .. " · Runs on This PC" or title
+  if not self.host then return title end
+  return title .. " · Runs on " .. (self.host_client and machine_project.tag(self.host) or "This PC")
 end
 
 ---@class plugins.terminal.text_capture_view : core.textview
@@ -677,6 +703,8 @@ end
 
 -- Without `on_ready`, the scan only makes the file locations into links, so a failure is quiet.
 function TerminalTextCaptureView:prepare_points_of_interest(on_ready)
+  -- The files of a hosted Terminal are on its host, not in this Project.
+  if self.host then self.text_capture_data.file_locations = self.text_capture_data.file_locations or {} end
   if self.text_capture_data.file_locations then
     if on_ready then on_ready(true) end
     return
@@ -906,13 +934,26 @@ end
 function TerminalView:new_remote_session(options, id, restore)
   local start = (not id or restore) and {project = options.project_path, cwd = options.cwd,
     shell = options.shell or "", scrollback_lines = options.scrollback_lines} or nil
+  -- A host on another Machine starts Pi's shell in its work folder. A lost session does not start again there,
+  -- because the new shell would have no Pi.
+  if self.host_client then
+    start = not id and start or nil
+    if start then start.method, start.cwd = "pi.start", nil end
+  end
   -- The paths name the Machine's folders. Only the Machine uses them.
   if id then options.cols, options.rows = nil, nil end
   options.remote, options.project_path, options.cwd, options.shell = true, nil, nil, nil
   local session, err = terminal_native().new(options)
   if not session then return nil, err end
   self.machine = true
-  self.remote = require("core.machine_terminal").connect(fs.machine, session, id, start, restore == "workspace", self.shared_id)
+  local host = self.host_client and self.host
+  if host then
+    self.host_client = host_client(host)
+    host_users[host] = (host_users[host] or 0) + 1
+  end
+  self.remote = require("core.machine_terminal").connect(self:shell_machine(), session, id, start,
+    restore == "workspace", self.shared_id)
+  if host then self.remote.on_finish = function() release_host(host) end end
   core.log_quiet("Terminal session %d connects through its Machine: id=%s", self.log_id, tostring(id))
   return session
 end
@@ -2571,7 +2612,7 @@ end, {
 
 -- Build actions from the resolved target, not the label printed by the program.
 local function file_link_items(view, point, right_click)
-  if fs.machine or not point or not point.path then return end
+  if fs.machine or view.host or not point or not point.path then return end
   local path = point.path
   local info = text_poi_locations.file_info(path)
   if not info or (info.type ~= "file" and info.type ~= "dir") then return end
@@ -3578,6 +3619,39 @@ command.add(M.dialed_this_pc, {
       pi = true,
       reason = "terminal-open-pi-on-this-pc",
     } ~= nil
+  end, {
+    keywords = { "agent", "shell", "view", "machine" },
+    supports_placement = true,
+    opens_view = true,
+  }),
+})
+
+-- A Project on this PC can run Pi on a Machine that has its Work Permission. Pi keeps that Machine's tools and works
+-- on this PC through Device Tools. The Sidebar names the Machine. A key or palette command opens the picker.
+command.add(function(wanted)
+  -- As in the Sidebar, the Scratch Project has no such command.
+  if fs.machine or core.is_scratch_project(project_path("project")) then return false end
+  local machines = machine_project.work_machines()
+  for _, work in ipairs(machines) do
+    if work.machine == wanted then return true, work.machine end
+  end
+  return wanted == nil and #machines > 0, nil, machines
+end, {
+  ["terminal:open_pi_on_machine"] = command.palette(function(machine, machines)
+    local context = command.get_invocation_context() or {}
+    local pane = context.source_pane or panes.active()
+    local function launch(host)
+      return M.open { pane = pane, placement = context.placement or "current", direction = context.direction,
+        focus = true, host = host, pi = true, reason = "terminal-open-pi-on-machine" }
+    end
+    if machine then return launch(machine) end
+    local entries = {}
+    for _, work in ipairs(machines) do entries[#entries + 1] = {text = work.name, machine = work.machine} end
+    core.global_prompt_bar:enter("Pi Machine", {
+      suggest = function(query) return common.fuzzy_match(entries, query) end,
+      validate = function(_, item) return item ~= nil end,
+      submit = function(_, item) launch(item.machine) end,
+    })
   end, {
     keywords = { "agent", "shell", "view", "machine" },
     supports_placement = true,

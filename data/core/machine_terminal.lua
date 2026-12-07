@@ -89,11 +89,12 @@ local TRANSPORT = {offline = true, disconnected = true}
 
 -- Connects `session` to the Terminal Session `id` of the Machine that `client` (`core.machine_client`) reaches.
 -- With `start` ({project, cwd, shell, scrollback_lines}), a nil `id`, or an `id` that the Machine no longer has
--- at the first attach, starts a new shell. Returns an object whose `id` names the session once the Machine
--- answers, and whose `error` names why the session ended or did not start.
+-- at the first attach, starts a new shell. `start.method` names the start request, `terminal.start` by default.
+-- Returns an object whose `id` names the session once the Machine answers, and whose `error` names why the session
+-- ended or did not start. Its optional `on_finish()` runs when the connection ends.
 function machine_terminal.connect(client, session, id, start, workspace_restore, pane)
   local remote = {client = client, session = session, id = id, pane = pane}
-  core.add_background_thread(function()
+  local function run()
     local attached = false
     while session:wanted_size() and client.state ~= "closed" do
       if client.state ~= "ready" then
@@ -105,9 +106,17 @@ function machine_terminal.connect(client, session, id, start, workspace_restore,
         if not starting then params.pane = remote.pane end
         if not starting and preserve_grid then params.preserve_grid = true end
         if starting then
-          for key, value in pairs(start) do params[key] = value end
+          for key, value in pairs(start) do if key ~= "method" then params[key] = value end end
         end
-        local err, result = call(client, starting and "terminal.start" or "terminal.attach", params)
+        local method = starting and (start.method or "terminal.start") or "terminal.attach"
+        local supported = not starting
+        for _, name in ipairs(client.features or {}) do supported = supported or name == method end
+        local err, result
+        if supported then
+          err, result = call(client, method, params)
+        else
+          err = {code = "not_supported", message = "Update Anvil on the Machine to use " .. method}
+        end
         if workspace_restore and err and err.code == "not_found" then
           -- A closed shared Pane in this PC's old Workspace must not start a replacement shell.
           for _, method in ipairs(client.features or {}) do if method == "layout.get" then start = nil; break end end
@@ -140,6 +149,11 @@ function machine_terminal.connect(client, session, id, start, workspace_restore,
         end
       end
     end
+  end
+  core.add_background_thread(function()
+    local ok, err = pcall(run)
+    if remote.on_finish then remote.on_finish() end
+    if not ok then error(err, 0) end
   end)
   return remote
 end

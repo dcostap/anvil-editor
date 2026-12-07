@@ -88,7 +88,7 @@ function M.place(pane, target)
 end
 
 local schemas = {
-  key = {pane = true, stroke = true, keep_sidebar = true}, perform = {pane = true, command = true},
+  key = {pane = true, stroke = true, keep_sidebar = true}, perform = {pane = true, command = true, machine = true},
   focus = {pane = true, feedback = true, history = true}, close = {pane = true}, move = {pane = true, target = true},
   snooze = {pane = true}, unsnooze = {pane = true},
   open = {files = true, text = true, target = true},
@@ -115,6 +115,12 @@ local function validate(request)
   if request.action == "key" and (not identifier(request.stroke)
     or request.keep_sidebar ~= nil and request.keep_sidebar ~= true) then return nil, "invalid key" end
   if request.action == "perform" and not identifier(request.command) then return nil, "invalid command" end
+  -- A Sidebar item can name the Machine of its command, such as New Pi on a Machine. The command gets it as its
+  -- argument.
+  if request.machine ~= nil and (type(request.machine) ~= "string" or not request.machine:match("^%x+$")
+      or #request.machine > 64) then
+    return nil, "invalid Machine"
+  end
   if request.action == "open_project" and request.keyboard ~= nil and request.keyboard ~= true then
     return nil, "invalid keyboard entry"
   end
@@ -265,7 +271,7 @@ local function execute(request, x, y)
     local command = require "core.command"
     if not command.map[request.command] then return nil, "unknown command" end
     if pane then panes.focus(pane) end
-    local performed = command.perform_with_context(request.command, {placement = "new"})
+    local performed = command.perform_with_context(request.command, {placement = "new"}, request.machine)
     core.log_quiet("Sidebar command: %s Pane=%s performed=%s", request.command, tostring(request.pane),
       tostring(performed))
     return true

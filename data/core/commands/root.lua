@@ -206,7 +206,7 @@ command.add(function()
 end, {
   ["pane:copy_agent_address"] = command.palette(function(pane)
     local project = require("core.machine_project").root_key(core.root_project().path)
-    require("core.agent_address")(project, pane.id, pane.current_view.session_id)
+    require("core.agent_address")(project, pane.id, pane.current_view.session_id, pane.current_view.host)
     core.log_quiet("Copied agent address: Pane=%s Terminal=%s", pane.id, pane.current_view.session_id)
   end),
 })
