@@ -76,6 +76,10 @@ Anvil must never slow down the app that the user uses, for example a game that u
 - Start recurring child processes with `process.start {low_priority = true}`, or `low_priority = true` in a `process_capture` payload or a `run_git` call. On Windows the child runs at below-normal priority. On POSIX it runs at nice 10.
 - Start background work from file events. Do not use a timer as the trigger. A periodic check for missed events waits while the Anvil Window does not have focus. A focus change starts the check.
 - Ask external tools for only the data that the View shows. Measure the command in a large repository before you add a flag.
+- Poll fast only while work is in progress. An idle loop waits at least 50 ms, and a thread's shortest yield sets its process's wake rate.
+- A scan of a folder that keeps old records, such as `terminal-sessions`, must skip what the folder listing already excludes. Do one scan per change, not one for each waiting request.
+
+To find idle CPU use without admin rights, sample a process's main thread: suspend it every millisecond, read its instruction pointer, weight each sample by `QueryThreadCycleTime`, and map addresses with `addr2line` on the unstripped `build-windows-x86_64/src/anvil.exe` of the same build.
 
 The shared Git status (`data/plugins/file_git_status.lua`) follows these rules. It runs `git status --ignored=matching`, because the default `--ignored` mode reads each ignored folder to its end. In one large repository, that took 1.3 s of CPU against 0.1 s. Matching mode lists each path of a folder that holds only ignored paths, so the snapshot (`src/git_status_index.c`) reads such folders and marks them ignored. While another app is in front, a file change refreshes the status at most every 10 seconds.
 
