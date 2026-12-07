@@ -14,10 +14,11 @@ local MachineClient = {}
 MachineClient.__index = MachineClient
 
 -- `path` is a Machine file: the local server's `server.json`, or the record of a paired Machine.
--- `on_connect(reconnect)` runs after each `hello`.
-function MachineClient.new(path, on_connect)
+-- `on_connect(reconnect)` runs after each `hello`. With `options.pinned`, each connect refuses a file without a TLS
+-- pin, also when the file changes after the Client starts.
+function MachineClient.new(path, on_connect, options)
   local self = setmetatable({path = path, on_connect = on_connect, state = "connecting", next_id = 1,
-    connections = 0, pending = {}, held = {}}, MachineClient)
+    connections = 0, pending = {}, held = {}, pinned = options and options.pinned}, MachineClient)
   -- An unfocused window runs only background threads. A port forward must work while the browser has the focus.
   self.thread = core.add_background_thread(function() self:run() end)
   return self
@@ -35,7 +36,10 @@ end
 -- from before TLS: it connects without TLS, which only a loopback forwarder such as Tailscale Serve accepts.
 local function read_machine_file(path)
   local file = io.open(path, "rb")
-  if not file then return nil, "The Machine server is not running" end
+  if not file then
+    if path:find(PATHSEP .. "reverse" .. PATHSEP, 1, true) then return nil, "The Machine has not dialed this PC" end
+    return nil, "The Machine server is not running"
+  end
   local ok, found = pcall(json.decode, file:read("*a") or "")
   file:close()
   if not ok or type(found) ~= "table" or type(found.port) ~= "number" then
@@ -48,7 +52,9 @@ local function read_machine_file(path)
       pin = type(found.pin) == "string" and found.pin or nil}
   end
   if type(found.token) ~= "string" then return nil, "The Machine file is not valid" end
-  return {host = "127.0.0.1", port = found.port, hello = {token = found.token}}
+  -- A Reverse Dial file names the Machine whose link this PC's server relays.
+  local relay = type(found.relay) == "string" and found.relay or nil
+  return {host = "127.0.0.1", port = found.port, hello = {token = found.token, relay = relay}}
 end
 
 -- Connects without blocking the UI thread. Returns the socket, or nil and an error. With `pin`, the connection uses
@@ -84,9 +90,14 @@ local function records_directory()
   return USERDIR .. PATHSEP .. "machines"
 end
 
+local function reverse_directory()
+  return USERDIR .. PATHSEP .. "machine" .. PATHSEP .. "reverse"
+end
+
 -- The records of the paired Machines, by host. Each has `machine`, `host`, `port`, `level` and `path`, its file.
+-- A Machine that reaches this PC only through a Reverse Dial has `reverse` and no port.
 function MachineClient.records()
-  local records = {}
+  local records, seen = {}, {}
   for _, name in ipairs(system.list_dir(records_directory()) or {}) do
     local path = records_directory() .. PATHSEP .. name
     local file = name:match("^%x+%.json$") and io.open(path, "rb")
@@ -95,6 +106,17 @@ function MachineClient.records()
     if ok and type(record) == "table" and type(record.machine) == "string" and type(record.host) == "string" then
       records[#records + 1] = {machine = record.machine, host = record.host, port = record.port,
         level = record.level, device = record.device, path = path}
+      seen[record.machine] = true
+    end
+  end
+  for _, name in ipairs(system.list_dir(reverse_directory()) or {}) do
+    local path = reverse_directory() .. PATHSEP .. name
+    local file = name:match("^%x+%.json$") and io.open(path, "rb")
+    local ok, record = pcall(json.decode, file and file:read("*a") or "")
+    if file then file:close() end
+    if ok and type(record) == "table" and type(record.machine) == "string" and type(record.name) == "string"
+        and not seen[record.machine] then
+      records[#records + 1] = {machine = record.machine, host = record.name, path = path, reverse = true}
     end
   end
   table.sort(records, function(a, b) return a.host:lower() < b.host:lower() end)
@@ -190,6 +212,15 @@ function MachineClient:request(method, params, bytes, on_reply)
   if self.thread then core.wake_thread(self.thread) end
 end
 
+-- Takes the socket and the decoder from a ready connection and closes the Client without closing the socket.
+-- The decoder keeps the bytes that came after the last reply. A Reverse Dial serves the socket after its offer.
+function MachineClient:detach()
+  local socket, decoder = self.socket, self.decoder
+  self.socket, self.state = nil, "closed"
+  self:drop()
+  return socket, decoder
+end
+
 function MachineClient:fail(message)
   if self.state == "closed" then return end
   core.log_quiet("Machine connection failed: %s", message)
@@ -231,6 +262,10 @@ end
 function MachineClient:connect()
   local found, err = read_machine_file(self.path)
   if not found then return self:fail(err) end
+  -- An empty pin accepts any certificate, and no pin means no TLS.
+  if self.pinned and not (found.pin and #found.pin == 64 and found.pin:match("^%x+$")) then
+    return self:fail("The Machine's record has no TLS certificate")
+  end
   local socket
   -- One deadline covers the connect and the `hello` reply. A forwarder can accept a connection
   -- that no server answers.

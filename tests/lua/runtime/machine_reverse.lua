@@ -1,0 +1,258 @@
+local common = require "core.common"
+local json = require "core.json"
+local machine = require "machine"
+local MachineClient = require "core.machine_client"
+local net = require "net"
+local machine_server = dofile("tests/fixtures/machine_server.lua")
+local test = require "core.test"
+
+-- Seam: two real `anvil serve` processes with their own user folders. The laptop gives the main PC a Work
+-- Permission. The laptop's server dials the main PC, and a Client on the main PC reaches the laptop through it.
+-- The laptop maps its files into a private folder (`--test-root`), so a read proves which server answered.
+test.describe("Reverse Dial", function()
+  local function write_file(path, text)
+    common.mkdirp(common.dirname(path))
+    local file = assert(io.open(path, "wb"))
+    file:write(text)
+    file:close()
+  end
+
+  local function call(client, method, params, bytes)
+    local done, reply
+    client:request(method, params, bytes, function(...) done, reply = true, table.pack(...) end)
+    local deadline = system.get_time() + 10
+    while not done and system.get_time() < deadline do coroutine.yield(0.01) end
+    test.ok(done, "The Machine did not answer " .. method)
+    return table.unpack(reply, 1, reply.n)
+  end
+
+  local function wait_until(condition, message)
+    local deadline = system.get_time() + 30
+    while not condition() and system.get_time() < deadline do coroutine.yield(0.05) end
+    test.ok(condition(), message)
+  end
+
+  local function wait_ready(client)
+    wait_until(function() return client.state == "ready" end, "The Client did not connect: " .. tostring(client.error))
+  end
+
+  test.before_each(function(context)
+    context.root = system.absolute_path(USERDIR) .. PATHSEP .. "rd" .. math.floor(system.get_time() * 1000) % 1000000
+    context.main_user = context.root .. PATHSEP .. "main"
+    context.laptop_user = context.root .. PATHSEP .. "laptop"
+    context.store = context.root .. PATHSEP .. "store"
+    context.project = context.root .. PATHSEP .. "notes"
+    context.notes = context.project .. PATHSEP .. "notes.md"
+    test.ok(common.mkdirp(context.main_user))
+    test.ok(common.mkdirp(context.laptop_user))
+    write_file(context.notes, "Main PC copy\n")
+    write_file(context.store .. PATHSEP .. context.notes:gsub("^(%a):", "%1"), "Laptop copy\n")
+    context.clients = {}
+    local function client(path)
+      local found = MachineClient.new(path)
+      context.clients[#context.clients + 1] = found
+      return found
+    end
+    context.client = client
+
+    context.main, context.main_discovery = machine_server.start(context.main_user, {})
+    context.laptop, context.laptop_discovery = machine_server.start(context.laptop_user,
+      {"--test-root", context.store, context.project})
+    context.main_owner = client(machine_server.discovery_path(context.main_user))
+    context.laptop_owner = client(machine_server.discovery_path(context.laptop_user))
+
+    -- The laptop pairs with the main PC. The pairing writes the record into this process's user folder, so the
+    -- test moves it to the laptop's user folder.
+    local _, pairing = call(context.main_owner, "pairing.start", {level = "full"})
+    local done, err, path
+    MachineClient.pair("127.0.0.1", context.main_discovery.port, pairing.code, "Laptop", function(...)
+      done, err, path = true, ...
+    end)
+    wait_until(function() return done end, "The pairing did not end")
+    test.is_nil(err)
+    local record = context.laptop_user .. PATHSEP .. "machines" .. PATHSEP .. context.main_discovery.machine .. ".json"
+    test.ok(common.mkdirp(common.dirname(record)))
+    test.ok(os.rename(path, record))
+    context.relay_file = context.main_user .. PATHSEP .. "machine" .. PATHSEP .. "reverse" .. PATHSEP
+      .. context.laptop_discovery.machine .. ".json"
+  end)
+
+  test.after_each(function(context)
+    for _, client in ipairs(context.clients) do client:close() end
+    if context.fake then context.fake.listener:close() end
+    machine_server.stop(context.laptop)
+    machine_server.stop(context.main)
+    test.ok(test.remove_tree(context.root))
+  end)
+
+  test.it("lets the main PC reach the laptop's server as a paired device", function(context)
+    local err, given = call(context.laptop_owner, "work.set", {machine = context.main_discovery.machine, on = true})
+    test.is_nil(err)
+    test.equal(given.name, "127.0.0.1")
+    wait_until(function() return system.get_file_info(context.relay_file) ~= nil end, "The laptop did not dial")
+
+    local laptop = context.client(context.relay_file)
+    wait_ready(laptop)
+    test.equal(laptop.machine, context.laptop_discovery.machine)
+    test.equal(laptop.level, "full")
+    local read_err, _, bytes = call(laptop, "files.read", {path = context.notes})
+    test.is_nil(read_err)
+    test.equal(bytes, "Laptop copy\n")
+
+    -- The laptop serves the main PC as a device, never as its owner. A device cannot start a Project's layout.
+    local layout_err = call(laptop, "layout.set", {project = context.project, base = 0, layout = {}})
+    test.equal(layout_err and layout_err.code, "not_ready")
+  end)
+
+  test.it("ends the link when the laptop removes the Work Permission", function(context)
+    call(context.laptop_owner, "work.set", {machine = context.main_discovery.machine, on = true})
+    wait_until(function() return system.get_file_info(context.relay_file) ~= nil end, "The laptop did not dial")
+    local laptop = context.client(context.relay_file)
+    wait_ready(laptop)
+
+    local _, devices = call(context.laptop_owner, "devices.list", {})
+    test.equal(#devices.devices, 1)
+    test.equal(devices.devices[1].work, context.main_discovery.machine)
+
+    test.is_nil(call(context.laptop_owner, "work.set", {machine = context.main_discovery.machine, on = false}))
+    wait_until(function() return system.get_file_info(context.relay_file) == nil end, "The link did not end")
+    -- The first failure names the closed connection. The next attempt finds no Reverse Dial file.
+    wait_until(function() return laptop.error == "The Machine has not dialed this PC" end,
+      "The Client stayed connected: " .. tostring(laptop.state) .. " " .. tostring(laptop.error))
+    _, devices = call(context.laptop_owner, "devices.list", {})
+    test.equal(#devices.devices, 0)
+  end)
+
+  test.it("gives each Client on the main PC its own connection to the laptop", function(context)
+    call(context.laptop_owner, "work.set", {machine = context.main_discovery.machine, on = true})
+    wait_until(function() return system.get_file_info(context.relay_file) ~= nil end, "The laptop did not dial")
+    local first, second = context.client(context.relay_file), context.client(context.relay_file)
+    wait_ready(first)
+    wait_ready(second)
+
+    -- The laptop keeps one layout wait for each Client. Two waits on one shared connection would be refused.
+    local waits = {}
+    for name, client in pairs({first = first, second = second}) do
+      client:request("layout.get", {project = context.project, wait = true, known = 0}, nil, function(err, result)
+        waits[name] = {err = err, result = result}
+      end)
+    end
+    coroutine.yield(0.5)
+    test.is_nil(waits.first, "The first wait was answered early")
+    test.is_nil(waits.second, "The second wait was answered early")
+
+    -- A Client that closes ends only its own connection.
+    first:close()
+    local read_err, _, bytes = call(second, "files.read", {path = context.notes})
+    test.is_nil(read_err)
+    test.equal(bytes, "Laptop copy\n")
+
+    local set_err = call(context.laptop_owner, "layout.set", {project = context.project, base = 0,
+      layout = {groups = {{file = "notes.md"}}, active = 1}})
+    test.is_nil(set_err)
+    wait_until(function() return waits.second ~= nil end, "The second wait did not end")
+    test.is_nil(waits.second.err)
+    test.equal(waits.second.result.revision, 1)
+  end)
+
+  test.it("refuses a Client that uses the link without the owner token", function(context)
+    call(context.laptop_owner, "work.set", {machine = context.main_discovery.machine, on = true})
+    wait_until(function() return system.get_file_info(context.relay_file) ~= nil end, "The laptop did not dial")
+    local file = assert(io.open(context.relay_file, "rb"))
+    local relay = json.decode(file:read("*a"))
+    file:close()
+    relay.token = "wrong"
+    local path = context.root .. PATHSEP .. "wrong.json"
+    write_file(path, json.encode(relay))
+    local client = context.client(path)
+    wait_until(function() return client.error == "The credentials are not valid" end,
+      "The main PC accepted a wrong token: " .. tostring(client.error))
+  end)
+
+  -- A fake main PC with its own certificate. It takes the laptop's dial and tries to log in on the reversed
+  -- connection.
+  local function fake_main(context)
+    local key, cert = assert(net.create_tls_identity())
+    local fake = {identity = assert(net.tls_identity(key, cert)), id = "fa" .. string.rep("0", 30)}
+    local address = assert(net.resolve_address("127.0.0.1"))
+    test.equal(address:wait_until_resolved(5000), "success")
+    for i = 1, 64 do
+      fake.port = 49152 + (math.floor(system.get_time() * 1000) + i * 127) % 16384
+      fake.listener = net.create_server(address, fake.port)
+      if fake.listener then break end
+    end
+    test.not_nil(fake.listener, "No free port")
+    context.fake = fake
+    local protected = assert(machine.protect("fake device token"))
+    write_file(context.laptop_user .. PATHSEP .. "machines" .. PATHSEP .. fake.id .. ".json", json.encode({
+      version = 1, machine = fake.id, host = "127.0.0.1", port = fake.port, device = "fakedevice", level = "full",
+      protected_token = (protected:gsub(".", function(c) return string.format("%02x", c:byte()) end)),
+      pin = machine.content_version(cert)}))
+    return fake
+  end
+
+  -- Takes the laptop's next dial: TLS, the laptop's `hello` and its offer. Returns the connection and the offer.
+  local function take_dial(fake)
+    local conn
+    local deadline = system.get_time() + 30
+    while not conn and system.get_time() < deadline do
+      local socket = fake.listener:accept()
+      if socket then conn = {socket = socket, decoder = machine.decoder()} else coroutine.yield(0.05) end
+    end
+    test.not_nil(conn, "The laptop did not dial")
+    local first = ""
+    while first == "" and system.get_time() < deadline do
+      first = conn.socket:read(65536)
+      if first == "" then coroutine.yield(0.01) end
+    end
+    test.ok(first and first:byte(1) == 0x16, "The laptop did not start TLS")
+    conn.socket:start_tls(fake.identity, first)
+    function conn.next()
+      while system.get_time() < deadline do
+        local kind, id, body = conn.decoder:next()
+        if kind then return kind, id, json.decode(body) end
+        local chunk = conn.socket:read(65536)
+        if not chunk then return end
+        if chunk == "" then coroutine.yield(0.01) else conn.decoder:feed(chunk) end
+      end
+    end
+    function conn.send(kind, id, value) conn.socket:write(machine.frame(kind, id, json.encode(value))) end
+    local kind, id, hello = conn.next()
+    test.equal(kind, "request")
+    test.equal(hello.method, "hello")
+    test.equal(hello.params.device, "fakedevice")
+    conn.send("reply", id, {result = {protocol = 1, machine = fake.id, epoch = "e", os = PLATFORM,
+      features = {"reverse.offer"}, level = "full"}})
+    local offer_kind, offer_id, offer = conn.next()
+    test.equal(offer_kind, "request")
+    test.equal(offer.method, "reverse.offer")
+    conn.send("reply", offer_id, {result = {}})
+    return conn, offer.params
+  end
+
+  test.it("accepts only the Work Permission on the laptop's reversed connection", function(context)
+    local fake = fake_main(context)
+    test.is_nil(call(context.laptop_owner, "work.set", {machine = fake.id, on = true}))
+
+    -- Even the laptop's own owner token does not log in on a reversed connection.
+    local conn = take_dial(fake)
+    conn.send("request", 1, {method = "hello", params = {protocol = 1, token = context.laptop_discovery.token}})
+    local _, _, refused = conn.next()
+    test.equal(refused and refused.error and refused.error.code, "unauthorized")
+    conn.socket:close()
+
+    -- The laptop dials again. The offered device and token log in as a device with Full control.
+    local offered
+    conn, offered = take_dial(fake)
+    conn.send("request", 1, {method = "hello", params = {protocol = 1, device = offered.device, token = offered.token}})
+    local _, _, accepted = conn.next()
+    test.equal(accepted and accepted.result and accepted.result.level, "full")
+    test.equal(accepted.result.machine, context.laptop_discovery.machine)
+    conn.socket:close()
+  end)
+
+  test.it("refuses a Work Permission for a Machine that this PC has not paired with", function(context)
+    local err = call(context.laptop_owner, "work.set", {machine = "0123456789abcdef", on = true})
+    test.equal(err and err.code, "unknown_machine")
+  end)
+end)

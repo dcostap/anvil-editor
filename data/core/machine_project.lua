@@ -30,14 +30,15 @@ function machine_project.tag(id)
   if not tags[id] then
     tags[id] = "Machine " .. id:sub(1, 8)
     require("core.worker_pool").named("file_io", {worker_count = 1}):submit {
-      kind = "file_read", payload = {path = USERDIR .. PATHSEP .. "machines" .. PATHSEP .. id .. ".json"},
+      kind = "file_read", payload = {path = machine_project.machine_file(id)},
       on_result = function(message)
         local bytes = message.payload.bytes
         if not bytes then return end
         local ok, record = pcall(require("core.json").decode, bytes)
-        if ok and type(record) == "table" and record.machine == id and type(record.host) == "string"
-            and record.host ~= "" and not record.host:find("%c") then
-          tags[id] = record.host .. (record.port and record.port ~= 7690 and ":" .. tostring(record.port) or "")
+        -- A paired record has a host and a port. A Reverse Dial file has the Machine's name.
+        local host = ok and type(record) == "table" and record.machine == id and (record.host or record.name)
+        if type(host) == "string" and host ~= "" and not host:find("%c") then
+          tags[id] = host .. (record.host and record.port and record.port ~= 7690 and ":" .. tostring(record.port) or "")
           local core = require "core"
           core.redraw = true
           local picker = core.fuzzy_searcher_active_view
@@ -64,10 +65,14 @@ function machine_project.own_id()
   return own and own:match("^%x+$")
 end
 
--- The Machine file for `fs.use_machine`: this PC's own server, or the record of a paired Machine.
+-- The Machine file for `fs.use_machine`: this PC's own server, the record of a paired Machine, or the file of a
+-- Machine that reaches this PC only through a Reverse Dial. The Client reads the file again at each connect, so
+-- a Reverse Dial file can appear later.
 function machine_project.machine_file(machine)
   if machine_project.own_id() == machine then return USERDIR .. PATHSEP .. "machine" .. PATHSEP .. "server.json" end
-  return USERDIR .. PATHSEP .. "machines" .. PATHSEP .. machine .. ".json"
+  local record = USERDIR .. PATHSEP .. "machines" .. PATHSEP .. machine .. ".json"
+  if system.get_file_info(record) then return record end
+  return USERDIR .. PATHSEP .. "machine" .. PATHSEP .. "reverse" .. PATHSEP .. machine .. ".json"
 end
 
 -- Connects this Project process to the Machine of `key`, and returns the Project's path on the Machine.

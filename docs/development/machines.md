@@ -122,6 +122,24 @@ On Windows that is DPAPI for the current user. Other platforms keep the token as
 
 A request whose reply did not arrive fails with `disconnected`: the Machine can have done it.
 
+### Reverse Dial
+
+`core.serve_reverse` lets a Pi Machine reach the server of a Project's Machine that it did not pair with. See [Pi from another Machine](../pi-from-another-machine.md).
+
+On the Project's Machine, `work.set {machine, on}`, with a Boolean `on`, gives or removes a Work Permission for a paired Machine, by Machine ID or host. Only the local owner can call it. `anvil machine work <machine> on|off` calls it. The Machine's record must have a TLS pin.
+
+A Work Permission is a device in `devices.json` with Full control and `work = {machine, token}`. The token is protected with `machine.protect`. `devices.list` reports the Machine as `work`. `devices.revoke` removes the permission like any device.
+
+For each Work Permission, the server keeps one spare connection at the Machine. It dials through the Machine's record with `core.machine_client`, refuses a record without a valid TLS pin at each connect (`MachineClient.new(path, on_connect, {pinned = true})`), checks the Machine ID in the `hello` reply and that the permission still exists, and sends `reverse.offer {device, token}`. After the reply, `MachineClient:detach` gives the socket and its decoder to the server's request loop. The other Machine's first request must be `hello` with that device and its token. Owner tokens and pairing codes are refused on this connection. When the spare carries its first request, the server dials the next spare. One Work Permission has at most 8 connections, and the server keeps 4 Client slots for other Clients. A spare that does not complete its offer in 20 seconds closes. After a spare ends, the server dials again after 2 seconds. A refused offer waits 60 seconds.
+
+On the Pi Machine, `reverse.offer` needs a paired device. The server replies, then sends `hello` with the offered credentials on the same connection, which becomes a link. A link that does not log in within 10 seconds closes. A device has at most 8 links, and all devices together 16. A Machine ID must be 8 to 64 lowercase hex digits, because it names a file. The first offer binds the device to the Machine ID of that `hello`. A later offer of another Machine, or an offer of a Machine that another device offers, is refused.
+
+While a Machine has links, the server keeps `USERDIR/machine/reverse/<Machine ID>.json` with its port, its owner token, `relay` and the device's name. A local process connects through this file like through a paired record. Its `hello` carries the owner token and `relay`. The server answers with the other Machine's `hello` result and gives the process one idle link of its own. Then it passes the frames through unchanged: requests to the link and replies back. So the other Machine sees one connection for each local process, with its own close. A second `hello` closes the connection, because it would carry the owner token. A request with ID 0 also closes it. The server sends one `ping` with request ID 0 on a new pair, so the other Machine dials its next spare, and drops its reply. Passing stops while the receiving side has too many unsent bytes. When either side of a pair closes, the server closes the other side. When the last link of a Machine ends, the server deletes the file. A server start and a server stop delete the files.
+
+`MachineClient.records()` lists a Machine that has only a Reverse Dial file, with `reverse` and without a port. `machine_project.machine_file` uses the paired record first and the Reverse Dial file otherwise. The Machines Dialog cannot forget such a Machine; its Work Permission ends on that Machine.
+
+Run `runtime/machine_reverse.lua` after changes.
+
 ### File access and the Machine guard
 
 `core.fs` holds the Project content of a Project process. `fs.use_machine(discovery, roots)` makes the process use a Machine. `roots` lists the Project's paths.

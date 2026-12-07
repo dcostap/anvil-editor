@@ -56,7 +56,7 @@ local function parse_address(text)
 end
 
 local function machine_label(record)
-  if record.port == DEFAULT_PORT then return record.host end
+  if not record.port or record.port == DEFAULT_PORT then return record.host end
   return record.host .. ":" .. tostring(record.port)
 end
 
@@ -260,7 +260,7 @@ function MachineDialog:update_buttons()
   local machine = self.machine_list:selected_row()
   self.devices_group.visible = #self.device_list.rows > 0
   self.open_button.enabled = machine and self.clients[machine.machine].state == "ready" or false
-  self.forget_button.enabled = machine ~= nil
+  self.forget_button.enabled = machine ~= nil and not machine.reverse
   self.pair_button.enabled = not self.pairing and parse_address(self.address_field:get_text()) ~= nil
     and self:valid_code()
   self:update_status()
@@ -454,7 +454,8 @@ end
 -- Forgets the selected Machine. With Full control, this PC also removes itself from the Machine's devices.
 function MachineDialog:forget()
   local record = self.machine_list:selected_row()
-  if not record then return false end
+  -- A Machine that dialed this PC has no record here. Its Work Permission ends on that Machine.
+  if not record or record.reverse then return false end
   local client = self.clients[record.machine]
   local function done()
     MachineClient.forget(record.machine)

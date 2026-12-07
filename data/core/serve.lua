@@ -22,6 +22,8 @@ for _, name in ipairs({"external.register", "external.list", "external.read", "e
 end
 FEATURES[#FEATURES + 1] = "layout.get"
 FEATURES[#FEATURES + 1] = "layout.set"
+FEATURES[#FEATURES + 1] = "work.set"
+FEATURES[#FEATURES + 1] = "reverse.offer"
 for _, name in ipairs({"ports.open", "ports.read", "ports.write", "ports.close"}) do
   FEATURES[#FEATURES + 1] = name
 end
@@ -43,7 +45,7 @@ local FULL_CONTROL = {["layout.set"] = true, ["files.write"] = true, ["files.put
   ["terminal.start"] = true, ["pi.new"] = true, ["terminal.snooze"] = true, ["projects.fold"] = true, ["terminal.close"] = true, ["pi.models"] = true, ["pi.configure"] = true,
   ["pi.image"] = true, ["pi.compact"] = true, ["sharing.set"] = true, ["external.register"] = true, ["external.post"] = true, ["chat.read"] = true,
   ["chat.recipients"] = true, ["chat.send"] = true, ["chat.reply"] = true, ["ports.open"] = true, ["ports.read"] = true,
-  ["ports.write"] = true, ["ports.close"] = true}
+  ["ports.write"] = true, ["ports.close"] = true, ["work.set"] = true}
 -- Tailscale Serve and other forwarders need a port that stays the same across restarts.
 local DEFAULT_PORT, OWNER_CHECK_SECONDS = 7690, 1
 if PLATFORM == "Windows" then
@@ -57,6 +59,8 @@ local MAX_PENDING, STALL_SECONDS = 64 * 1024 * 1024, 30
 -- The first byte of a TLS handshake. A Machine frame starts with its type, 1 or 2.
 local TLS_HANDSHAKE = 0x16
 local server, test_root, lose_reply, fixed_port, owner, owner_created, waiting
+-- The Reverse Dial and Work Permissions (`core.serve_reverse`).
+local reverse
 -- `--test-lan-address <address>` replaces the address of all networks, so a test opens no port to the network.
 local lan_address = "0.0.0.0"
 
@@ -644,7 +648,8 @@ end
 local function list_devices(client, id)
   local devices = {}
   for _, device in ipairs(server.devices) do
-    devices[#devices + 1] = {id = device.id, name = device.name, level = device.level, paired = device.paired}
+    devices[#devices + 1] = {id = device.id, name = device.name, level = device.level, paired = device.paired,
+      work = device.work and device.work.machine or nil}
   end
   reply(client, id, {result = {devices = devices}})
 end
@@ -697,7 +702,8 @@ local function handle(client, id, body, bytes)
       client.closing = true
       return fail(client, id, "protocol", "This Machine uses another protocol version", {protocol = PROTOCOL})
     end
-    local level, device, token = log_in(params)
+    local level, device, token
+    if reverse.check_hello(client, params) then level, device, token = log_in(params) end
     if not level then
       client.closing = true
       if device == "pairing_ended" then
@@ -707,6 +713,16 @@ local function handle(client, id, body, bytes)
       end
       log("Machine server refused a Client: credentials not valid")
       return fail(client, id, "unauthorized", "The credentials are not valid")
+    end
+    if params.relay ~= nil then
+      local result, code, message = reverse.relay(client, params, level, device)
+      if not result then
+        client.closing = true
+        return fail(client, id, code, message)
+      end
+      client.authorized, client.level = true, result.level
+      client.decoder:limits(MAX_REQUEST_JSON, MAX_FILE)
+      return reply(client, id, {result = result})
     end
     client.authorized, client.level, client.device = true, level, device and device.id
     client.name = device and device.name
@@ -718,6 +734,7 @@ local function handle(client, id, body, bytes)
     client.closing = true
     return fail(client, id, "unauthorized", "Send hello first")
   end
+  reverse.request(client, request.method)
   if FULL_CONTROL[request.method] and client.level ~= "full" then
     return fail(client, id, "forbidden", "This device has View access")
   end
@@ -761,6 +778,10 @@ end
 local function poll_client(client)
   while not client.closing and not client.dead do
     while not client.closing and not client.dead and not stalled(client) do
+      -- After `reverse.offer`, the connection carries replies from the other Machine. After a relay `hello`, the
+      -- requests of a local Client pass to its link.
+      if client.link then return reverse.poll_link(client) end
+      if client.partner then return reverse.poll_relay(client) end
       local kind, id, body, bytes = client.decoder:next()
       if not kind then
         if id then client.dead = true end
@@ -792,6 +813,19 @@ local function poll_client(client)
     end
     client.decoder:feed(chunk)
   end
+end
+
+-- Serves a connection that this server dialed for a Work Permission. Its first request must log in as that device.
+local function add_reverse_client(socket, decoder, device)
+  -- Keep room for the owner, who can remove the Work Permission.
+  if #server.clients >= MAX_CLIENTS - 4 then
+    socket:close()
+    return nil
+  end
+  decoder:limits(MAX_REQUEST_JSON, 0)
+  local client = {socket = socket, decoder = decoder, deadline = system.get_time() + HELLO_TIMEOUT, reverse = device}
+  server.clients[#server.clients + 1] = client
+  return client
 end
 
 local function accept(listener, lan)
@@ -858,6 +892,12 @@ local function start(listed)
   for _, module in ipairs(SERVICES) do
     for name, method in pairs(require(module).new(service_context)) do services[name] = method end
   end
+  reverse = require("core.serve_reverse").new({server = server, reply = reply, fail = fail, log = log,
+    find_device = find_device, save_devices = save_devices, add_client = add_reverse_client,
+    write_file = write_file, stalled = stalled, protocol = PROTOCOL})
+  for name, method in pairs(reverse.methods) do services[name] = method end
+  server.on_close[#server.on_close + 1] = reverse.closed
+  reverse.start()
   server.sessions_by_project = service_context.sessions_by_project
   write_file(server.discovery, json.encode {version = 1, port = port, token = token,
     pid = system.get_process_id(), machine = server.machine, epoch = server.epoch})
@@ -922,6 +962,7 @@ function core.run() end
 local function shutdown()
   if not server then return end
   for _, client in ipairs(server.clients) do client.socket:close() end
+  if reverse then reverse.stop() end
   server.listener:close()
   if server.lan then server.lan:close() end
   -- Another server can have replaced the discovery file. Remove only this server's file.
