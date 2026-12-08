@@ -27,8 +27,16 @@ end
 -- Waits in this scheduler thread for the reply of one request. Returns its error, result and bytes.
 local function call(client, method, params, bytes)
   local done, err, result, reply_bytes
-  client:request(method, params, bytes, function(...) done, err, result, reply_bytes = true, ... end)
-  while not done do coroutine.yield(0.005) end
+  local running, key = coroutine.running(), nil
+  for k, thread in pairs(core.threads) do
+    if thread.cr == running then key = k break end
+  end
+  client:request(method, params, bytes, function(...)
+    done, err, result, reply_bytes = true, ...
+    if key then core.wake_thread(key) end
+  end)
+  -- The reply wakes this thread, so a long poll on the Machine does not wake it every few milliseconds.
+  while not done do coroutine.yield(key and 1 or 0.005) end
   return err, result, reply_bytes
 end
 
