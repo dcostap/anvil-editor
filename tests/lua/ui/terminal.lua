@@ -403,21 +403,32 @@ test.describe("Terminal View", function()
     test.ok(panes.validate())
   end)
 
-  test.it("opens in the Pane of a Pi that does no work", function(context)
+  test.it("opens in the Pane of a blank Pi and elsewhere after Pi has a conversation", function(context)
     local view = terminal.open()
     local pane = panes.active()
-    test.ok(view:on_text_input("pi"))
-    view:apply_status { kind = "running", busy = true, agent_app = "pi", agent_state = "working" }
-    local _, elsewhere = panes.place(function() return View() end, { pane = pane })
-    test.not_equal(elsewhere.group, pane.group)
-    test.equal(pane.current_view, view)
-    for _, state in ipairs { "idle", "done" } do
-      view:apply_status { kind = "running", busy = true, agent_app = "pi", agent_state = state }
+    local function opens_here()
       local next_view, destination = panes.place(function() return View() end, { pane = pane })
-      test.equal(destination, pane)
+      if destination ~= pane then return false end
       test.equal(pane.current_view, next_view)
       test.equal(panes.back(pane), view)
+      return true
     end
+    test.ok(view:on_text_input("pi"))
+    view:apply_status { kind = "running", busy = false }
+    view:apply_status { kind = "running", busy = true, agent_app = "pi", agent_state = "idle" }
+    test.ok(opens_here())
+    for _, state in ipairs { "working", "idle", "done" } do
+      view:apply_status { kind = "running", busy = true, agent_app = "pi", agent_state = state }
+      test.not_ok(opens_here())
+    end
+    -- Pi ends with its result still shown. A new Pi starts blank.
+    view:apply_status { kind = "running", busy = false, agent_state = "done" }
+    view:apply_status { kind = "running", busy = true, agent_app = "pi", agent_state = "done" }
+    view:apply_status { kind = "running", busy = true, agent_app = "pi", agent_state = "idle" }
+    test.ok(opens_here())
+    -- Anvil cannot see what a Pi on an existing host did before.
+    view.existing_host, view.pi_conversation = true, nil
+    test.not_ok(opens_here())
     test.not_ok(context.sessions[1].closed)
     test.ok(panes.validate())
   end)

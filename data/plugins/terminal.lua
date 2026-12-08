@@ -829,15 +829,18 @@ function TerminalView:get_cwd()
     or system.getcwd()
 end
 
--- Pi at its prompt, or after its turn, does no work, although its process keeps the shell busy.
-local function idle_pi(status)
-  return status.agent_app == "pi" and (status.agent_state == "idle" or status.agent_state == "done")
+-- A blank Pi waits at its prompt with no conversation. Pi gets a conversation when it runs a turn or Anvil resumes a
+-- saved one, and loses it when its process ends. Anvil cannot see what a Pi on an existing host did before, so that Pi
+-- counts as one with a conversation until it ends.
+function TerminalView:has_blank_pi()
+  return self.agent_app == "pi" and self.agent_state == "idle"
+    and (self.pi_conversation == false or self.pi_conversation == nil and not self.existing_host)
 end
 
--- A busy Terminal keeps its Pane; an idle Pi does not. An existing host can run a command, such as Pi, before its
+-- A busy Terminal keeps its Pane; a blank Pi does not. An existing host can run a command, such as Pi, before its
 -- first busy report, so until then it counts as busy, as for a close.
 function TerminalView:can_open_view(view)
-  local busy = self.busy == true and not idle_pi(self) or self.busy == nil and self.existing_host
+  local busy = self.busy == true and not self:has_blank_pi() or self.busy == nil and self.existing_host
   return not busy or view.terminal_capture_owner == self.terminal_capture_owner
 end
 
@@ -1020,6 +1023,7 @@ end
 function TerminalView:adopt_session(session)
   self.session = session
   self.existing_host = false
+  self.pi_conversation = nil
   self.activity = self.activity or os.time()
   local attaching = session:stats().attach_count == 0
   if not attaching then self:log_session_attach() end
@@ -1083,6 +1087,7 @@ function TerminalView:return_interrupted_command()
         core.log_quiet("Terminal Session %s did not resume its Pi session: Terminal Session %s has it open",
           tostring(self.session_id), owner)
       elseif self:run_command_line(resume, true) then
+        self.pi_conversation = true
         core.log_quiet("Terminal Session %s resumed its Pi session", tostring(self.session_id))
       end
     end
@@ -1274,13 +1279,20 @@ function TerminalView:apply_status(status)
   if type(status) ~= "table" then return false end
   -- A command started or ended.
   if status.busy ~= self.busy then self.activity = os.time() end
+  -- A result can outlive its Pi, so only a new state means a turn.
+  local state = status.agent_state
+  if self.busy == true and status.busy == false then self.pi_conversation = false
+  elseif status.agent_app == "pi" and state ~= self.agent_state
+      and (state == "working" or state == "done" or state == "error") then
+    self.pi_conversation = true
+  end
   -- nil while the host has not reported whether the shell runs a command.
   self.busy = status.busy
   if self.agent_app ~= status.agent_app then
     core.log_quiet("Terminal Session %s program identity: %s", tostring(self.session_id), status.agent_app or "none")
   end
   self.agent_app = status.agent_app
-  self.agent_state = status.agent_state
+  self.agent_state = state
   if self.agent_model ~= status.agent_model then
     core.log_quiet("Terminal Session %s selected model: %s", tostring(self.session_id), status.agent_model or "none")
   end
@@ -3129,8 +3141,10 @@ function TerminalView:bind_shared_pane(id)
 end
 
 local function needs_close_confirmation(status, self_close)
+  local idle_pi = status.agent_app == "pi"
+    and (status.agent_state == "idle" or status.agent_state == "done")
   return status.kind == "reconnecting"
-    or (status.kind == "running" and status.busy ~= false and not idle_pi(status) and not self_close)
+    or (status.kind == "running" and status.busy ~= false and not idle_pi and not self_close)
 end
 
 function TerminalView:can_close(approve, caller)
