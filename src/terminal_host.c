@@ -1079,31 +1079,58 @@ static void join_reader(TerminalHost *host) {
   join_thread(&host->reader);
 }
 
+/* A probe that cannot see every process cannot tell which command runs. It reports busy and keeps the
+   last known command, so recovery does not lose the interrupted command. */
+static bool keep_known_command(TerminalHost *host, char *command, size_t capacity, DWORD *command_pid) {
+  snprintf(command, capacity, "%s", host->interrupted_command);
+  *command_pid = host->interrupted_pid;
+  return true;
+}
+
 /* Unknown process state is busy: do not end a shell on a failed probe. */
 static bool shell_busy(TerminalHost *host, char *command, size_t capacity, DWORD *command_pid) {
   command[0] = 0; *command_pid = 0;
   DWORD pid = GetProcessId(host->pty.process);
   FILETIME shell_created, unused;
   bool shell_time = GetProcessTimes(host->pty.process, &shell_created, &unused, &unused, &unused) != FALSE;
-  /* The kill job holds the shell and each process that it starts. Reading its short list costs
-     microseconds; a snapshot of each process on the system costs about 6 ms of CPU. */
-  ULONG_PTR ids[2 + 256];
-  JOBOBJECT_BASIC_PROCESS_ID_LIST *list = (JOBOBJECT_BASIC_PROCESS_ID_LIST *)ids;
-  if (!host->pty.job || !QueryInformationJobObject(host->pty.job, JobObjectBasicProcessIdList, ids, sizeof(ids), NULL))
-    return true;
-  /* `ProcessIdList` is declared with one element. Index past it through a plain pointer. */
-  const ULONG_PTR *members = (const ULONG_PTR *)((const char *)list + offsetof(JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList));
   typedef LONG (WINAPI *QueryProcess)(HANDLE, ULONG, void *, ULONG, ULONG *);
   QueryProcess query = (QueryProcess)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationProcess");
-  if (!query) return true;
-  bool busy = false;
+  if (!query || !host->pty.job) return keep_known_command(host, command, capacity, command_pid);
+  /* The kill job holds the shell and each process that it starts. Reading its short list costs
+     microseconds; a snapshot of each process on the system costs about 6 ms of CPU. */
+  ULONG_PTR ids[2 + 256], *grown = NULL;
+  JOBOBJECT_BASIC_PROCESS_ID_LIST *list = (JOBOBJECT_BASIC_PROCESS_ID_LIST *)ids;
+  BOOL listed = QueryInformationJobObject(host->pty.job, JobObjectBasicProcessIdList, ids, sizeof(ids), NULL);
+  /* A large build can start more processes than the short list holds. The failed call gives their count. */
+  for (int attempt = 0; !listed && GetLastError() == ERROR_MORE_DATA && attempt < 3; attempt++) {
+    size_t count = 2 + (size_t)list->NumberOfAssignedProcesses + 64;
+    ULONG_PTR *larger = realloc(grown, count * sizeof(ULONG_PTR));
+    if (!larger) break;
+    grown = larger;
+    list = (JOBOBJECT_BASIC_PROCESS_ID_LIST *)grown;
+    listed = QueryInformationJobObject(host->pty.job, JobObjectBasicProcessIdList, grown,
+      (DWORD)(count * sizeof(ULONG_PTR)), NULL);
+  }
+  if (!listed) {
+    free(grown);
+    return keep_known_command(host, command, capacity, command_pid);
+  }
+  /* `ProcessIdList` is declared with one element. Index past it through a plain pointer. */
+  const ULONG_PTR *members = (const ULONG_PTR *)((const char *)list + offsetof(JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList));
+  bool busy = false, unknown = false;
   for (DWORD index = 0; index < list->NumberOfProcessIdsInList; index++) {
     DWORD child = (DWORD)members[index];
     if (child == pid) continue;
     HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, child);
-    if (!process) continue;
+    /* A member that ended after the list was read is gone. Any other failure hides a possible child. */
+    if (!process) { if (GetLastError() != ERROR_INVALID_PARAMETER) unknown = true; continue; }
     struct { LONG_PTR exit_status; void *peb; ULONG_PTR affinity; LONG_PTR priority; ULONG_PTR id, parent; } basic;
-    if (query(process, 0 /* ProcessBasicInformation */, &basic, sizeof(basic), NULL) < 0 || basic.parent != pid) {
+    if (query(process, 0 /* ProcessBasicInformation */, &basic, sizeof(basic), NULL) < 0) {
+      unknown = true;
+      CloseHandle(process);
+      continue;
+    }
+    if (basic.parent != pid) {
       CloseHandle(process);
       continue;
     }
@@ -1148,7 +1175,9 @@ static bool shell_busy(TerminalHost *host, char *command, size_t capacity, DWORD
     CloseHandle(process);
     break;
   }
-  return busy;
+  free(grown);
+  if (unknown && !*command_pid) return keep_known_command(host, command, capacity, command_pid);
+  return busy || unknown;
 }
 
 static void capture_cwd(TerminalHost *host, GhosttyTerminal snapshot) {
