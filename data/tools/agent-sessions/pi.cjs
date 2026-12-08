@@ -1,6 +1,6 @@
 // Terminal Sessions load this file into every Node and Bun process they start,
 // through NODE_OPTIONS and BUN_OPTIONS. In Pi, it reports which session file Pi
-// writes, so a revived Terminal Session can resume that Agent Session. It also
+// has open, so a revived Terminal Session can resume that Agent Session. It also
 // loads pi-status.cjs into an interactive Pi, which reports Pi's current step to
 // the Terminal Session. Other programs return at the executable or package check.
 "use strict";
@@ -71,6 +71,11 @@ try { (() => {
     } catch {}
   };
   if (explicit) save(explicit);
+  // Pi can open a conversation and write nothing to it, such as after /resume or --continue.
+  // pi-status.cjs names each conversation that Pi opens. Only the terminal's own Pi sets this.
+  globalThis[Symbol.for("anvil.agent-session.report")] = (file) => {
+    if (typeof file === "string" && file) save(path.resolve(file));
+  };
 
   // Pi names a new session file <ISO time>_<session ID>.jsonl.
   const sessionName = /^\d{4}-\d\d-\d\dT[\d-]+Z_[0-9a-f-]+\.jsonl$/i;

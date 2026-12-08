@@ -213,7 +213,7 @@ The host keeps that line in the record as `interrupted_input` until the command 
 
 A revived Terminal Session resumes the Pi session that its Pi had open. Pi needs no change. Before the resume, a background check reads the other `.agent` reports. If a busy, running Terminal Session has the same session file open, the revived Terminal does not resume Pi and clears its recovery copy. Two Pi processes must not write one session file. The host loads `data/tools/agent-sessions/pi.cjs` into Node and Bun through `NODE_OPTIONS` and `BUN_OPTIONS`.
 
-In Pi, the script writes `terminal-sessions/<id>.agent` with Pi's executable and the session file it writes. The record's `interrupted_pid` must match the report, so an old report cannot resume a different command. Both option parsers treat backslashes as escapes, and Bun has no quoting, so the host passes forward slashes and a short path to Bun.
+In Pi, the script writes `terminal-sessions/<id>.agent` with Pi's executable and the session file it has open. It learns the file when Pi writes it, and from `pi-status.cjs` at each `session_start`. Pi can open a conversation through `/resume` or `--continue` and write nothing to it. The record's `interrupted_pid` must match the report, so an old report cannot resume a different command. Both option parsers treat backslashes as escapes, and Bun has no quoting, so the host passes forward slashes and a short path to Bun.
 
 Bun gets `--preload=<path>` so its `test` and `run` subcommands work. The host converts inherited space-form preload options to the same form. Existing Terminal hosts need new Terminal Sessions to get this change.
 

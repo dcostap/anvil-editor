@@ -1,7 +1,8 @@
 // A Pi extension that reports what Pi does, such as "Thinking" or "bash: npm test", to the Anvil Terminal Session
 // it runs in. The pi.cjs preload loads it into an interactive Pi in an Anvil Terminal Session.
-// It sends "step" and "model" child records of the Program Status Protocol (OSC 7501) beside Pi's own status. It only
-// listens: it adds no tools, commands or session entries, and it does not change what the model sees.
+// It sends "step" and "model" child records of the Program Status Protocol (OSC 7501) beside Pi's own status. It also
+// gives pi.cjs each conversation file that Pi opens. It only listens: it adds no tools, commands or session entries,
+// and it does not change what the model sees.
 "use strict";
 
 // Tool arguments that say best what a tool works on, in order of preference.
@@ -55,6 +56,9 @@ module.exports = function (pi) {
     writeModel();
   };
   on("session_start", (_, ctx) => {
+    // Name the open conversation for Terminal revival, also when Pi only reads it, as after /resume.
+    const reportSession = globalThis[Symbol.for("anvil.agent-session.report")];
+    if (typeof reportSession === "function") reportSession(ctx.sessionManager && ctx.sessionManager.getSessionFile());
     // Pi clears all status records when its TUI stops. Report the unchanged model when input resumes.
     process.stdin.on("resume", writeModel);
     reportModel(ctx.model);
