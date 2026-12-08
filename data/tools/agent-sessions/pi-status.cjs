@@ -3,6 +3,11 @@
 // It sends "step" and "model" child records of the Program Status Protocol (OSC 7501) beside Pi's own status. It also
 // gives pi.cjs each conversation file that Pi opens. It only listens: it adds no tools, commands or session entries,
 // and it does not change what the model sees.
+//
+// Some work continues after a turn and starts the next turn by itself, such as subagents whose results wake Pi, or a
+// session move. An extension reports it on `pi.events` as `anvil:agent-waiting` with `{source, waiting}`: a short
+// text such as "2 subagents", or null when the work ended. While Pi waits for it, the step says "Waiting for 2
+// subagents", so Anvil shows Pi as working and gives no result yet. Without such extensions, nothing changes.
 "use strict";
 
 // Tool arguments that say best what a tool works on, in order of preference.
@@ -23,9 +28,12 @@ function detail(args) {
 module.exports = function (pi) {
   // Pi's interactive TUI writes to a terminal. In print, JSON and RPC modes, standard output carries data.
   if (!process.env.ANVIL_TERMINAL_AGENT_REPORT) return;
-  let current = null;
+  // A new extension instance, as after a session switch, clears the step of the instance before it.
+  let current;
+  // After session_shutdown, this instance is stale: the next session has its own.
+  let stopped = false;
   const report = (step) => {
-    if (step === current || !process.stdout.isTTY) return;
+    if (stopped || step === current || !process.stdout.isTTY) return;
     current = step;
     try {
       process.stdout.write(step === null ? "\x1b]7501;state=clear:id=step\x1b\\"
@@ -62,6 +70,8 @@ module.exports = function (pi) {
     // Pi clears all status records when its TUI stops. Report the unchanged model when input resumes.
     process.stdin.on("resume", writeModel);
     reportModel(ctx.model);
+    // A step from the session before this one ends here, unless this session already waits.
+    report(waitingStep());
   });
   on("model_select", (event) => reportModel(event.model));
 
@@ -82,9 +92,25 @@ module.exports = function (pi) {
     tools.delete(event.toolCallId);
     report(newestTool() || "Waiting for the model");
   });
-  on("agent_end", () => { tools.clear(); report(null); });
+  // The work that each source waits for, while no run is active.
+  const waiting = new Map();
+  let running = false;
+  const waitingStep = () => waiting.size ? `Waiting for ${[...waiting.values()].join(", ")}` : null;
+  if (pi.events && typeof pi.events.on === "function") pi.events.on("anvil:agent-waiting", (event) => {
+    try {
+      if (stopped || !event || typeof event.source !== "string") return;
+      if (typeof event.waiting === "string" && event.waiting.trim()) waiting.set(event.source, event.waiting.trim());
+      else waiting.delete(event.source);
+      if (!running) report(waitingStep());
+    } catch {}
+  });
+  on("agent_start", () => { running = true; });
+  on("turn_start", () => { running = true; });
+  on("agent_end", () => { running = false; tools.clear(); report(waitingStep()); });
+  // Work that continues after the session ends, such as a session move, keeps its step until the next session.
   on("session_shutdown", () => {
     process.stdin.off("resume", writeModel);
-    tools.clear(); report(null); reportModel(null);
+    tools.clear(); if (!waiting.size) report(null); reportModel(null);
+    stopped = true;
   });
 };

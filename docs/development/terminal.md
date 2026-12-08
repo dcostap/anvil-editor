@@ -259,6 +259,8 @@ Run `runtime/terminal_image_environment.lua` after changes to that default. In a
 
 It reports Pi's current step as the `step` child record. It adds no tools, commands or session entries. `ANVIL_PI_STATUS=0` turns it off.
 
+Some work continues after a turn and starts the next turn by itself, such as subagents whose results wake Pi, or a session move. An extension reports it on `pi.events` as `anvil:agent-waiting` with `{source, waiting}`: a short text such as `2 subagents`, or null when the work ended. While no run is active and a source waits, the step is "Waiting for 2 subagents". A step that Pi keeps after its turn makes Pi count as working, and its done or failed Agent Status is not an Unread Result yet (`tab.attention`). A step stays through `session_shutdown` while a source waits, and the next `session_start` clears it. The owner's `subagents` and `move-session` extensions emit the event. Without them, nothing changes. Run `node --test tests/agent-sessions.test.cjs` and `ui/sidebar_view.lua` after changes.
+
 Pi subcommands, such as `pi update`, get no `--extension`, because they read it as a package to install. The extension uses `.cjs`, because a `package.json` with `"type": "module"` above it makes Node read `.js` as ESM. The host puts its preload first in `NODE_OPTIONS` and `BUN_OPTIONS`.
 
 An Anvil that a Terminal Session started inherits the older preload, and the first preload claims Pi. Run `ui/terminal_agent_status.lua` and `ui/terminal_agent_resume.lua` after changes.

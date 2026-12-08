@@ -91,3 +91,50 @@ test("the Pi report names a conversation that Pi opens without writing", (t) => 
   // A new conversation replaces the old one, so a revival does not resume the wrong conversation.
   assert.ok(switched.includes(`session=${fresh}\n`), switched);
 });
+
+// Subagents whose results wake Pi, or a session move, continue after Pi's turn. While Pi waits for such work, its step
+// names it, so Anvil shows Pi as working and gives no result. A new session clears a step that the last one kept.
+test("the Pi step names work that starts the next turn", (t) => {
+  const extension = process.env.ANVIL_TEST_PI_STATUS || path.resolve(__dirname, "../data/tools/agent-sessions/pi-status.cjs");
+  const steps = [];
+  const write = process.stdout.write, tty = process.stdout.isTTY, report = process.env.ANVIL_TERMINAL_AGENT_REPORT;
+  process.env.ANVIL_TERMINAL_AGENT_REPORT = path.join(os.tmpdir(), "anvil-pi-status-test.agent");
+  process.stdout.isTTY = true;
+  process.stdout.write = (text) => {
+    const found = /\x1b\]7501;state=(\w+):id=step(?::msg=([^\x1b]*))?\x1b\\/.exec(String(text));
+    if (found) steps.push(found[1] === "clear" ? null : Buffer.from(found[2], "base64").toString("utf8"));
+    return true;
+  };
+  t.after(() => {
+    process.stdout.write = write; process.stdout.isTTY = tty;
+    if (report === undefined) delete process.env.ANVIL_TERMINAL_AGENT_REPORT; else process.env.ANVIL_TERMINAL_AGENT_REPORT = report;
+  });
+  const listeners = [];
+  const events = { on: (name, handler) => listeners.push([name, handler]),
+    emit: (name, data) => listeners.forEach(([event, handler]) => event === name && handler(data)) };
+  const start = () => {
+    const handlers = {};
+    require(extension)({ events, on: (event, handler) => { handlers[event] = handler; } });
+    handlers.session_start({ type: "session_start" }, { model: null, sessionManager: { getSessionFile: () => null } });
+    return (event, data = {}) => handlers[event](data, {});
+  };
+  let fire = start();
+  steps.length = 0;
+  fire("agent_start");
+  fire("tool_execution_start", { toolCallId: "1", toolName: "subagent_start", args: {} });
+  events.emit("anvil:agent-waiting", { source: "subagents", waiting: "2 subagents" });
+  fire("tool_execution_end", { toolCallId: "1" });
+  fire("agent_end");
+  assert.deepEqual(steps, ["subagent_start", "Waiting for the model", "Waiting for 2 subagents"]);
+  events.emit("anvil:agent-waiting", { source: "subagents", waiting: null });
+  assert.equal(steps.at(-1), null, "Pi still waits after its subagents ended");
+
+  steps.length = 0;
+  events.emit("anvil:agent-waiting", { source: "move-session", waiting: "the session move" });
+  fire("session_shutdown");
+  assert.deepEqual(steps, ["Waiting for the session move"], "The session move lost its step at the shutdown");
+  fire = start();
+  assert.deepEqual(steps, ["Waiting for the session move", null], "The next session kept the old step");
+  events.emit("anvil:agent-waiting", { source: "move-session", waiting: null });
+  assert.equal(steps.length, 2, "The ended session still reports");
+});

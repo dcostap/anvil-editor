@@ -1212,6 +1212,8 @@ test.describe("Sidebar unread results", function()
       session("asks", {agent_state="blocked",agent_since=now - 60}),
       session("works", {agent_state="working",agent_since=now - 60}),
       session("waits", {agent_state="idle",agent_since=now - 60}),
+      -- Pi ended its turn, but its subagents will wake it: no result yet.
+      session("parked", {agent_state="done",agent_since=now - 60,agent_step="Waiting for 2 subagents"}),
       session("rang", {bell=now - 30}),
       session("command", {command_started=now - 60,command_finished=now - 50,command_exit=0}),
       session("detached", {detached=true,agent_state="done",agent_since=now - 60}),

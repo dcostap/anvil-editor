@@ -130,7 +130,8 @@ end
 
 -- What a running Terminal needs the user for: "blocked" while its agent waits for an answer, or an Unread Result:
 -- "done" or "error" when its agent finished, or "bell" when it rang, after `seen`, the time the user last looked
--- at it. A shell command's result is not an Unread Result. Returns nil when it needs nothing.
+-- at it. A shell command's result is not an Unread Result, nor is a result while the agent still reports a step, such
+-- as Pi that waits for its subagents. Returns nil when it needs nothing.
 -- A Snooze until the time `snooze` holds all of these until then. After that time, a Terminal that needs nothing
 -- else needs the user for its ended "snooze" until the user looks at it.
 function tab.attention(item, seen, snooze)
@@ -140,7 +141,9 @@ function tab.attention(item, seen, snooze)
   seen = seen or 0
   if agent and not agent.command then
     if agent.state == "blocked" then return "blocked" end
-    if (agent.state == "done" or agent.state == "error") and (agent.since or 0) > seen then return agent.state end
+    if (agent.state == "done" or agent.state == "error") and not agent.step and (agent.since or 0) > seen then
+      return agent.state
+    end
   end
   if (terminal.bell or 0) > seen then return "bell" end
   if snooze and snooze > seen then return "snooze" end
