@@ -26,6 +26,29 @@ test.describe("Directory watch audit", function()
     print("AUDIT unicode native_watch_result=" .. tostring(result))
     test.ok(result and result >= 0, "native watch rejected an existing Unicode path")
   end)
+  test.it("reports a change in a second folder outside the first one", function(context)
+    local first, second = context.root .. PATHSEP .. "sessions", context.root .. PATHSEP .. "storage"
+    test.ok(common.mkdirp(first)); test.ok(common.mkdirp(second))
+    context.watch = DirWatch()
+    context.paths = { first, second }
+    context.watch:watch(first)
+    -- The first watch is already waiting for changes when the second folder joins.
+    coroutine.yield(0.1)
+    context.watch:watch(second)
+    coroutine.yield(0.1)
+    local path = second .. PATHSEP .. "snoozes"
+    write_file(path, "new\n")
+    local seen = false
+    local deadline = system.get_time() + 5
+    repeat
+      context.watch:check(function(_, changed)
+        if changed and common.path_equals(changed, path) then seen = true end
+      end)
+      if not seen then coroutine.yield(0.01) end
+    until seen or system.get_time() >= deadline
+    test.ok(seen, "the change in the second folder was not reported")
+  end)
+
   test.it("watches sibling directories whose names share a prefix", function(context)
     local first, second = context.root .. PATHSEP .. "notes", context.root .. PATHSEP .. "notes-extra"
     test.ok(common.mkdirp(first)); test.ok(common.mkdirp(second))
