@@ -37,6 +37,12 @@ function core.current_editor()
   return require("core.panes").current_editor()
 end
 
+-- True while this Project is hidden or another app is in front. Background pollers then poll slowly.
+function core.in_background()
+  return core.window ~= nil
+    and (not system.window_should_render(core.window) or not system.app_has_focus(core.window))
+end
+
 -- A focus/restored/exposed event can arrive while Windows is still showing the
 -- alt-tab/task-switcher transition.  The first D3D present may be accepted but
 -- not become the visible DWM contents, so keep repainting briefly after window

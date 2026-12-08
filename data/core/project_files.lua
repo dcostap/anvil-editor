@@ -11,6 +11,7 @@ local start_watcher
 
 local WORK_SLICE_SECONDS = 0.002
 local WATCH_POLL_SECONDS = 0.02
+local WATCH_BACKGROUND_POLL_SECONDS = 0.25
 local WATCH_BATCH_SECONDS = 0.05
 local WATCH_BATCH_PATH_LIMIT = 512
 local WATCH_RESCAN_QUIET_SECONDS = 0.5
@@ -780,7 +781,7 @@ start_watcher = function(entry)
       if entry.pending_watch_rescan or next(entry.pending_watch_paths) then
         start_watch_processor(entry)
       end
-      coroutine.yield(WATCH_POLL_SECONDS)
+      coroutine.yield(core.in_background() and WATCH_BACKGROUND_POLL_SECONDS or WATCH_POLL_SECONDS)
     end
   end)
   if entry.files then core.add_thread(function() sync_watches(entry) end) end

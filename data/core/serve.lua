@@ -107,6 +107,8 @@ end
 function core.add_thread(f, key, ...) return add_thread(f, key, false, ...) end
 function core.add_background_thread(f, key, ...) return add_thread(f, key, true, ...) end
 function core.wake_thread(key) if core.threads[key] then core.threads[key].wake = 0 end end
+-- The server has no window, so it is never behind another app.
+function core.in_background() return false end
 
 -- Runs the due threads and returns the time until the next one is due.
 local function run_threads()

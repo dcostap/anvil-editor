@@ -18,7 +18,7 @@ MachineClient.__index = MachineClient
 -- pin, also when the file changes after the Client starts.
 function MachineClient.new(path, on_connect, options)
   local self = setmetatable({path = path, on_connect = on_connect, state = "connecting", next_id = 1,
-    connections = 0, pending = {}, held = {}, pinned = options and options.pinned,
+    connections = 0, pending = {}, waits = {}, held = {}, pinned = options and options.pinned,
     expected_machine = options and options.machine}, MachineClient)
   -- An unfocused window runs only background threads. A port forward must work while the browser has the focus.
   self.thread = core.add_background_thread(function() self:run() end)
@@ -195,6 +195,7 @@ MachineClient.MAX_FILE = 16 * 1024 * 1024
 -- from the Machine (`err.code`). A conflict also sends bytes. Two errors come from the connection:
 -- `offline` when the request was not sent, and `disconnected` when its reply did not arrive.
 -- A request with more than MAX_FILE bytes fails with `too_large` and is not sent.
+-- A request with `params.wait = true` waits on the Machine for a change, so its reply is not due soon.
 function MachineClient:request(method, params, bytes, on_reply)
   if bytes and #bytes > MachineClient.MAX_FILE then
     return core.try(on_reply, {code = "too_large", message = "The file is larger than the Machine takes (16 MiB)"})
@@ -205,6 +206,7 @@ function MachineClient:request(method, params, bytes, on_reply)
   local id = self.next_id
   self.next_id = id + 1
   self.pending[id] = on_reply
+  self.waits[id] = params and params.wait == true or nil
   local frame = machine.frame("request", id, json.encode({method = method, params = params or {}}), bytes)
   if self.state == "ready" or method == "hello" then
     self.socket:write(frame)
@@ -238,7 +240,7 @@ end
 function MachineClient:drop()
   if self.socket then self.socket:close() end
   local pending, held = self.pending, self.held
-  self.socket, self.pending, self.held = nil, {}, {}
+  self.socket, self.pending, self.waits, self.held = nil, {}, {}, {}
   local message = self.error or "The Machine connection is closed"
   for _, request in ipairs(held) do
     local on_reply = pending[request.id]
@@ -251,7 +253,7 @@ end
 function MachineClient:dispatch(id, body, bytes)
   local on_reply = self.pending[id]
   if not on_reply then return end
-  self.pending[id] = nil
+  self.pending[id], self.waits[id] = nil, nil
   local ok, value = pcall(json.decode, body)
   if not ok or type(value) ~= "table" then
     return core.try(on_reply, {code = "invalid_reply", message = "The Machine sent an invalid reply"})
@@ -316,8 +318,12 @@ function MachineClient:receive()
     elseif self.state == "connecting" and system.get_time() >= self.hello_deadline then
       return self:fail("The Machine did not answer")
     else
-      -- The transport polls its socket. Poll often only while a reply is due.
-      coroutine.yield(next(self.pending) and 0.005 or 0.05)
+      -- The transport polls its socket. Poll often only while a reply is due. A waiting request's reply is not.
+      local due = false
+      for id in pairs(self.pending) do
+        if not self.waits[id] then due = true break end
+      end
+      coroutine.yield(due and 0.005 or core.in_background() and 0.25 or 0.05)
     end
   end
 end

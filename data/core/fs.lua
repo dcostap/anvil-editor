@@ -113,7 +113,7 @@ end
 -- Waits for a change after the sequence `since`. `on_done(err, result)`: `result.paths` lists relative paths,
 -- `result.sequence` is the next `since`, and `result.reset` means that the list must be read again.
 function fs.changes(root, since, on_done)
-  fs.machine:request("files.changes", {root = root, since = since}, nil, function(err, result)
+  fs.machine:request("files.changes", {root = root, since = since, wait = true}, nil, function(err, result)
     on_done(err, result)
   end)
 end
