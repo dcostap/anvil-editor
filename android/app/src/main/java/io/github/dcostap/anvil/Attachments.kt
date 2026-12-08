@@ -7,7 +7,6 @@ import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.net.Uri
-import android.os.Build
 import android.provider.OpenableColumns
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -112,30 +111,13 @@ fun imageName(name: String, png: Boolean) = name.substringBeforeLast('.').ifEmpt
 
 // Decodes an image with its camera rotation applied, at most LONG_SIDE pixels on its long side.
 fun Context.decode(uri: Uri): Bitmap? = try {
-    if (Build.VERSION.SDK_INT >= 28) {
-        ImageDecoder.decodeBitmap(ImageDecoder.createSource(contentResolver, uri)) { decoder, info, _ ->
-            val scale = min(1f, LONG_SIDE.toFloat() / max(info.size.width, info.size.height))
-            decoder.setTargetSize(max(1, (info.size.width * scale).roundToInt()), max(1, (info.size.height * scale).roundToInt()))
-            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-            // Some phones save screenshots without their last bytes. Gallery apps show them, so keep the image: the
-            // new encoding is complete, and Pi cannot decode the cut original.
-            decoder.setOnPartialImageListener { true }
-        }
-    } else {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-        var sample = 1
-        while (max(bounds.outWidth, bounds.outHeight) / (sample * 2) >= LONG_SIDE) sample *= 2
-        val bitmap = contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample }) }
-        val degrees = contentResolver.openInputStream(uri)?.use {
-            when (android.media.ExifInterface(it).getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 1)) {
-                android.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90f
-                android.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180f
-                android.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270f
-                else -> 0f
-            }
-        } ?: 0f
-        bitmap?.let { scaled(rotated(it, degrees)) }
+    ImageDecoder.decodeBitmap(ImageDecoder.createSource(contentResolver, uri)) { decoder, info, _ ->
+        val scale = min(1f, LONG_SIDE.toFloat() / max(info.size.width, info.size.height))
+        decoder.setTargetSize(max(1, (info.size.width * scale).roundToInt()), max(1, (info.size.height * scale).roundToInt()))
+        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+        // Some phones save screenshots without their last bytes. Gallery apps show them, so keep the image: the
+        // new encoding is complete, and Pi cannot decode the cut original.
+        decoder.setOnPartialImageListener { true }
     }
 } catch (e: Exception) { android.util.Log.d("AnvilAttachment", "Cannot decode $uri: $e"); null }
 
@@ -149,11 +131,6 @@ fun rememberThumbnail(file: Attachment): ImageBitmap? = produceState<ImageBitmap
 
 private fun rotated(bitmap: Bitmap, degrees: Float): Bitmap =
     if (degrees == 0f) bitmap else Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, Matrix().apply { postRotate(degrees) }, true)
-
-private fun scaled(bitmap: Bitmap): Bitmap {
-    val scale = LONG_SIDE.toFloat() / max(bitmap.width, bitmap.height)
-    return if (scale >= 1f) bitmap else Bitmap.createScaledBitmap(bitmap, (bitmap.width * scale).roundToInt(), (bitmap.height * scale).roundToInt(), true)
-}
 
 fun encode(bitmap: Bitmap, png: Boolean): ByteArray = ByteArrayOutputStream().also {
     bitmap.compress(if (png) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG, 88, it)

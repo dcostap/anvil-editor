@@ -203,6 +203,8 @@ private sealed interface Screen {
     data object Pair : Screen
     // `incoming` is what another app shared, when the user picked this session for it.
     data class Chat(val link: MachineLink, val project: Project, val terminal: Terminal, val incoming: Shared? = null) : Screen
+    // A Terminal Session's screen, or a new shell in the Project when `terminal` is null.
+    data class Shell(val link: MachineLink, val project: Project, val terminal: Terminal?) : Screen
     // `root` is the Project's folder, for relative paths.
     data class Folder(val link: MachineLink, val root: String, val path: String, val name: String) : Screen
     data class Text(val link: MachineLink, val root: String, val path: String) : Screen
@@ -262,7 +264,7 @@ private fun Companion(swarm: Swarm) {
             chat = { link, project, terminal ->
                 val next = Screen.Chat(link, project, terminal, swarm.shared)
                 if (shown is Screen.Chat) stack[stack.lastIndex] = next else open(next)
-            })
+            }, shell = { link, project, terminal -> open(Screen.Shell(link, project, terminal)) })
     }
     @Composable
     fun Show(screen: Screen) {
@@ -277,7 +279,9 @@ private fun Companion(swarm: Swarm) {
                     val index = stack.indexOf(screen)
                     if (index >= 0) stack[index] = screen.copy(incoming = null)
                 }, actions = {
-                    ChatActions(screen.link, screen.project, screen.terminal) { link, project ->
+                    ChatActions(screen.link, screen.project, screen.terminal, { link, project, terminal ->
+                        open(Screen.Shell(link, project, terminal))
+                    }) { link, project ->
                         open(Screen.Folder(link, project.path, project.path, project.name))
                     }
                 })
@@ -287,6 +291,7 @@ private fun Companion(swarm: Swarm) {
                 openNote = { open(Screen.Note(swarm.notes.open(screen.link, it))) },
                 openText = { open(Screen.Text(screen.link, screen.root, it)) })
             is Screen.Text -> TextFileScreen(screen.link, screen.root, screen.path, back)
+            is Screen.Shell -> TerminalScreen(screen.link, screen.project, screen.terminal, back)
             is Screen.Note -> NoteScreen(screen.note, back = back)
         }
     }
@@ -322,7 +327,7 @@ private fun Companion(swarm: Swarm) {
 private fun MachinesScreen(swarm: Swarm, folds: List<String>, toggle: (String) -> Unit,
     machine: String, pick: (String) -> Unit, lists: MutableMap<String, LazyListState>, query: String?, search: (String?) -> Unit,
     selected: Pair<MachineLink, String>?, pair: () -> Unit, files: (MachineLink, Project) -> Unit,
-    chat: (MachineLink, Project, Terminal) -> Unit) {
+    chat: (MachineLink, Project, Terminal) -> Unit, shell: (MachineLink, Project, Terminal?) -> Unit) {
     // Home shows one Machine at a time, and lists only its Projects. The Machine menu needs only each link's state.
     val links = swarm.links
     val shown = links.firstOrNull { it.record.machine == machine } ?: links.firstOrNull()
@@ -339,7 +344,7 @@ private fun MachinesScreen(swarm: Swarm, folds: List<String>, toggle: (String) -
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboard.current
     fun tell(text: String) { scope.launch { snackbar.currentSnackbarData?.dismiss(); snackbar.showSnackbar(text) } }
-    val actions = SessionActions(scope, clipboard, ::tell, files, chat)
+    val actions = SessionActions(scope, clipboard, ::tell, files, chat, shell)
     fun open(link: MachineLink, project: Project, terminal: Terminal) = actions.open(link, project, terminal)
     var now by remember { mutableStateOf(System.currentTimeMillis() / 1000) }
     LaunchedEffect(Unit) { while (true) { delay(1000); now = System.currentTimeMillis() / 1000 } }
@@ -438,14 +443,21 @@ private fun MachinesScreen(swarm: Swarm, folds: List<String>, toggle: (String) -
 
 // The actions of the long-press menu of a Project or Terminal Session. Home and the tabs of a conversation share them.
 private class SessionActions(val scope: CoroutineScope, val clipboard: Clipboard, val tell: (String) -> Unit,
-    val files: (MachineLink, Project) -> Unit, val chat: (MachineLink, Project, Terminal) -> Unit) {
+    val files: (MachineLink, Project) -> Unit, val chat: (MachineLink, Project, Terminal) -> Unit,
+    val shell: (MachineLink, Project, Terminal?) -> Unit) {
     fun copy(text: String, done: String) {
         scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Anvil", text))); tell(done) }
     }
     fun open(link: MachineLink, project: Project, terminal: Terminal) = when {
-        !terminal.isPi -> tell("The Companion opens Pi sessions only.")
+        !terminal.isPi -> openTerminal(link, project, terminal)
         link.level != "full" -> tell("This phone has View access. To open Pi, pair again with a Full control code.")
         else -> chat(link, project, terminal)
+    }
+    // The session's own screen, such as Pi's TUI, or a new shell without `terminal`.
+    fun openTerminal(link: MachineLink, project: Project, terminal: Terminal?) = when {
+        (if (terminal == null) "terminal.start" else "terminal.attach") !in link.features ->
+            tell("Update Anvil on ${link.record.name} to open its Terminals here.")
+        else -> shell(link, project, terminal)
     }
     // Opens a Pane with Pi in the Project on the desktop, then its conversation here.
     fun newPi(link: MachineLink, project: Project) = scope.launch {
@@ -503,10 +515,12 @@ private fun SessionMenuSheet(shown: Menu, actions: SessionActions, now: Long, ch
         else MenuSheet(terminal?.displayTitle ?: project.name, { change(null) }, buildList {
             if (terminal == null) {
                 if (full && "pi.new" in link.features) add(MenuItem("New Pi", R.drawable.agent_pi) { newPi(link, project) })
+                if (full && "terminal.start" in link.features) add(MenuItem("New Terminal", R.drawable.ic_code) { openTerminal(link, project, null) })
                 add(MenuItem("Files", R.drawable.ic_folder) { files(link, project) })
                 add(MenuItem("Copy Path", R.drawable.ic_copy) { copy(project.path, "Copied the path") })
             } else {
                 if (terminal.isPi && !shown.opened) add(MenuItem("Open", R.drawable.ic_chat) { open(link, project, terminal) })
+                add(MenuItem("Terminal", R.drawable.ic_code) { openTerminal(link, project, terminal) })
                 if (terminal.isPi && full && terminal.working) add(MenuItem("Stop", R.drawable.ic_stop) { stop(link, project, terminal) })
                 if (full && "terminal.snooze" in link.features) {
                     add(MenuItem("Snooze", R.drawable.ic_snooze, keep = true) { change(shown.copy(snoozing = true)) })
@@ -841,14 +855,15 @@ private val Terminal.mark: Int? get() = when {
 
 // The conversation's top bar: the Project's files, and the menu of home's session row.
 @Composable
-private fun ChatActions(link: MachineLink, project: Project, terminal: Terminal, files: (MachineLink, Project) -> Unit) {
+private fun ChatActions(link: MachineLink, project: Project, terminal: Terminal, shell: (MachineLink, Project, Terminal?) -> Unit,
+    files: (MachineLink, Project) -> Unit) {
     val found = overview(link).projects.firstOrNull { it.path == project.path } ?: project
     val listed = found.terminals.firstOrNull { it.id == terminal.id } ?: terminal
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboard.current
     val tell: (String) -> Unit = { android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_SHORT).show() }
-    val actions = SessionActions(scope, clipboard, tell, files) { _, _, _ -> }
+    val actions = SessionActions(scope, clipboard, tell, files, { _, _, _ -> }, shell)
     var menu by remember { mutableStateOf<Menu?>(null) }
     var now by remember { mutableStateOf(System.currentTimeMillis() / 1000) }
     val afterKeyboard = rememberAfterKeyboard()

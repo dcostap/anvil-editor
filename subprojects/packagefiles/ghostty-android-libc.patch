@@ -1,0 +1,27 @@
+diff --git a/src/build/GhosttyZig.zig b/src/build/GhosttyZig.zig
+index a5f60614a..753f6d683 100644
+--- a/src/build/GhosttyZig.zig
++++ b/src/build/GhosttyZig.zig
+@@ -164,7 +164,9 @@ fn initVt(
+         // no-libcxx mode (HWY_NO_LIBCXX / SIMDUTF_NO_LIBCXX) so we
+         // don't need libcpp. System-provided simdutf headers still
+         // use C++ stdlib headers, so we need libcpp in that case.
+-        .link_libc = if (cfg.simd) true else null,
++        // Android needs libc: Ghostty's weak libc stubs and compiler-rt's libm would
++        // otherwise replace bionic's functions in an app that links the static library.
++        .link_libc = if (cfg.simd or cfg.target.result.abi.isAndroid()) true else null,
+         .link_libcpp = if (cfg.simd and
+             b.systemIntegrationOption("simdutf", .{}) and
+             cfg.target.result.abi != .msvc) true else null,
+diff --git a/src/terminal/c/sys.zig b/src/terminal/c/sys.zig
+index 03f3ff4b1..bdbf17938 100644
+--- a/src/terminal/c/sys.zig
++++ b/src/terminal/c/sys.zig
+@@ -257,6 +257,7 @@ pub fn logStderr(
+     message_len: usize,
+ ) callconv(lib.calling_conv) void {
+     if (comptime builtin.target.cpu.arch.isWasm()) return;
++    if (comptime builtin.target.abi.isAndroid()) return;
+ 
+     const scope = scope_ptr[0..scope_len];
+     const message = message_ptr[0..message_len];

@@ -73,6 +73,7 @@ test.describe("Companion Machines", function()
     if context.owner then context.owner:close() end
     machine_server.stop(context.server)
     if context.session then context.session:close() end
+    if context.shell then context.shell:close() end
     if context.project then test.ok(test.remove_tree(context.project)) end
   end)
 
@@ -172,6 +173,24 @@ test.describe("Companion Machines", function()
       end)
     end)
     test.equal(context.answer, "Continue")
+  end)
+
+  test.it("opens a Terminal Session, takes control and types", function(context)
+    start_terminal(context)
+    -- This PC's own Client controls the shell, so the phone opens it as a Viewer.
+    context.shell = assert(require("terminal_native").new {cols = 80, rows = 10, cell_width = 8, cell_height = 16,
+      cwd = context.project, project_path = context.project, shell = "cmd.exe /d /k title phone-shell"})
+    wait_until(function()
+      context.shell:update()
+      return (context.shell:plain_text() or ""):find(">", 1, true)
+    end, "The shell did not start")
+    instrument(context, "full", "MachinesTest#opensATerminalAndTypes", 1)
+    -- The phone's keys reach the host, so this PC's Client shows their output too.
+    wait_until(function()
+      context.shell:update()
+      local _, count = (context.shell:plain_text() or ""):gsub("phone%-ok", "")
+      return count >= 2
+    end, "The desktop did not show the phone's command")
   end)
 
   test.it("edits the notes of a Project and saves them on the Machine", function(context)

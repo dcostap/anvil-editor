@@ -4,4 +4,4 @@ revision = 573c4a21e02311ae87844af26b6a7a179f82858e
 depth = 1
 clone-recursive = false
 patch_directory = ghostty
-diff_files = ghostty-semantic-prompt-fresh-line-option.patch
+diff_files = ghostty-semantic-prompt-fresh-line-option.patch, ghostty-android-libc.patch

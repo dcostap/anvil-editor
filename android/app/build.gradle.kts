@@ -10,7 +10,7 @@ android {
 
     defaultConfig {
         applicationId = "io.github.dcostap.anvil"
-        minSdk = 26
+        minSdk = 29
         targetSdk = 36
         versionCode = 1
         versionName = "0.1"
@@ -35,6 +35,24 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+}
+
+// The desktop's terminal font, so a Terminal looks the same on the phone. It stays in the desktop's data folder.
+abstract class TerminalFont : DefaultTask() {
+    @get:InputFile abstract val font: RegularFileProperty
+    @get:OutputDirectory abstract val output: DirectoryProperty
+
+    @TaskAction fun copy() {
+        val folder = output.get().asFile.resolve("fonts")
+        folder.mkdirs()
+        font.get().asFile.copyTo(folder.resolve(font.get().asFile.name), overwrite = true)
+    }
+}
+val terminalFont = tasks.register<TerminalFont>("terminalFont") {
+    font.set(rootProject.file("../data/fonts/JetBrainsMono-Regular.ttf"))
+}
+androidComponents {
+    onVariants { variant -> variant.sources.assets?.addGeneratedSourceDirectory(terminalFont, TerminalFont::output) }
 }
 
 dependencies {

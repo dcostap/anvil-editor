@@ -6,7 +6,6 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.provider.OpenableColumns
@@ -173,25 +172,15 @@ internal class FileTools(private val context: Context, private val scope: Corout
 
     // Puts the file in Downloads/Anvil. Android adds a number to a name that is already there.
     private fun save(file: File): String {
-        if (Build.VERSION.SDK_INT >= 29) {
-            val values = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, file.name)
-                put(MediaStore.MediaColumns.MIME_TYPE, mimeOf(file.name))
-                put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Anvil")
-            }
-            val resolver = context.contentResolver
-            val target = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: error("Android did not save the file")
-            resolver.openOutputStream(target)!!.use { out -> file.inputStream().use { it.copyTo(out) } }
-            return "Downloads/Anvil"
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, file.name)
+            put(MediaStore.MediaColumns.MIME_TYPE, mimeOf(file.name))
+            put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Anvil")
         }
-        // Before Android 10, the app adds the number itself: "notes (1).md".
-        val folder = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: error("This phone has no storage for downloads")
-        val stem = file.nameWithoutExtension
-        val extension = file.extension.let { if (it.isEmpty()) "" else ".$it" }
-        val target = generateSequence(0) { it + 1 }.map { n -> File(folder, if (n == 0) file.name else "$stem ($n)$extension") }
-            .first { !it.exists() }
-        file.copyTo(target)
-        return folder.path
+        val resolver = context.contentResolver
+        val target = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: error("Android did not save the file")
+        resolver.openOutputStream(target)!!.use { out -> file.inputStream().use { it.copyTo(out) } }
+        return "Downloads/Anvil"
     }
 
     fun items(path: String, folder: Boolean): List<MenuItem> = buildList {

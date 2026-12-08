@@ -905,6 +905,45 @@ class MachinesTest {
         rule.waitUntil(5_000) { rule.onAllNodesWithContentDescription("Copied").fetchSemanticsNodes().isNotEmpty() }
     }
 
+    // The desktop controls the "phone-shell" session, so the phone opens it as a Viewer. A tap takes control, and keys
+    // from the hidden input reach the shell. A new Terminal from the Project's menu starts its own shell.
+    @Test
+    fun opensATerminalAndTypes() {
+        pair()
+        rule.waitUntil(20_000) { rule.onAllNodes(hasText("phone-shell", substring = true)).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("phone-shell", substring = true).performClick()
+        rule.waitUntil(20_000) { rule.onAllNodes(hasText("Take Control")).fetchSemanticsNodes().isNotEmpty() }
+        typeInTerminal("echo phone-ok\n", "phone-ok")
+        rule.onNodeWithText("Take Control").assertDoesNotExist()
+        rule.onNodeWithContentDescription("Back").performClick()
+        rule.waitUntil(10_000) { terminalViews().isEmpty() }
+        rule.onNode(hasText(arguments.getString("project")!!) and hasClickAction()).performTouchInput { longClick() }
+        rule.onNodeWithText("New Terminal").performClick()
+        typeInTerminal("echo fresh-ok\n", "fresh-ok")
+    }
+
+    // Waits for the Terminal's screen, taps it and types `keys` as hardware keys. Each `marker` shows twice: in the
+    // typed command and in its output.
+    private fun typeInTerminal(keys: String, marker: String) {
+        rule.waitUntil(20_000) { terminalViews().singleOrNull()?.screenText()?.isNotBlank() == true }
+        val view = terminalViews().single()
+        rule.runOnUiThread { view.showKeyboard() }
+        InstrumentationRegistry.getInstrumentation().sendStringSync(keys)
+        try {
+            rule.waitUntil(20_000) { view.screenText().windowed(marker.length).count { it == marker } >= 2 }
+        } catch (e: Exception) { throw AssertionError("The Terminal shows:\n${view.screenText()}") }
+    }
+
+    private fun terminalViews(): List<TerminalView> {
+        val found = mutableListOf<TerminalView>()
+        fun walk(view: android.view.View) {
+            if (view is TerminalView) found += view
+            if (view is android.view.ViewGroup) for (i in 0 until view.childCount) walk(view.getChildAt(i))
+        }
+        rule.runOnUiThread { walk(rule.activity.window.decorView) }
+        return found
+    }
+
     // The keyboard opens when a test types, and the composer moves up with it. A tap at a screen position can miss the
     // moving button, so the test runs the button's click action.
     private fun tapSend() {
