@@ -172,12 +172,13 @@ function terminal.new(server)
   server.sessions_by_project = scan
 
   -- While the watch runs, `watched` is its scan after the last change in the session folder. Each answered Client
-  -- sends its wait again at once, and the watch scan answers all of them.
+  -- sends its wait again at once, and the watch scan answers all of them. A list that does not wait scans again:
+  -- a host can end, or a Snooze can expire, without a change on disk.
   local watched
 
   -- `projects` is a scan of all Projects, so one scan can answer each waiting Project.
   local function sessions_of(root, projects)
-    return (projects or watched or scan(root))[common.path_compare_key(root)] or {}
+    return (projects or scan(root))[common.path_compare_key(root)] or {}
   end
 
   -- Each Project's last list gets a new revision when it changes. A waiting list request is answered when its
@@ -213,15 +214,20 @@ function terminal.new(server)
     local snoozes = USERDIR .. PATHSEP .. "storage" .. PATHSEP .. "sidebar"
     common.mkdirp(directory)
     common.mkdirp(snoozes)
-    local dirwatch = require("core.dirwatch")()
-    dirwatch:watch(directory)
+    -- One watch for each folder. A single Windows watch of two folders moves up to their common parent, USERDIR,
+    -- where each log write would start a scan.
+    local DirWatch = require "core.dirwatch"
+    local sessions_watch, snoozes_watch = DirWatch(), DirWatch()
+    sessions_watch:watch(directory)
     -- A Snooze from the Sidebar changes the list too.
-    dirwatch:watch(snoozes)
+    snoozes_watch:watch(snoozes)
     core.add_thread(function()
       -- The first pass also finds a change from before the watch started.
       local first = true
       while #waiters > 0 do
-        if dirwatch:check(function() end) or first then
+        local sessions_changed = sessions_watch:check(function() end)
+        local snoozes_changed = snoozes_watch:check(function() end)
+        if sessions_changed or snoozes_changed or first then
           first = false
           local states, projects = {}, scan()
           watched = projects
@@ -237,8 +243,8 @@ function terminal.new(server)
         coroutine.yield(0.25)
       end
       watched = nil
-      dirwatch:unwatch(directory)
-      dirwatch:unwatch(snoozes)
+      sessions_watch:unwatch(directory)
+      snoozes_watch:unwatch(snoozes)
       watching = false
     end)
   end
@@ -248,7 +254,7 @@ function terminal.new(server)
   local function list(client, id, params)
     local root = served(client, params.project)
     if not root then return server.fail(client, id, "outside_project", "This Machine has no such Project") end
-    local state = current(root)
+    local state = current(root, params.wait == true and watched or nil)
     if params.wait == true and params.known == state.revision then
       waiters[#waiters + 1] = {client = client, id = id, root = root, known = state.revision}
       return watch()

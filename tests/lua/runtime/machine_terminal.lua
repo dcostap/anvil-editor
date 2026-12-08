@@ -121,6 +121,28 @@ test.describe("Remote Terminal Session", function()
     test.is_nil(result.sessions[1].snoozed_until)
   end)
 
+  test.it("lists the current Snooze while another list waits", function(context)
+    local storage = require "core.storage"
+    local saved = storage.load("sidebar", "snoozes")
+    context.restore = function() storage.save("sidebar", "snoozes", saved or {}) end
+    local _, first = call(context.owner, "terminal.list", {project = context.project})
+    local waited
+    context.owner:request("terminal.list", {project = context.project, known = first.revision, wait = true}, nil,
+      function(e, r) waited = e or r end)
+    -- The Snooze ends without a change on disk.
+    local time = os.time() + 2
+    storage.save("sidebar", "snoozes", {[context.id] = time})
+    wait_until(function() return waited end, "The waiting list did not answer the Snooze")
+    test.equal(waited.sessions[1].snoozed_until, time)
+    context.owner:request("terminal.list", {project = context.project, known = waited.revision, wait = true}, nil,
+      function() end)
+    local deadline = system.get_time() + 4
+    while os.time() <= time and system.get_time() < deadline do coroutine.yield(0.05) end
+    local err, result = call(context.owner, "terminal.list", {project = context.project})
+    test.is_nil(err)
+    test.is_nil(result.sessions[1].snoozed_until, "The list gave the old Snooze")
+  end)
+
   test.it("lists every Project's sessions in one request", function(context)
     local _, listed = call(context.owner, "terminal.list", {project = context.project})
     local err, result = call(context.owner, "projects.list", {sessions = true})
