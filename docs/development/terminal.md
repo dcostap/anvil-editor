@@ -86,6 +86,8 @@ Run `ui/terminal_pi_prepared.lua`, `ui/terminal_prepared.lua` and `runtime/termi
 
 A Terminal Session is busy while its shell has a child process. A new shell is idle until its host reports busy state, so closing it during startup asks nothing. A session that attaches to an existing host counts as busy until that report, because a command can still run there.
 
+A busy Terminal View keeps its Pane: an unrelated View opens in a new Pane Group. Pi with Agent Status `idle` or `done` does no work, so its Terminal View gives up its Pane as an idle shell does. The new View replaces it, and Pi stays in the Pane's Navigation History. Pane Close uses the same rule. Run `ui/terminal.lua` after changes.
+
 An interactive PowerShell also runs `data/tools/shell-integration/anvil.ps1`. That script marks prompts and commands with OSC 133 and a per-session nonce. The host also reports a command that runs inside the shell, such as `Start-Sleep`, as busy.
 
 It ignores marks without the nonce, so a nested shell or TUI cannot end a running command. Run the `Terminal busy status` tests in `ui/terminal_quit.lua` after changes.

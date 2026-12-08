@@ -829,10 +829,15 @@ function TerminalView:get_cwd()
     or system.getcwd()
 end
 
--- A busy Terminal keeps its Pane. An existing host can run a command, such as Pi, before its first busy report, so
--- until then it counts as busy, as for a close.
+-- Pi at its prompt, or after its turn, does no work, although its process keeps the shell busy.
+local function idle_pi(status)
+  return status.agent_app == "pi" and (status.agent_state == "idle" or status.agent_state == "done")
+end
+
+-- A busy Terminal keeps its Pane; an idle Pi does not. An existing host can run a command, such as Pi, before its
+-- first busy report, so until then it counts as busy, as for a close.
 function TerminalView:can_open_view(view)
-  local busy = self.busy == true or self.busy == nil and self.existing_host
+  local busy = self.busy == true and not idle_pi(self) or self.busy == nil and self.existing_host
   return not busy or view.terminal_capture_owner == self.terminal_capture_owner
 end
 
@@ -1275,6 +1280,7 @@ function TerminalView:apply_status(status)
     core.log_quiet("Terminal Session %s program identity: %s", tostring(self.session_id), status.agent_app or "none")
   end
   self.agent_app = status.agent_app
+  self.agent_state = status.agent_state
   if self.agent_model ~= status.agent_model then
     core.log_quiet("Terminal Session %s selected model: %s", tostring(self.session_id), status.agent_model or "none")
   end
@@ -3123,10 +3129,8 @@ function TerminalView:bind_shared_pane(id)
 end
 
 local function needs_close_confirmation(status, self_close)
-  local idle_pi = status.agent_app == "pi"
-    and (status.agent_state == "idle" or status.agent_state == "done")
   return status.kind == "reconnecting"
-    or (status.kind == "running" and status.busy ~= false and not idle_pi and not self_close)
+    or (status.kind == "running" and status.busy ~= false and not idle_pi(status) and not self_close)
 end
 
 function TerminalView:can_close(approve, caller)

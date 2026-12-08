@@ -403,6 +403,25 @@ test.describe("Terminal View", function()
     test.ok(panes.validate())
   end)
 
+  test.it("opens in the Pane of a Pi that does no work", function(context)
+    local view = terminal.open()
+    local pane = panes.active()
+    test.ok(view:on_text_input("pi"))
+    view:apply_status { kind = "running", busy = true, agent_app = "pi", agent_state = "working" }
+    local _, elsewhere = panes.place(function() return View() end, { pane = pane })
+    test.not_equal(elsewhere.group, pane.group)
+    test.equal(pane.current_view, view)
+    for _, state in ipairs { "idle", "done" } do
+      view:apply_status { kind = "running", busy = true, agent_app = "pi", agent_state = state }
+      local next_view, destination = panes.place(function() return View() end, { pane = pane })
+      test.equal(destination, pane)
+      test.equal(pane.current_view, next_view)
+      test.equal(panes.back(pane), view)
+    end
+    test.not_ok(context.sessions[1].closed)
+    test.ok(panes.validate())
+  end)
+
   test.it("opens an Untitled Editor in the idle Terminal's Pane and returns to the Terminal", function(context)
     local view = terminal.open()
     local pane = panes.active()

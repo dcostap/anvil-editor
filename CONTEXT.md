@@ -676,7 +676,7 @@ _Avoid_: Copy flash, copy animation
 **Terminal View**:
 An interactive View connected to a running shell or terminal application.
 Opening an unrelated View from a busy Terminal View creates another Pane Group.
-An idle Terminal View can share a Pane's Navigation History with unrelated Views.
+An idle Terminal View can share a Pane's Navigation History with unrelated Views. A Terminal View whose Pi has an idle or done Agent Status counts as idle.
 _Avoid_: Terminal panel, terminal buffer, console
 
 **Terminal Session**:
