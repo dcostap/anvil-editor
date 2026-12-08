@@ -3957,17 +3957,23 @@ function core.run_step(options)
   -- A coroutine redraw request invalidates the next scheduled UI deadline.
   -- Focus by itself is not work: clearing run_next_step merely because the
   -- window is focused makes every scheduler wake run a full core.step().
-  if core.redraw then
-    run_skip_no_focus = core.frame_start + 5
-    run_next_step     = background_frames
-      and math.min(run_next_step or math.huge, run_last_draw_time + 1 / BACKGROUND_FPS) or nil
-  end
-
   -- detect events that arrived via SDL_AppEvent before this iteration
   -- and use them to enable burst-rendering mode
   if system.has_pending_events() then
     run_next_step     = nil
     run_burst_events  = now + 3
+    background_frames = false
+  end
+  -- Input and a return to the front draw at once, not at the last background frame deadline.
+  if not background_frames and run_next_frame_time > now + 1 / core.fps then
+    run_next_frame_time = now
+    run_next_step = nil
+  end
+
+  if core.redraw then
+    run_skip_no_focus = core.frame_start + 5
+    run_next_step     = background_frames
+      and math.min(run_next_step or math.huge, run_last_draw_time + 1 / BACKGROUND_FPS) or nil
   end
 
   active_present_paced = render_enabled and rad_pacing and present_paced and (

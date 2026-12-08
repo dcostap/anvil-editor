@@ -68,6 +68,35 @@ local function probe(kind)
   end
   assert(idle and view.drawn_value == "before", "the View did not reach idle")
 
+  if kind == "background" then
+    local front = false
+    system.app_has_focus = function() return front end
+    command.add(nil, { ["test_redraw:background_value"] = function(value) view.value = value end })
+    local function change(value) assert(command.perform("test_redraw:background_value", value)) end
+    change("behind")
+    core.run_step()
+    assert(view.drawn_value == "behind", "the first background change did not draw")
+    now = now + 0.05
+    change("capped")
+    core.run_step()
+    assert(view.drawn_value == "behind", "the background frame rate is not capped")
+    -- Input over the Window draws at once, not at the next background frame.
+    events[1] = { "textinput", "typed" }
+    core.run_step()
+    assert(view.drawn_value == "typed", "input waited for the background frame deadline")
+    -- Return to the front after the burst ends. The next change draws at once.
+    now = now + 4
+    change("behind again")
+    core.run_step()
+    assert(view.drawn_value == "behind again", "the change after the burst did not draw")
+    now = now + 0.05
+    front = true
+    change("front")
+    core.run_step()
+    assert(view.drawn_value == "front", "the return to the front waited for the background frame deadline")
+    return
+  end
+
   if kind == "idle" then
     -- The longest sleep of one idle step. The cursor blink is far away, so only the event poll limits it.
     local function idle_sleep(app_focus, shown)
@@ -217,6 +246,7 @@ test.describe("Redraw scheduling", function()
     { "hidden", "retains a hidden Project's worker result until rendering resumes" },
     { "save", "redraws the clean state after a background save without input" },
     { "idle", "polls for input often only while the Project is visible and Anvil is in front" },
+    { "background", "caps frames behind another app but draws input and a return to the front at once" },
     { "language", "redraws an inferred Language Mode without input" },
   }
   for _, case in ipairs(cases) do
