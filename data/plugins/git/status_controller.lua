@@ -121,7 +121,10 @@ function git_status.new(options)
   }, Controller)
 end
 
-function Controller:request(reason)
+-- With `rebuild`, the next refresh builds a new snapshot even when Git's output is unchanged. The snapshot also
+-- reads the folders on disk to find ignored-only folders, and a checkout can change them without new output.
+function Controller:request(reason, rebuild)
+  if rebuild then self.rebuild = true end
   local was_dirty = self.dirty
   self.generation = self.generation + 1
   self.dirty = true
@@ -189,6 +192,7 @@ function Controller:adopt(snapshot, generation, root, repository_root, reason)
     return
   end
   self:note_finished()
+  self.rebuild = false
   local previous = self.snapshot
   self.snapshot = snapshot
   self.snapshot_repository_root = repository_root
@@ -210,7 +214,7 @@ end
 
 function Controller:build(generation, root, repo, status_text, numstat_text, reason)
   if not self:is_current(generation, root) then return end
-  if self.snapshot and self.snapshot_repository_root == repo.root
+  if self.snapshot and not self.rebuild and self.snapshot_repository_root == repo.root
       and self.status_text == status_text and self.numstat_text == numstat_text then
     self:note_finished()
     self.published_generation = generation

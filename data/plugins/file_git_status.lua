@@ -553,6 +553,8 @@ function Service:request(path, reason)
 end
 
 function Service:filesystem_changed(state, path, precise, kind)
+  -- A lost watch event can hide a checkout.
+  if not path or kind == "rescan" then state.rebuild = true end
   if path then
     path = common.normalize_path(path)
     -- Every Git command, including this service's own queries, creates and
@@ -575,6 +577,8 @@ function Service:filesystem_changed(state, path, precise, kind)
     if git_path then
       if git_path ~= "HEAD" and git_path ~= "index" and git_path ~= "packed-refs"
           and git_path ~= "config" and not git_path:match("^refs/") then return end
+      -- A checkout can add tracked files to an ignored-only folder without a change in Git's output.
+      state.rebuild = true
     else
       local info = state.controller:lookup(path, false)
       if info and info.kind == "ignored" then return end
@@ -617,7 +621,8 @@ function Service:update()
           and (focused or now - state.last_refresh >= BACKGROUND_REFRESH_INTERVAL) then
         state.dirty = false
         state.last_refresh = now
-        controller:request(state.reason)
+        controller:request(state.reason, state.rebuild)
+        state.rebuild = false
       end
       controller:update()
     end
