@@ -80,16 +80,10 @@ local function live_sessions()
   end
   return live
 end
--- Saves the times of the Terminal Sessions that still exist.
+-- Keep read times for unlisted sessions. An unloaded Machine Project reports no sessions.
 local function save_seen()
-  local live = live_sessions()
-  local pruned = 0
-  for session in pairs(seen) do
-    if not live[session] then seen[session], pruned = nil, pruned + 1 end
-  end
-  local ok, err = pcall(storage.save, "sidebar", "seen", seen)
-  if not ok then core.log_quiet("Sidebar seen times not saved: %s", tostring(err)) end
-  return pruned
+  local ok, saved, err = pcall(storage.save, "sidebar", "seen", seen)
+  if not ok or not saved then core.log_quiet("Sidebar seen times not saved: %s", tostring(ok and err or saved)) end
 end
 
 -- The time at which each Terminal Session needs the user again, in Unix seconds, so a Snooze survives restarts,
@@ -308,7 +302,8 @@ local function add_surface(id, window)
     end
     if action == "seen" or action == "snooze" then
       if action == "seen" then
-        core.log_quiet("Sidebar result read: Window=%d session=%s pruned=%d", id, row_id, save_seen())
+        save_seen()
+        core.log_quiet("Sidebar result read: Window=%d session=%s", id, row_id)
       else
         local ok, result = save_snoozes(row_id)
         if not ok then return false, result end
