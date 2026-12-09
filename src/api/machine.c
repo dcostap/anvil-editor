@@ -1,4 +1,5 @@
 #include "api.h"
+#include <qrcodegen.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -226,7 +227,25 @@ static int f_claim(lua_State *L) {
   return 1;
 }
 
+static int f_qr_rows(lua_State *L) {
+  size_t len;
+  const char *text = luaL_checklstring(L, 1, &len);
+  uint8_t tmp[qrcodegen_BUFFER_LEN_FOR_VERSION(20)], qr[sizeof(tmp)];
+  if (len > 1024 || len != strlen(text) || !qrcodegen_encodeText(text, tmp, qr, qrcodegen_Ecc_MEDIUM,
+      1, 20, qrcodegen_Mask_AUTO, true)) return 0;
+  int size = qrcodegen_getSize(qr);
+  lua_createtable(L, size, 0);
+  for (int y = 0; y < size; y++) {
+    char row[97]; /* Version 20: 17 + 4 * 20 modules. */
+    for (int x = 0; x < size; x++) row[x] = qrcodegen_getModule(qr, x, y) ? '1' : '0';
+    lua_pushlstring(L, row, size);
+    lua_rawseti(L, -2, y + 1);
+  }
+  return 1;
+}
+
 static const luaL_Reg machine_lib[] = {
+  { "qr_rows", f_qr_rows },
   { "final_path",      f_final_path      },
   { "frame",           f_frame           },
   { "decoder",         f_decoder         },

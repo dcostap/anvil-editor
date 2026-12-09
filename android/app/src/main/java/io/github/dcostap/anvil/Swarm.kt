@@ -381,11 +381,13 @@ class MachineLink(
 
     private suspend fun run() {
         var wait = 250L
+        val routes = record.routes
+        var index = 0
         while (true) {
             try {
-                problem(record.host)?.let { throw MachineError("unreachable", it) }
-                val credentials = JSONObject().put("device", record.device).put("token", record.token)
-                val (opened, hello) = MachineConnection.open(record.host, record.port, credentials, record.pin)
+                val route = routes[index]
+                problem(route.host)?.let { throw MachineError("unreachable", it) }
+                val (opened, hello) = MachineConnection.open(route.host, route.port, record.credentials(), record.pin)
                 val list = hello.optJSONArray("features")
                 features = (0 until (list?.length() ?: 0)).map { list!!.getString(it) }.toSet()
                 level = hello.optString("level", "view")
@@ -400,6 +402,7 @@ class MachineLink(
                 watchdog.cancel()
                 state = LinkState.Connecting
             } catch (e: MachineError) {
+                index = (index + 1) % routes.size
                 state = LinkState.Offline(if (e.code == "offline") null else e.message ?: e.code)
             } catch (e: org.json.JSONException) {
                 state = LinkState.Offline("The Machine sent an invalid reply")
@@ -611,12 +614,28 @@ class Swarm(private val context: Context) {
     // Pairs this phone with the Machine at `host:port` through its pairing code. Pairing the same Machine again
     // replaces its record. The pairing uses TLS and pins the Machine's certificate, as the desktop does. It trusts
     // the certificate that it sees first, so a device in the middle at the moment of pairing could take its place.
-    suspend fun pair(host: String, port: Int, code: String, name: String): MachineLink {
-        val (connection, hello) = MachineConnection.open(host, port, JSONObject().put("pair", code).put("name", name), "")
+    suspend fun pair(host: String, port: Int, code: String, name: String, pin: String = "", alternate: String? = null): MachineLink {
+        val route = MachineRoute(host, port)
+        var known: MachineRecord? = null
+        val pairing = JSONObject().put("pair", code).put("name", name)
+        val (connection, hello) = MachineConnection.open(host, port, pairing, pin) { seen ->
+            known = links.map { it.record }.singleOrNull { !seen.isNullOrEmpty() && seen == it.pin }
+            if (code.isEmpty()) known?.credentials() ?: throw MachineError("code", "Enter a pairing code for this Machine.")
+            else pairing.put("device", known?.device).put("token", known?.token)
+        }
         connection.close()
-        val device = hello.optJSONObject("device") ?: throw MachineError("invalid_reply", "The Machine sent no device token")
-        val record = MachineRecord(hello.getString("machine"), host, port, device.getString("id"), device.getString("token"),
-            connection.pin)
+        val machine = hello.getString("machine")
+        val previous = links.find { it.record.machine == machine }?.record
+        if (known != null && known?.machine != machine) throw MachineError("identity", "The Machine ID does not match.")
+        if (previous?.pin != null && previous.pin != connection.pin && route !in previous.routes)
+            throw MachineError("certificate", "This address has a different certificate from the paired Machine.")
+        val base = if (code.isEmpty()) requireNotNull(known) else run {
+            val device = hello.optJSONObject("device") ?: throw MachineError("invalid_reply", "The Machine sent no device token")
+            MachineRecord(machine, host, port, device.getString("id"), device.getString("token"), connection.pin)
+        }
+        val routes = (listOf(route) + listOfNotNull(alternate?.let { MachineRoute(it, port) }) +
+            previous?.takeIf { it.pin == connection.pin }?.routes.orEmpty()).distinct()
+        val record = base.copy(host = host, port = port, alternates = routes.drop(1))
         val replaced = links.filter { it.record.machine == record.machine }
         val records = links.filter { it !in replaced }.map { it.record } + record
         withContext(Dispatchers.IO) { store.save(records) }

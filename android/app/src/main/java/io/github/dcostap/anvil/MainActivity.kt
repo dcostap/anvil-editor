@@ -19,6 +19,9 @@ import androidx.compose.ui.focus.focusRequester
 import kotlinx.coroutines.CoroutineScope
 import androidx.compose.ui.platform.Clipboard
 import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -703,6 +706,20 @@ private fun PairScreen(swarm: Swarm, paired: (MachineLink) -> Unit, back: () -> 
     var code by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var pairing by remember { mutableStateOf(false) }
+    var invite by remember { mutableStateOf<PairInvite?>(null) }
+    val scan = rememberLauncherForActivityResult(ScanContract()) { result ->
+        result.contents?.let { text ->
+            val parsed = PairInvite.parse(text)
+            if (parsed == null) error = "This is not an Anvil pairing code."
+            else {
+                invite = parsed
+                host = parsed.host
+                port = parsed.port.toString()
+                code = parsed.code
+                error = null
+            }
+        }
+    }
     val scope = rememberCoroutineScope()
     val portNumber = port.toIntOrNull()?.takeIf { it in 1..65535 }
     Scaffold(
@@ -714,10 +731,13 @@ private fun PairScreen(swarm: Swarm, paired: (MachineLink) -> Unit, back: () -> 
             Modifier.padding(padding).padding(16.dp).fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            OutlinedTextField(host, { host = it.trim() }, label = { Text("Host") }, singleLine = true,
+            if (LocalContext.current.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_CAMERA_ANY))
+                TextButton(enabled = !pairing, onClick = { scan.launch(ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                .setBeepEnabled(false).setBarcodeImageEnabled(false).setPrompt("Scan the code on the PC")) }) { Text("Scan QR code") }
+            OutlinedTextField(host, { host = it.trim(); invite = null }, label = { Text("Host") }, singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                 modifier = Modifier.fillMaxWidth().testTag("host"))
-            OutlinedTextField(port, { port = it.filter(Char::isDigit) }, label = { Text("Port") }, singleLine = true,
+            OutlinedTextField(port, { port = it.filter(Char::isDigit); invite = null }, label = { Text("Port") }, singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 modifier = Modifier.fillMaxWidth().testTag("port"))
             OutlinedTextField(code, { code = it.filter(Char::isDigit).take(6) }, label = { Text("Pairing code") },
@@ -725,13 +745,19 @@ private fun PairScreen(swarm: Swarm, paired: (MachineLink) -> Unit, back: () -> 
                 modifier = Modifier.fillMaxWidth().testTag("code"))
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             Button(
-                enabled = !pairing && host.isNotEmpty() && portNumber != null && code.length == 6,
+                enabled = !pairing && host.isNotEmpty() && portNumber != null && (code.length == 6 || code.isEmpty() && swarm.links.any { !it.record.pin.isNullOrEmpty() }),
                 onClick = {
                     pairing = true
                     error = null
                     scope.launch {
                         try {
-                            paired(swarm.pair(host, portNumber!!, code, Build.MODEL))
+                            val qr = invite
+                            val link = try { swarm.pair(host, portNumber!!, code, Build.MODEL, qr?.pin.orEmpty(), qr?.alternate) }
+                            catch (e: MachineError) {
+                                if (e.code != "offline" || qr?.alternate == null) throw e
+                                swarm.pair(qr.alternate, qr.port, code, Build.MODEL, qr.pin, qr.host)
+                            }
+                            paired(link)
                         } catch (e: MachineError) {
                             error = e.message
                         } catch (e: Exception) {

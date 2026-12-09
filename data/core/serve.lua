@@ -194,17 +194,26 @@ local function pair_device(params)
     return nil, "unauthorized"
   end
   server.pairing = nil
-  local token = net.random_token()
-  local device = {id = net.random_token():sub(1, 16), level = pairing.level, paired = os.time(),
+  -- Only the holder of a regular device token can renew its grant. A name or an address is not proof.
+  local old, index = find_device(params.device)
+  local renew = old and not old.work and not old.machine and not pairing.replace
+    and type(params.token) == "string" and machine.content_version(params.token) == old.token
+  local token = renew and params.token or net.random_token()
+  local device = {id = renew and old.id or net.random_token():sub(1, 16), level = pairing.level, paired = os.time(),
     name = type(params.name) == "string" and params.name ~= "" and params.name:sub(1, MAX_NAME) or "Device",
     token = machine.content_version(token)}
   local devices, reserved = common.merge(server.devices), common.merge(server.reserved)
-  devices[#devices + 1] = device
+  devices[renew and index or #devices + 1] = device
   if pairing.replace then
     device.machine = pairing.replace
     reserved[pairing.replace] = nil
   end
   if not pcall(save_devices, devices, reserved) then return nil, "save_failed" end
+  if renew and old.level ~= device.level then
+    for _, client in ipairs(server.clients) do
+      if client.device == device.id then client.dead = true end
+    end
+  end
   log("Machine server paired device %s with %s access", device.id, device.level)
   return device, token
 end
@@ -634,7 +643,7 @@ local function start_pairing(client, id, params)
   local code = string.format("%06d", tonumber(net.random_token():sub(1, 8), 16) % 1000000)
   server.pairing = {code = code, level = params.level, replace = params.replace, attempts = 0, expires = system.get_time() + PAIRING_TIME}
   log("Machine server started pairing for %s access", params.level)
-  reply(client, id, {result = {code = code, expires_in = PAIRING_TIME}})
+  reply(client, id, {result = {code = code, expires_in = PAIRING_TIME, pin = server.tls:fingerprint()}})
 end
 
 -- `loaded` marks a Project that a desktop Window shows. `activity` is its last activity in Unix seconds.

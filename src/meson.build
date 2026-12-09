@@ -675,6 +675,7 @@ if get_option('net')
     endif
 
     anvil_deps += [mbedtls_dep, mbedx509_dep, tfpsacrypto_dep]
+    anvil_deps += subproject('qrcodegen').get_variable('qr_dep')
 
     anvil_sources += ['api/net.c', 'api/machine.c', 'machine_frame.c', 'machine_tls.c', 'tcp_listeners.c']
     if host_machine.system() == 'windows'

@@ -298,12 +298,18 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
             editing = bitmap to { edited -> link.attach(conversation, Attachment(java.util.UUID.randomUUID().toString(), name, "image/jpeg", encode(edited, false))) }
         }
     }
-    fun takePhoto() {
+    fun launchCamera() {
         val folder = java.io.File(context.cacheDir, "camera").apply { mkdirs() }
         folder.listFiles()?.forEach { it.delete() }
         val uri = FileProvider.getUriForFile(context, context.packageName + ".files", java.io.File(folder, "photo-${System.currentTimeMillis()}.jpg"))
         shot = uri
         try { camera.launch(uri) } catch (_: android.content.ActivityNotFoundException) { actionError = "This phone has no camera app" }
+    }
+    val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
+        if (allowed) launchCamera() else actionError = "Camera access is off"
+    }
+    fun takePhoto() {
+        cameraPermission.launch(android.Manifest.permission.CAMERA)
     }
     // A tap on a staged photo edits it in place.
     fun open(file: Attachment) {

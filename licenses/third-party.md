@@ -4,6 +4,10 @@ Anvil includes the components below. Their licenses apply to those components, n
 
 The Windows standalone executable embeds this document and the license texts. It extracts them to `%LOCALAPPDATA%\Anvil\runtime\<build-id>\data\doc` on first start. Installed builds include them in the documentation folder.
 
+## QR Code generator
+
+Anvil uses Project Nayuki's QR Code generator 1.8.0. See its [MIT license](third-party/qrcodegen.txt).
+
 ## FreeType
 
 Anvil uses FreeType 2.15.0 under the FreeType License, not its alternative GPL license.
