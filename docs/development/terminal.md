@@ -144,7 +144,7 @@ A later Window Close asks again. Project unload uses the Pane Close busy check. 
 
 Shared sessions detach and keep running. Busy or reconnecting sessions still require a choice for all the Project's sessions. Direct mode asks each time.
 
-An ended session is not closed. It revives in its Pane on the next start. The host gets `ANVIL_TERMINAL_END`.
+An ended session is not closed. The host gets `ANVIL_TERMINAL_END`. After the next start, the session waits in its Pane with no host. It revives when its Pane becomes the visible current View, for example after a Sidebar click or Back. A Peek does not revive it. An `agent_send` or `terminal` call revives it and fails, so the caller tries again. This rule applies to every Workspace Terminal whose host ended, and a Snoozed one also waits for its Snooze to end. Run `ui/terminal_revival.lua` after changes.
 
 It stops the shell, but keeps the record, the screen and the Pi report. The session keeps its ID, so its Snooze, seen time and Pi session stay. Older hosts read `END` as a disconnect and keep running.
 

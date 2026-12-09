@@ -493,7 +493,11 @@ function TerminalView:start_session(options)
   end
   -- Only a proven exit or invalid record permits replacement. Other failures prove nothing about the host.
   if record and not session and (transport_error == 1067 or transport_error == 13) then
-    if transport_error == 1067 and self.restore_snooze then self:defer_session(record); return end
+    -- A Workspace Terminal whose host ended revives when its Pane shows, so a start does not run every saved shell.
+    if transport_error == 1067 and (self.restore_snooze or options.restore == "workspace") then
+      self:defer_session(record)
+      return
+    end
     core.log_quiet("Terminal Session %s attach rejected: %s", record.session_id, tostring(start_error))
     native_options.session_id, native_options.host_pid = nil, nil
     native_options.host_creation_time, native_options.pipe_name = nil, nil
@@ -911,8 +915,9 @@ function TerminalView:defer_session(record)
   self.state, self.running = "deferred", false
   self.activity = tonumber(record.activity)
   self.deferred_title = sanitize_title(record.title)
-  require("core.snoozed_panes").wait_for_wake(self)
-  core.log_quiet("Terminal Session %s waits for its Snooze before revival", self.session_id)
+  if self.restore_snooze then require("core.snoozed_panes").wait_for_wake(self) end
+  core.log_quiet("Terminal Session %s waits for %s before revival", self.session_id,
+    self.restore_snooze and "its Snooze" or "its Pane to show")
 end
 
 function TerminalView:resume_deferred_session()
@@ -1492,7 +1497,12 @@ end
 
 function TerminalView:update()
   TerminalView.super.update(self)
-  if not self.session then return end
+  if not self.session then
+    -- A Peek shows the Pane but changes nothing, so only the visible Pane Group revives it.
+    local pane = self.state == "deferred" and panes.pane_for_view(self)
+    if pane and pane.current_view == self and panes.is_visible(pane) then self:resume_deferred_session() end
+    return
+  end
   self:sync_colors()
   if self.selection_start then self:apply_selection_drag() end
 
