@@ -741,6 +741,10 @@ The connection that lets a coding agent work with Anvil's Projects, Panes and Te
 An agent's done or failed Agent Status, or a terminal bell, that came after the user last looked at its Terminal Session. The user looks at a Terminal Session when its Tab is the active Tab of a Selected Project.
 _Avoid_: notification, unseen result, badge
 
+**Followed Session**:
+A Pi session that the Companion follows with notifications: an ongoing notification shows its Agent Status, and an alert tells each new result or question. The user turns it on with Notify me.
+_Avoid_: pinned session, watched session
+
 **Attention Pill**:
 A mark at the top or bottom edge of a Project Sidebar list. It counts the Terminals that need the user, such as an Unread Result or an agent that waits for an answer, in rows that the list's scroll hides past that edge. A click on it scrolls to the nearest of them.
 _Avoid_: off-screen indicator, scroll badge

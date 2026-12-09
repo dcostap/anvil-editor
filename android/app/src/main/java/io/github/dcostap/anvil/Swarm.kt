@@ -16,6 +16,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.snapshots.Snapshot
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
@@ -36,6 +37,8 @@ import org.json.JSONObject
 import java.util.UUID
 
 private const val QUIET = 4000L
+// While the app does not show, only the Followed Sessions use the connection, so a ping each minute is enough.
+private const val HIDDEN_QUIET = 60_000L
 
 sealed interface LinkState {
     data object Connecting : LinkState
@@ -87,9 +90,11 @@ class ChatState {
 
 // `snapshot` keeps the last list of Projects between app starts. `problem` names a reason, such as Tailscale being off,
 // why the phone cannot reach a host now, so the link says it at once and does not wait for a timeout.
+// `visible` tells whether the app shows. While it does not, home's list stops and a quiet connection pings less often.
 class MachineLink(
     val record: MachineRecord, private val scope: CoroutineScope, private val snapshot: java.io.File? = null,
-    private val problem: (String) -> String? = { null }, private val online: suspend (MachineLink) -> Unit,
+    private val problem: (String) -> String? = { null }, private val visible: () -> Boolean = { true },
+    private val online: suspend (MachineLink) -> Unit,
 ) {
     var state by mutableStateOf<LinkState>(LinkState.Connecting)
         private set
@@ -119,7 +124,10 @@ class MachineLink(
         if (watchers++ > 0) return
         watching = scope.launch {
             while (true) {
-                if (state != LinkState.Online) { listError = null; snapshotFlow { state }.first { it == LinkState.Online } }
+                if (state != LinkState.Online || !visible()) {
+                    listError = null
+                    snapshotFlow { state == LinkState.Online && visible() }.first { it }
+                }
                 try {
                     projects = overview()
                     listError = null
@@ -417,7 +425,7 @@ class MachineLink(
     private suspend fun watch(opened: MachineConnection) {
         while (true) {
             delay(QUIET)
-            if (SystemClock.elapsedRealtime() - maxOf(opened.heard, opened.wrote) < QUIET) continue
+            if (SystemClock.elapsedRealtime() - maxOf(opened.heard, opened.wrote) < (if (visible()) QUIET else HIDDEN_QUIET)) continue
             if (opened.writing || !alive(opened, QUIET)) { opened.close(); return }
         }
     }
@@ -492,7 +500,7 @@ class MachineLink(
     }
 }
 
-private fun terminalsOf(list: JSONArray?) = (0 until (list?.length() ?: 0)).map { Terminal.from(list!!.getJSONObject(it)) }
+internal fun terminalsOf(list: JSONArray?) = (0 until (list?.length() ?: 0)).map { Terminal.from(list!!.getJSONObject(it)) }
 
 // Projects from `projects.list` items with their `sessions`.
 private fun projectsOf(items: JSONArray) = (0 until items.length()).map { i ->
@@ -553,19 +561,81 @@ data class Terminal(
 // Text and files that another app shared with Anvil, until the user picks a Pi session for them.
 class Shared(val text: String, val attachments: List<Attachment>)
 
-// All paired Machines and their open notes. The connections run between `start` and `stop`, while the app shows.
-class Swarm(private val context: Context) {
+// All paired Machines, their open notes and the Followed Sessions, for the whole app process. The connections run
+// while the app shows (between `start` and `stop`), and the connections of Machines with Followed Sessions also run
+// while it is in the background.
+class Swarm private constructor(private val context: Context) {
     private val store = MachineStore(context)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private var started = false
+    // Whether the app shows.
+    var foreground by mutableStateOf(false)
+        private set
     private var stopping: Job? = null
     val notes = Notes(RecoveryStore(context), scope)
     val links = mutableStateListOf<MachineLink>().apply { addAll(store.load().map { link(it) }) }
     var shared by mutableStateOf<Shared?>(null)
+    // The Follow key of the conversation that the app shows, and a Followed Session whose notification the user tapped.
+    var viewing by mutableStateOf<String?>(null)
+    var opening by mutableStateOf<Follow?>(null)
 
     // A Machine that comes online gets the recovered text of its notes.
     private fun link(record: MachineRecord) = MachineLink(record, scope,
-        java.io.File(context.filesDir, "projects-" + record.machine + ".json"), { context.networkProblem(it) }) { notes.resume(it) }
+        java.io.File(context.filesDir, "projects-" + record.machine + ".json"), { context.networkProblem(it) }, { foreground }) { notes.resume(it) }
+
+    init {
+        // Compose sends state changes to `snapshotFlow` only while a window shows. The Followed Sessions also need
+        // them in the background.
+        val applying = java.util.concurrent.atomic.AtomicBoolean(false)
+        val main = android.os.Handler(android.os.Looper.getMainLooper())
+        Snapshot.registerGlobalWriteObserver {
+            if (applying.compareAndSet(false, true)) main.post { applying.set(false); Snapshot.sendApplyNotifications() }
+        }
+    }
+
+    companion object {
+        @Volatile private var instance: Swarm? = null
+        fun of(context: Context): Swarm = instance ?: synchronized(this) {
+            instance ?: Swarm(context.applicationContext).also { instance = it }
+        }
+    }
+
+    // Reads the paired Machines again, as when the app's window starts again after a test changed them.
+    fun reload() {
+        val records = store.load()
+        for (link in links.filter { it.record !in records }) { link.stop(); links.remove(link) }
+        for (record in records) if (links.none { it.record == record }) links.add(link(record))
+        links.sortBy { records.indexOf(it.record) }
+        connect()
+    }
+
+    private val followStore = FollowStore(context)
+    val follows = mutableStateListOf<Follow>().apply { addAll(followStore.load()) }
+
+    fun followed(machine: String, terminal: String) = follows.any { it.machine == machine && it.terminal == terminal }
+
+    // Follows the session with notifications. Its outcome now is no news.
+    fun follow(link: MachineLink, project: Project, terminal: Terminal) {
+        if (followed(link.record.machine, terminal.id)) return
+        follows.add(Follow(link.record.machine, project.path, terminal.id, terminal.displayTitle, terminal.outcome()))
+        followStore.save(follows)
+        connect()
+    }
+
+    // Stops following the Machine's session `terminal`, or all its sessions in `project`.
+    fun unfollow(machine: String, terminal: String? = null, project: String? = null) {
+        if (!follows.removeAll { it.machine == machine && (terminal == null || it.terminal == terminal) &&
+                (project == null || it.project == project) }) return
+        followStore.save(follows)
+        connect()
+    }
+
+    // The user heard about the session's outcome, or saw it.
+    fun told(key: String, outcome: Outcome?) {
+        val index = follows.indexOfFirst { it.key == key }
+        if (index < 0 || follows[index].told == outcome) return
+        follows[index] = follows[index].copy(told = outcome)
+        followStore.save(follows)
+    }
 
     // A new or changed network, such as Tailscale turning on, can reach the Machines now.
     private val network = object : ConnectivityManager.NetworkCallback() {
@@ -575,37 +645,39 @@ class Swarm(private val context: Context) {
     private var watching = false
 
     fun start() {
-        if (!watching) try {
+        foreground = true
+        stopping?.cancel()
+        connect()
+        links.forEach { it.check() }
+    }
+
+    // Connects the Machines that the app shows or that have Followed Sessions, and disconnects the others. The
+    // service of the Followed Sessions runs while there are any.
+    fun connect() {
+        val wanted = links.filter { link -> foreground || follows.any { it.machine == link.record.machine } }
+        for (link in links) if (link in wanted) link.start() else link.stop()
+        if (wanted.isNotEmpty() && !watching) try {
             context.getSystemService(ConnectivityManager::class.java)?.registerDefaultNetworkCallback(network)
             watching = true
         } catch (_: Exception) {}
-        started = true
-        stopping?.cancel()
-        links.forEach { it.start(); it.check() }
+        if (wanted.isEmpty() && watching) try {
+            context.getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(network)
+        } catch (_: Exception) {}
+        if (wanted.isEmpty()) watching = false
+        if (follows.isNotEmpty() && foreground) FollowService.start(context)
     }
 
     // Unsaved notes get up to 5 seconds to save before the connections close. A save that does not finish keeps its
     // recovery record, so it saves on the next start.
     fun stop() {
-        started = false
+        foreground = false
         stopping = scope.launch {
             try {
                 withTimeoutOrNull(5000) { notes.flush() }
             } finally {
-                if (!started) disconnect()
+                if (!foreground) connect()
             }
         }
-    }
-
-    private fun disconnect() {
-        links.forEach { it.stop() }
-        if (watching) try { context.getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(network) } catch (_: Exception) {}
-        watching = false
-    }
-
-    fun close() {
-        disconnect()
-        scope.cancel()
     }
 
     // Pairs this phone with the Machine at `host:port` through its pairing code. Pairing the same Machine again
@@ -627,7 +699,7 @@ class Swarm(private val context: Context) {
         val link = link(record)
         links.add(link)
         notes.rebind(link)
-        if (started) link.start()
+        connect()
         return link
     }
 }

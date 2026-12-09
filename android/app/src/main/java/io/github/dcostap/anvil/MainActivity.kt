@@ -14,6 +14,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.ui.graphics.graphicsLayer
 import kotlinx.coroutines.CoroutineStart
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import kotlinx.coroutines.CoroutineScope
@@ -124,7 +125,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        swarm = Swarm(this)
+        swarm = Swarm.of(this)
+        swarm.reload()
         if (savedInstanceState == null) receive(intent)
         setContent {
             MaterialTheme(colorScheme = if (isSystemInDarkTheme()) DarkColors else LightColors) {
@@ -139,8 +141,15 @@ class MainActivity : ComponentActivity() {
     }
 
     // Another app shared text, photos or files. They wait on home until the user picks a Pi session.
+    // A tap on a Followed Session's notification opens its conversation.
     internal fun receive(intent: Intent?) {
         val action = intent?.action
+        if (action == FollowService.ACTION_OPEN) {
+            val (machine, project, terminal) = intent.data?.pathSegments?.takeIf { it.size == 3 } ?: return
+            swarm.opening = swarm.follows.firstOrNull { it.machine == machine && it.terminal == terminal }
+                ?: Follow(machine, project, terminal, "Pi", null)
+            return
+        }
         if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return
         val uris = if (action == Intent.ACTION_SEND_MULTIPLE) IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
             else listOfNotNull(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java))
@@ -158,7 +167,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    // The connections run only while the app shows.
+    // The connections run while the app shows, and for the Followed Sessions.
     override fun onStart() {
         super.onStart()
         swarm.start()
@@ -169,10 +178,6 @@ class MainActivity : ComponentActivity() {
         super.onStop()
     }
 
-    override fun onDestroy() {
-        swarm.close()
-        super.onDestroy()
-    }
 }
 
 // Neutral greys with one blue, the same in both themes. Material's defaults tint every surface purple.
@@ -251,6 +256,22 @@ private fun Companion(swarm: Swarm) {
         if (swarm.shared != null && stack.size > 1) stack.removeRange(1, stack.size)
     }
     val shown = stack.last()
+    // The conversation that shows is seen, so its Followed Session gives no alert.
+    val viewing = (shown as? Screen.Chat)?.let { "${it.link.record.machine}/${it.terminal.id}" }
+    SideEffect { swarm.viewing = viewing }
+    // A tap on a Followed Session's notification opens its conversation over home.
+    LaunchedEffect(swarm.opening) {
+        val follow = swarm.opening ?: return@LaunchedEffect
+        swarm.opening = null
+        val link = swarm.links.firstOrNull { it.record.machine == follow.machine } ?: return@LaunchedEffect
+        if (stack.size > 1) stack.removeRange(1, stack.size)
+        if (link.level != "full") return@LaunchedEffect
+        val project = link.projects?.firstOrNull { it.path == follow.project } ?: Project(follow.project, false, emptyList())
+        val terminal = project.terminals.firstOrNull { it.id == follow.terminal } ?: Terminal(id = follow.terminal,
+            title = follow.title, busy = null, agentState = "", agentMessage = "", agentStep = "", agentModel = "", agentSince = 0,
+            isPi = true, activity = 0, commandStarted = 0, commandFinished = 0, commandExit = 0)
+        open(Screen.Chat(link, project, terminal))
+    }
     var folds by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     // Home keeps its Machine tab and the scroll position of each Machine's list while other screens show.
     var machine by rememberSaveable { mutableStateOf("") }
@@ -429,8 +450,8 @@ private fun MachinesScreen(swarm: Swarm, folds: List<String>, toggle: (String) -
                                 if (ageId !in folds && !searching) continue
                             }
                             items(terminals, key = { "terminal:$id/${it.id}" }) { terminal ->
-                                TerminalRow(terminal, now, selected == (link to terminal.id), listMotion(),
-                                    { menu = Menu(link, project, terminal) }) { open(link, project, terminal) }
+                                TerminalRow(terminal, now, selected == (link to terminal.id), swarm.followed(link.record.machine, terminal.id),
+                                    listMotion(), { menu = Menu(link, project, terminal) }) { open(link, project, terminal) }
                             }
                         }
                     }
@@ -498,6 +519,8 @@ private class SessionActions(val scope: CoroutineScope, val clipboard: Clipboard
 
 @Composable
 private fun SessionMenuSheet(shown: Menu, actions: SessionActions, now: Long, change: (Menu?) -> Unit) {
+    val context = LocalContext.current
+    val swarm = remember { Swarm.of(context) }
     with(actions) {
         val (link, project, terminal) = shown
         val full = link.level == "full"
@@ -522,6 +545,18 @@ private fun SessionMenuSheet(shown: Menu, actions: SessionActions, now: Long, ch
                 if (terminal.isPi && !shown.opened) add(MenuItem("Open", R.drawable.ic_chat) { open(link, project, terminal) })
                 add(MenuItem("Terminal", R.drawable.ic_code) { openTerminal(link, project, terminal) })
                 if (terminal.isPi && full && terminal.working) add(MenuItem("Stop", R.drawable.ic_stop) { stop(link, project, terminal) })
+                if (terminal.isPi) {
+                    if (swarm.followed(link.record.machine, terminal.id)) add(MenuItem("Stop notifying", R.drawable.ic_notify_off) {
+                        swarm.unfollow(link.record.machine, terminal.id)
+                    })
+                    else add(MenuItem("Notify me", R.drawable.ic_notify) {
+                        // Without the permission, Android hides the notifications, but the session is still followed.
+                        if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+                            android.content.pm.PackageManager.PERMISSION_GRANTED)
+                            (context as? android.app.Activity)?.requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1)
+                        swarm.follow(link, project, terminal)
+                    })
+                }
                 if (full && "terminal.snooze" in link.features) {
                     add(MenuItem("Snooze", R.drawable.ic_snooze, keep = true) { change(shown.copy(snoozing = true)) })
                     if (terminal.snoozedUntil > now) add(MenuItem("Remove Snooze", R.drawable.ic_snooze) { snooze(link, project, terminal, null) })
@@ -808,7 +843,8 @@ private fun ProjectBadge(project: Project, size: androidx.compose.ui.unit.Dp) {
 }
 
 @Composable
-private fun TerminalRow(terminal: Terminal, now: Long, selected: Boolean, modifier: Modifier, longClick: () -> Unit, open: () -> Unit) {
+private fun TerminalRow(terminal: Terminal, now: Long, selected: Boolean, followed: Boolean, modifier: Modifier, longClick: () -> Unit,
+    open: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val mark = terminal.mark
     // The open session's fill fades in and out.
@@ -834,6 +870,8 @@ private fun TerminalRow(terminal: Terminal, now: Long, selected: Boolean, modifi
                 timestamp?.let { Text(it, fontSize = 13.sp, lineHeight = 18.sp, color = colors.onSurfaceVariant) }
             }
         }
+        if (followed) Icon(painterResource(R.drawable.ic_notify), "Notifies", Modifier.padding(top = 3.dp).size(14.dp),
+            tint = colors.onSurfaceVariant)
     }
 }
 
@@ -844,7 +882,7 @@ private fun RowTitle(title: String, color: Color) {
 }
 
 // The mark of a Pi session's model maker, or null for another Terminal Session.
-private val Terminal.mark: Int? get() = when {
+internal val Terminal.mark: Int? get() = when {
     !isPi -> null
     agentModel.contains("gpt", true) -> R.drawable.agent_openai
     agentModel.contains("claude", true) || agentModel.contains("fable", true) -> R.drawable.agent_claude
@@ -877,7 +915,8 @@ private fun ChatActions(link: MachineLink, project: Project, terminal: Terminal,
     menu?.let { SessionMenuSheet(it, actions, now) { next -> menu = next } }
 }
 
-internal val Terminal.working: Boolean get() = agentState == "working" || (agentState.isEmpty() && agentStep.isNotEmpty())
+// As on the desktop, a step means work, such as Pi that waits for its subagents after its turn. A question does not.
+internal val Terminal.working: Boolean get() = agentState != "blocked" && (agentState == "working" || agentStep.isNotEmpty())
 
 // The long-press menu of a Project, or of one of its Terminal Sessions. `opened` is the menu of the open conversation.
 private data class Menu(val link: MachineLink, val project: Project, val terminal: Terminal? = null, val snoozing: Boolean = false,
@@ -912,7 +951,7 @@ internal val Terminal.displayTitle: String get() {
     return name.ifEmpty { "Pi" }
 }
 
-private enum class Tone { Normal, Warn, Error, Result }
+internal enum class Tone { Normal, Warn, Error, Result }
 
 @Composable
 private fun toneColor(tone: Tone): Color = when (tone) {
@@ -924,8 +963,9 @@ private fun toneColor(tone: Tone): Color = when (tone) {
 
 // What the Terminal's agent does, as the desktop Sidebar's agent line says it. Without an agent, a running command
 // shows as Running. Returns null when there is nothing to say.
-private fun Terminal.status(): kotlin.Pair<String, Tone>? {
+internal fun Terminal.status(): kotlin.Pair<String, Tone>? {
     val state = agentState.ifEmpty { if (agentStep.isNotEmpty()) "working" else "" }
+    if (agentStep.isNotBlank() && state != "blocked") return agentStep to Tone.Normal
     return when (state) {
         "blocked" -> (if (agentMessage.isBlank()) "Needs you" else "Needs you: $agentMessage") to Tone.Warn
         "working" -> agentStep.ifBlank { "Working" } to Tone.Normal

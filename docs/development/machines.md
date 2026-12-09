@@ -402,7 +402,7 @@ A long press opens a menu, as a right click does in the desktop Sidebar. A Proje
 
 As on the desktop, the pairing uses TLS and saves the SHA-256 fingerprint of the Machine's certificate as `pin`. Later connections use TLS and accept only that certificate (`Pinning` in `MachineConnection.kt`), so a wrong certificate fails the handshake before the phone sends its token. The error is "The Machine at <host> has another certificate. Pair it again." A record without a pin, from before TLS pairing, connects without TLS until the user pairs again. `close` closes the plain socket under TLS, because the TLS close message is network work that Android refuses on the main thread; the reader thread then frees the TLS socket. The test "pairs and shows a waiting agent in its Project" in `companion/machines.lua` checks that the phone pins the server's certificate and refuses another one.
 
-The device token is encrypted with an AES/GCM key in Android Keystore. Backups and device transfers leave out `machines.json`, because the key does not go with them. A record that the phone cannot read is left out, and the user pairs that Machine again. Pairing the same Machine again replaces its record, and its open notes use the new connection. The home screen uses the desktop Sidebar's Agent Status, such as "Needs you: Approve the edit".
+The device token is encrypted with an AES/GCM key in Android Keystore. Backups and device transfers leave out `machines.json`, because the key does not go with them. A record that the phone cannot read is left out, and the user pairs that Machine again. Pairing the same Machine again replaces its record, and its open notes use the new connection. The home screen uses the desktop Sidebar's Agent Status, such as "Needs you: Approve the edit". As on the desktop, a Pi with a step counts as working, also after its turn: Pi can wait for its subagents (see [Pi status](terminal.md#pi-status-and-model-icons)).
 
 On a short window, such as a phone in landscape, top bars are lower. A new screen comes in from the right. Back, and Android's predictive back swipe, move it out to the right, and the screen before it shows behind it during the swipe.
 
@@ -441,6 +441,16 @@ A save whose answer was lost compares the file's version with the SHA-256 of the
 A clean open note checks `files.stat` every 2 seconds and reads the file again when it changed. Without Full access, notes are read only. Wikilinks do not open notes yet.
 
 The frames use the desktop's codec, `src/machine_frame.c`, through the JNI binding `machine_frames.c`. CMake compiles it from `src/` and copies no files. Kotlin owns the socket, the JSON and the screens.
+
+### Followed Sessions
+
+Notify me in a Pi session's menu makes it a Followed Session; Stop notifying ends it. Its home row shows a bell. `Swarm` belongs to the app process (`Swarm.of`), not to the Activity. A Machine stays connected while the app shows or while it has a Followed Session. While the app does not show, home stops its list and a quiet connection pings once a minute. `Swarm` sends Compose state changes itself, because `snapshotFlow` gets none without a window.
+
+`FollowService` is a `specialUse` foreground service. It runs while any session is followed, and the app starts it while it shows, because Android refuses a start from the background. For each Project with a Followed Session, it lists the sessions with `terminal.list`, then waits for each change with `known` and `wait`. A Machine without `terminal.list.wait` gets a list every 5 seconds. Each Followed Session has a silent ongoing notification with home's title, step or status, and time. While Pi works, Android counts the time itself. The Project shows below, or "Reconnecting". The first session's notification is the service's own. A tap opens the conversation, and a swipe stops following the session. Notifications change at most once a second.
+
+When Pi finishes, fails or asks (done, error or blocked), an alert in the high-importance channel tells it: Pi's last answer from `agent_transcript`, with Full control, or the error or question. An outcome is the state and its `agent_since`, so each turn tells once, also when the phone did not see it work. It tells only after the outcome held for 10 seconds (`Settle`), so a gap between two runs, such as a session move, tells nothing. A partial wake lock keeps the phone awake for that time. The open conversation is seen: its outcome is no news. A new run removes the alert. `follows.json` keeps each session with its last told outcome. A session that ends, or a Project that the Machine no longer serves, stops being followed.
+
+A foreground service keeps its network and wake locks in Doze (`NetworkPolicyManager.FOREGROUND_THRESHOLD_STATE`, `PowerManagerService.setWakeLockDisabledStateLocked`). Some phone makers stop it anyway; the user can then turn off battery optimization for Anvil. After the user stops the app in Android's Task Manager, or after a reboot, following continues when the app opens. Run `./gradlew testDebugUnitTest` for `SettleTest`, and `MachinesTest#notifiesWhenAFollowedPiFinishes` on the emulator.
 
 ### Companion Terminals
 

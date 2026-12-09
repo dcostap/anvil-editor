@@ -937,6 +937,59 @@ class MachinesTest {
         } catch (e: Exception) { throw AssertionError("The Terminal shows:\n${view.screenText()}") }
     }
 
+    // A Followed Session shows its step in a notification, and tells Pi's answer once the result held for the grace time.
+    // A result that a new run ends within that time tells nothing. Here the test answers each wait for a change.
+    @Test
+    fun notifiesWhenAFollowedPiFinishes() = fakeMachine {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        if (android.os.Build.VERSION.SDK_INT >= 33)
+            instrumentation.uiAutomation.grantRuntimePermission(context.packageName, android.Manifest.permission.POST_NOTIFICATIONS)
+        val notifications = context.getSystemService(android.app.NotificationManager::class.java)
+        notifications.cancelAll()
+        fun shown() = notifications.activeNotifications.map { it.notification.extras.let { extras ->
+            "${extras.getCharSequence(android.app.Notification.EXTRA_TITLE)}: ${extras.getCharSequence(android.app.Notification.EXTRA_TEXT)}" } }
+        // Android ignores a notification whose time is long past, so the times are recent.
+        val now = System.currentTimeMillis() / 1000
+        fun sessions(state: String, since: Long, step: String = "") = "[{\"id\":\"t1\",\"title\":\"π - Plant roses\"," +
+            "\"agent_app\":\"pi\",\"agent_state\":\"$state\",\"agent_since\":$since,\"agent_step\":\"$step\"}]"
+        fun list(revision: Int, state: String, since: Long, step: String = "") =
+            "{\"revision\":$revision,\"sessions\":${sessions(state, since, step)}}"
+        // Home gets the sessions with the Projects, so each `terminal.list` comes from the Followed Session.
+        repeated["projects.list"] = "{\"projects\":[{\"path\":\"Garden\",\"sessions\":${sessions("working", now - 60, "bash: dig")}}]}"
+        repeated["agent_transcript"] = "{}"
+        repeatedBytes["agent_transcript"] = "{\"instance\":\"i1\",\"messages\":[{\"id\":\"e1\",\"role\":\"assistant\"," +
+            "\"text\":\"The roses are planted.\"}]}"
+        reply(request("hello"), "{\"level\":\"full\",\"features\":[\"terminal.list\",\"terminal.list.wait\"]}")
+        rule.waitUntil(20_000) { rule.onAllNodes(hasText("π - Plant roses")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("π - Plant roses").performTouchInput { longClick() }
+        rule.onNodeWithText("Notify me").performClick()
+        try {
+            reply(request("terminal.list"), list(1, "working", now - 60, "bash: dig"))
+            assertEquals(false, params.optBoolean("wait"))
+            rule.waitUntil(20_000) { "Plant roses: bash: dig" in shown() }
+            rule.onNodeWithContentDescription("Notifies").assertExists()
+            // Pi looks done for 3 seconds, then works again.
+            reply(request("terminal.list"), list(2, "done", now - 30))
+            assertEquals(1, params.getInt("known"))
+            assertEquals(true, params.getBoolean("wait"))
+            val next = request("terminal.list")
+            Thread.sleep(3000)
+            reply(next, list(3, "working", now - 27, "bash: water"))
+            val last = request("terminal.list")
+            Thread.sleep(9000)
+            assertEquals(listOf("Plant roses: bash: water"), shown())
+            reply(last, list(4, "done", now))
+            rule.waitUntil(30_000) { "Plant roses: The roses are planted." in shown() }
+            org.junit.Assert.assertTrue(shown().toString(), "Plant roses: Done" in shown())
+        } finally {
+            rule.onNodeWithText("π - Plant roses").performTouchInput { longClick() }
+            rule.onNodeWithText("Stop notifying").performClick()
+        }
+        rule.waitUntil(10_000) { "Plant roses: Done" !in shown() }
+        notifications.cancelAll()
+    }
+
     private fun terminalViews(): List<TerminalView> {
         val found = mutableListOf<TerminalView>()
         fun walk(view: android.view.View) {
