@@ -351,6 +351,24 @@ test.describe("Machine server", function()
     file:close()
   end)
 
+  test.it("changes a paired phone's grant without adding a device", function(context)
+    local device, first = pair(context, "full", "Phone")
+    local local_owner = owner(context)
+    local code = call(local_owner, "pairing.start", {level = "view"}).result.code
+    local client = connect(context.discovery)
+    local hello = call(client, "hello", {protocol = 1, pair = code, device = device.id, token = device.token, name = "Phone"}).result
+    test.equal(hello.level, "view")
+    test.equal(hello.device.id, device.id)
+    test.equal(hello.device.token, device.token)
+    test.equal(#call(local_owner, "devices.list", {}).result.devices, 1)
+    test.is_nil(call(first, "devices.list", {}))
+    test.equal(call(client, "devices.list", {}).error.code, "forbidden")
+    local other = pair(context, "full", "Phone")
+    test.not_equal(other.id, device.id)
+    test.equal(#call(local_owner, "devices.list", {}).result.devices, 2)
+    first.socket:close(); client.socket:close(); local_owner.socket:close()
+  end)
+
   test.it("ends a pairing code after five wrong attempts", function(context)
     local code = call(owner(context), "pairing.start", {level = "full"}).result.code
     local wrong = code == "000000" and "111111" or "000000"

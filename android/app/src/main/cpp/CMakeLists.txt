@@ -42,6 +42,7 @@ add_grammar(ts-markdown-inline "${SUBPROJECTS}/tree-sitter-markdown/tree-sitter-
 # libghostty-vt from the desktop's Ghostty subproject, with its revision and patches, so the phone reads the
 # host's snapshots with the same codec. Zig 0.17.0 builds it; `scripts/ensure-zig.sh` installs it. Anvil's patch
 # `ghostty-android-libc.patch` links it with libc, so its weak libc stubs do not replace bionic's functions.
+# One Zig job keeps the peak memory low enough for a 16 GB PC.
 if(DEFINED ENV{ANVIL_ZIG})
   set(ZIG "$ENV{ANVIL_ZIG}")
 else()
@@ -62,7 +63,7 @@ set(GHOSTTY_PREFIX "${CMAKE_CURRENT_BINARY_DIR}/ghostty-vt")
 set(GHOSTTY_LIBRARY "${GHOSTTY_PREFIX}/lib/libghostty-vt.a")
 add_custom_command(OUTPUT "${GHOSTTY_LIBRARY}"
   COMMAND "${CMAKE_COMMAND}" -E env "ANDROID_NDK_HOME=${ANDROID_NDK}"
-    "${ZIG}" build -Demit-lib-vt=true -Dsimd=false -Doptimize=ReleaseFast "-Dtarget=${ZIG_TARGET}"
+    "${ZIG}" build -j1 -Demit-lib-vt=true -Dsimd=false -Doptimize=ReleaseFast "-Dtarget=${ZIG_TARGET}"
     -p "${GHOSTTY_PREFIX}"
   WORKING_DIRECTORY "${GHOSTTY}"
   DEPENDS "${SUBPROJECTS}/.anvil-wrap-state/ghostty" "${SUBPROJECTS}/ghostty.wrap" "${GHOSTTY}/src/build/GhosttyZig.zig"

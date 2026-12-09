@@ -31,6 +31,8 @@ local take_prepared_session
 local PADDING = 6
 local PASTE_CONFIRM_CHARACTERS = 5000
 local LINK_TOOLTIP_DELAY = 0.4
+-- How long a reconnect lasts before the View and its Tab say so. A local attach at startup takes less.
+local RECONNECT_NOTICE_DELAY = 1
 
 function M.cleanup_records(id)
   if PLATFORM ~= "Windows" then return end
@@ -493,7 +495,11 @@ function TerminalView:start_session(options)
   end
   -- Only a proven exit or invalid record permits replacement. Other failures prove nothing about the host.
   if record and not session and (transport_error == 1067 or transport_error == 13) then
-    if transport_error == 1067 and self.restore_snooze then self:defer_session(record); return end
+    -- A Workspace Terminal whose host ended revives when its Pane shows, so a start does not run every saved shell.
+    if transport_error == 1067 and (self.restore_snooze or options.restore == "workspace") then
+      self:defer_session(record)
+      return
+    end
     core.log_quiet("Terminal Session %s attach rejected: %s", record.session_id, tostring(start_error))
     native_options.session_id, native_options.host_pid = nil, nil
     native_options.host_creation_time, native_options.pipe_name = nil, nil
@@ -911,8 +917,9 @@ function TerminalView:defer_session(record)
   self.state, self.running = "deferred", false
   self.activity = tonumber(record.activity)
   self.deferred_title = sanitize_title(record.title)
-  require("core.snoozed_panes").wait_for_wake(self)
-  core.log_quiet("Terminal Session %s waits for its Snooze before revival", self.session_id)
+  if self.restore_snooze then require("core.snoozed_panes").wait_for_wake(self) end
+  core.log_quiet("Terminal Session %s waits for %s before revival", self.session_id,
+    self.restore_snooze and "its Snooze" or "its Pane to show")
 end
 
 function TerminalView:resume_deferred_session()
@@ -974,6 +981,33 @@ function TerminalView:new_remote_session(options, id, restore)
   if host then self.remote.on_finish = function() release_host(host) end end
   core.log_quiet("Terminal session %d connects through its Machine: id=%s", self.log_id, tostring(id))
   return session
+end
+
+-- What the View says while it waits for its host or Machine, or nil. The session drops input until it attaches
+-- again, so the View must not look live.
+function TerminalView:connection_notice()
+  local since = self.reconnecting_since
+  if self.state ~= "reconnecting" or not since or system.get_time() - since < RECONNECT_NOTICE_DELAY then
+    return nil
+  end
+  local client = self.remote and self.remote.client
+  if not client then return "Reconnecting" end
+  local tag = machine_project.tag(client.machine or self.host or machine_project.parse(machine_project.current))
+  -- The View draws the notice in each frame. Keep one string for each Machine name.
+  if self.notice_tag ~= tag then self.notice_tag, self.notice_text = tag, "Reconnecting to " .. tag end
+  return self.notice_text
+end
+
+-- Dims the last screen and shows the notice in its middle.
+function TerminalView:draw_connection_notice(notice, background)
+  local x, y, w, h = self.position.x, self.position.y, self.size.x, self.size.y
+  local veil = self.notice_veil or {}
+  self.notice_veil = veil
+  veil[1], veil[2], veil[3], veil[4] = background[1], background[2], background[3], 210
+  renderer.draw_rect(x, y, w, h, veil)
+  local font = style.font
+  renderer.draw_text(font, notice, x + math.floor((w - font:get_width(notice)) / 2),
+    y + math.floor((h - font:get_height()) / 2), style.text)
 end
 
 -- The Machine has no such session, or it did not start the shell.
@@ -1331,6 +1365,7 @@ function TerminalView:service_session(include_rows)
     perf_detail("terminal_native_update_ms", (system.get_time() - update_started) * 1000)
   end
   local state_changed = self:apply_status(status)
+  self.reconnecting_since = self.state == "reconnecting" and (self.reconnecting_since or system.get_time()) or nil
   if self.remote and self.remote.error and status.kind == "reconnecting" then
     self:end_remote_session(status)
     return true
@@ -1492,7 +1527,12 @@ end
 
 function TerminalView:update()
   TerminalView.super.update(self)
-  if not self.session then return end
+  if not self.session then
+    -- A Peek shows the Pane but changes nothing, so only the visible Pane Group revives it.
+    local pane = self.state == "deferred" and panes.pane_for_view(self)
+    if pane and pane.current_view == self and panes.is_visible(pane) then self:resume_deferred_session() end
+    return
+  end
   self:sync_colors()
   if self.selection_start then self:apply_selection_drag() end
 
@@ -1954,6 +1994,8 @@ function TerminalView:draw()
     draw_composition_foreground(self, x, y)
     ime.set_location(x, y, width, self.cell_height)
   end
+  local notice = self:connection_notice()
+  if notice then self:draw_connection_notice(notice, background) end
   self:draw_scrollbar()
   self.find:draw_marks()
   self.find:draw_card()

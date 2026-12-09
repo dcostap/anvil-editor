@@ -385,6 +385,37 @@ test.describe("Terminal on a Machine", function()
     end,"The first real layout did not resize the restored screen")
   end)
 
+  test.it("says that it reconnects while its Machine is away, in the View and its Tab", function(context)
+    local tab = require "core.tab"
+    local view = open(context, {})
+    wait_text(view, "ANVIL_ECHO_READY:project")
+    local pane = panes.create {factory = function() return view end}
+    test.is_nil(view:connection_notice())
+    test.is_nil(tab.describe(pane).terminal.notice)
+
+    machine_server.stop(context.server)
+    wait_until(view, function() return view:connection_notice() end, "The View does not say that it reconnects")
+    test.ok(view:connection_notice():find("Reconnecting", 1, true))
+    test.equal(tab.describe(pane).terminal.notice, view:connection_notice())
+    -- The test has no window. Record the text that the View draws.
+    local drawn, saved = {}, {}
+    for _, name in ipairs {"draw_text", "draw_text_known_bounds", "draw_text_cells", "draw_rect", "draw_rounded_rect"} do
+      saved[name], renderer[name] = renderer[name], function() end
+    end
+    renderer.draw_text = function(_, text) drawn[text] = true end
+    local ok, err = pcall(view.draw, view)
+    for name, fn in pairs(saved) do renderer[name] = fn end
+    assert(ok, err)
+    test.ok(drawn[view:connection_notice()], "The View does not show the notice")
+
+    context.server = machine_server.start(context.user, { context.project })
+    wait_until(view, function() return view.state == "running" end, "The View did not attach again")
+    test.is_nil(view:connection_notice())
+    test.is_nil(tab.describe(pane).terminal.notice)
+    test.ok(view:write_input("back\r"))
+    wait_text(view, "ECHO:back")
+  end)
+
   test.it("types the path of a copy on the Machine for a dropped file", function(context)
     local view = open(context, {})
     wait_text(view, "ANVIL_ECHO_READY:project")

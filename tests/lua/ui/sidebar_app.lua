@@ -93,6 +93,29 @@ test.describe("Sidebar application display scale", function()
   end)
 end)
 
+test.describe("Sidebar result storage", function()
+  test.it("keeps a Machine session read while its Project is absent", function()
+    with_sidebar(nil, function()
+      local storage = require "core.storage"
+      local function read_result(path, session)
+        local model = core.project_sidebar
+        local project = model[1]
+        project.path = path
+        project.terminals = {{id = session, state = "running", agent_state = "done", agent_since = os.time() - 3600}}
+        project.panes = {active = 1, {id = session, name = "Pi", terminal = {session = session, state = "running"}}}
+        model.revision = model.revision + 1
+        core.run_step()
+        return assert(storage.load("sidebar", "seen"))
+      end
+      local remote, other = string.rep("b", 32), string.rep("c", 32)
+      local first = test.not_nil(read_result("anvil-machine://" .. string.rep("d", 32) .. "/C:/Remote", remote)[remote])
+      local saved = read_result("C:/Alpha", other)
+      test.not_nil(saved[other])
+      test.equal(saved[remote], first, "Saving another result lost the Machine session's read time")
+    end)
+  end)
+end)
+
 test.describe("Sidebar application keyboard routing", function()
   for _, source in ipairs {"default", "custom"} do
     test.it("keeps Sidebar focus for close and reopen keys from " .. source .. " bindings", function()

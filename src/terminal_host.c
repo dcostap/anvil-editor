@@ -211,7 +211,7 @@ static bool registry_host_live(TerminalHost *host) {
   return error != ERROR_PROCESS_ABORTED;
 }
 
-static char *read_text(const char *path, size_t limit) {
+static char *read_text_at(const char *path, size_t limit, FILETIME *written) {
   wchar_t *wide = wide_string(path);
   HANDLE file = wide ? CreateFileW(wide, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
     NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL) : INVALID_HANDLE_VALUE;
@@ -219,7 +219,8 @@ static char *read_text(const char *path, size_t limit) {
   if (file == INVALID_HANDLE_VALUE) return NULL;
   LARGE_INTEGER size;
   char *text = NULL;
-  if (GetFileSizeEx(file, &size) && size.QuadPart >= 0 && (uint64_t)size.QuadPart < limit) {
+  if ((!written || GetFileTime(file, NULL, NULL, written)) &&
+      GetFileSizeEx(file, &size) && size.QuadPart >= 0 && (uint64_t)size.QuadPart < limit) {
     text = malloc((size_t)size.QuadPart + 1);
     DWORD got = 0;
     if (text && ReadFile(file, text, (DWORD)size.QuadPart, &got, NULL) && got == size.QuadPart && !memchr(text, 0, got))
@@ -229,6 +230,8 @@ static char *read_text(const char *path, size_t limit) {
   CloseHandle(file);
   return text;
 }
+
+static char *read_text(const char *path, size_t limit) { return read_text_at(path, limit, NULL); }
 
 static bool write_registry(TerminalHost *host) {
   /* Windows can end Pi before its shell. The resulting idle prompt is not a user exit.
@@ -1088,7 +1091,8 @@ static bool keep_known_command(TerminalHost *host, char *command, size_t capacit
 }
 
 /* Unknown process state is busy: do not end a shell on a failed probe. */
-static bool shell_busy(TerminalHost *host, char *command, size_t capacity, DWORD *command_pid) {
+static bool shell_busy(TerminalHost *host, char *command, size_t capacity, DWORD *command_pid,
+                       const char *report, const FILETIME *written) {
   command[0] = 0; *command_pid = 0;
   DWORD pid = GetProcessId(host->pty.process);
   FILETIME shell_created, unused;
@@ -1118,19 +1122,34 @@ static bool shell_busy(TerminalHost *host, char *command, size_t capacity, DWORD
   /* `ProcessIdList` is declared with one element. Index past it through a plain pointer. */
   const ULONG_PTR *members = (const ULONG_PTR *)((const char *)list + offsetof(JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList));
   bool busy = false, unknown = false;
-  for (DWORD index = 0; index < list->NumberOfProcessIdsInList; index++) {
-    DWORD child = (DWORD)members[index];
-    if (child == pid) continue;
-    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, child);
+  /* Store PowerShell can start Pi outside its job. Check the report's process and launcher as
+     additional candidates, not as proof. Both still need a live direct child of this shell. */
+  DWORD reported = 0, launcher = 0, hint_pid = 0;
+  if (report && sscanf(report, "pid=%lu\nppid=%lu", &reported, &launcher) == 2) hint_pid = reported;
+  DWORD count = list->NumberOfProcessIdsInList;
+  for (DWORD index = 0; index < count + 2; index++) {
+    bool hint = index >= count;
+    DWORD child = hint ? hint_pid : (DWORD)members[index];
+    if (hint) hint_pid = 0;
+    if (!child || child == pid) continue;
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | (hint ? SYNCHRONIZE : 0), FALSE, child);
     /* A member that ended after the list was read is gone. Any other failure hides a possible child. */
-    if (!process) { if (GetLastError() != ERROR_INVALID_PARAMETER) unknown = true; continue; }
+    if (!process) { if (!hint && GetLastError() != ERROR_INVALID_PARAMETER) unknown = true; continue; }
+    FILETIME created;
+    bool have_time = GetProcessTimes(process, &created, &unused, &unused, &unused) != FALSE;
+    if (hint && (!shell_time || !have_time || CompareFileTime(&created, written) > 0 ||
+                 WaitForSingleObject(process, 0) != WAIT_TIMEOUT)) {
+      CloseHandle(process);
+      continue;
+    }
     struct { LONG_PTR exit_status; void *peb; ULONG_PTR affinity; LONG_PTR priority; ULONG_PTR id, parent; } basic;
     if (query(process, 0 /* ProcessBasicInformation */, &basic, sizeof(basic), NULL) < 0) {
-      unknown = true;
+      if (!hint) unknown = true;
       CloseHandle(process);
       continue;
     }
     if (basic.parent != pid) {
+      if (hint && child == reported && basic.parent == launcher) hint_pid = launcher;
       CloseHandle(process);
       continue;
     }
@@ -1140,8 +1159,7 @@ static bool shell_busy(TerminalHost *host, char *command, size_t capacity, DWORD
     const wchar_t *exe = wcsrchr(image, L'\\') ? wcsrchr(image, L'\\') + 1 : image;
     /* Windows reuses process IDs. A process whose parent ended before the shell
        started can name the shell's ID as its parent. A child is never older. */
-    FILETIME created;
-    if (shell_time && GetProcessTimes(process, &created, &unused, &unused, &unused) &&
+    if (shell_time && have_time &&
         CompareFileTime(&created, &shell_created) < 0) {
       if (host->ignored_child_pid != child) {
         host->ignored_child_pid = child;
@@ -1623,11 +1641,12 @@ int anvil_terminal_host_main(int argc, char **argv) {
       DWORD command_pid = 0;
       /* A child process covers any shell. The integrated shell's marks also cover
          commands that run inside the shell, such as PowerShell's Start-Sleep. */
-      bool busy = shell_busy(&host, command, sizeof(command), &command_pid);
+      FILETIME written;
+      char *report = read_text_at(host.agent_report_path, sizeof(host.recovery.saved.agent), &written);
+      bool busy = shell_busy(&host, command, sizeof(command), &command_pid, report, &written);
       busy = busy || InterlockedCompareExchange(&host.command_running, 0, 0);
       bool command_changed = strcmp(command, host.interrupted_command) != 0 || command_pid != host.interrupted_pid;
       if (command_changed) { strcpy(host.interrupted_command, command); host.interrupted_pid = command_pid; }
-      char *report = command_pid ? read_text(host.agent_report_path, sizeof(host.recovery.saved.agent)) : NULL;
       EnterCriticalSection(&host.lock);
       /* Use this fresh process probe, not cached busy state, when a canceled shutdown releases recovery. */
       bool release = command_pid || host.command_running || host.command_generation != host.recovery.command_generation;

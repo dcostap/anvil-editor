@@ -60,9 +60,41 @@ jobs:
             exit 1
           fi
 
-      - name: Add executable to release
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Build Companion APK
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+        run: |
+          & "$env:ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager.bat" 'platforms;android-37.0' 'ndk;30.0.16248370' 'cmake;4.1.2' 'build-tools;36.0.0'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          android/gradlew.bat -p android assembleRelease --max-workers=1 "-PanvilReleaseVersion=$($env:RELEASE_TAG.Substring(1))"
+
+      - name: Sign and verify Companion APK
+        shell: pwsh
+        env:
+          ANVIL_ANDROID_KEYSTORE: ${{ secrets.ANVIL_ANDROID_KEYSTORE }}
+          ANVIL_ANDROID_PASSWORD: ${{ secrets.ANVIL_ANDROID_PASSWORD }}
+        run: |
+          $key = Join-Path $env:RUNNER_TEMP 'anvil-companion.p12'
+          try {
+            [IO.File]::WriteAllBytes($key, [Convert]::FromBase64String($env:ANVIL_ANDROID_KEYSTORE))
+            ./scripts/sign-companion.ps1 $key
+          } finally {
+            Remove-Item $key -ErrorAction SilentlyContinue
+          }
+
+      - name: Add binaries to release
         uses: softprops/action-gh-release@v2.2.2
         with:
           tag_name: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
-          files: dist/anvil.exe
+          fail_on_unmatched_files: true
+          files: |
+            dist/anvil.exe
+            dist/anvil-companion.apk
           generate_release_notes: true

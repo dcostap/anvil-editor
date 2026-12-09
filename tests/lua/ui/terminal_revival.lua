@@ -35,7 +35,57 @@ local function checkpoint_on_detach(view, state)
   test.ok(system.get_file_info(path), "host acknowledged detach without saving its screen")
 end
 
+-- The state of a shell that a Window Close ended, as the Workspace saved it.
+local function ended_shell()
+  local original = ready(terminal.TerminalView {shell = "cmd.exe /D /Q"})
+  local state, host = original:get_state(), original.session:stats().host_pid
+  original:end_session()
+  require("terminal_native").finish_close_commands()
+  test.ok(wait_for(nil, function() return system.process_state(host) == "ended" end))
+  return state
+end
+
 test.describe("Terminal revival", function()
+  test.it("keeps a restored Workspace Terminal ended until an agent call needs it", function()
+    test.skip_if(PLATFORM ~= "Windows", "ConPTY is Windows-specific")
+    terminal._set_native_for_tests(nil)
+    local state = ended_shell()
+    local restored = terminal.from_state(state, nil, "workspace")
+    local other
+    local ok, err = pcall(function()
+      test.equal(restored.state, "deferred", "Workspace restore started an ended shell")
+      panes.create {factory = function() return restored end, focus = false}
+      other = panes.create {factory = function() return require("core.view")() end}
+      restored:update()
+      test.is_nil(restored.session, "a hidden Pane revived its Terminal")
+      local control = require("core.control").new()
+      local called, message = pcall(control.call, control, "terminal", {action = "read", terminal = state.session_id}, "test")
+      test.not_ok(called)
+      test.ok(tostring(message):find("reviving", 1, true), tostring(message))
+      ready(restored)
+      test.equal(restored.session_id, state.session_id)
+      test.ok(control:call("terminal", {action = "read", terminal = state.session_id}, "test").text)
+    end)
+    restored:on_close()
+    if other then panes.close(other) end
+    test.ok(ok, err)
+  end)
+
+  test.it("revives a restored Workspace Terminal when its Pane shows", function()
+    test.skip_if(PLATFORM ~= "Windows", "ConPTY is Windows-specific")
+    terminal._set_native_for_tests(nil)
+    local state = ended_shell()
+    local restored = terminal.from_state(state, nil, "workspace")
+    local ok, err = pcall(function()
+      panes.create {factory = function() return restored end, focus = false}
+      restored:update()
+      ready(restored)
+      test.equal(restored.session_id, state.session_id)
+    end)
+    restored:on_close()
+    test.ok(ok, err)
+  end)
+
   test.it("restores a closed Pane's Terminal screen and starts a usable shell", function()
     test.skip_if(PLATFORM ~= "Windows", "ConPTY is Windows-specific")
     terminal._set_native_for_tests(nil)

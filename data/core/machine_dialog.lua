@@ -142,6 +142,13 @@ function MachineDialog:new()
     control = layout.Row { self.lan_button, self.copy_lan_button } }
   self.code_text = layout.Text { role = "title", wrap = false }
   self.code_timer = layout.Text { role = "meta", wrap = false }
+  self.qr = require("core.ui.control") {visible = false}
+  function self.qr:measure() return 0, self.side or 0 end
+  function self.qr:draw()
+    if not self.image then return end
+    local side = math.min(self.w, self.h, self.side)
+    renderer.draw_canvas_scaled(self.image, math.floor(self.x + (self.w - side) / 2), self.y, side, side)
+  end
   self.code_row = layout.Row { visible = false, self.code_text, layout.Spacer { grow = 1 }, self.code_timer,
     self.copy_code_button }
   self.pair_status = layout.Text {}
@@ -154,6 +161,7 @@ function MachineDialog:new()
       layout.Field { title = "New pairing code", stacked = true,
         control = layout.Row { self.level_control, layout.Spacer {grow=1}, self.code_button } },
       self.code_row,
+      self.qr,
     },
     self.devices_group,
   }
@@ -171,8 +179,16 @@ function MachineDialog:new()
     layout.Row { self.add_button },
   }
   self.pair_back = Button { label = "Back", on_click = function() self:show_page("others") end }
+  self.peer_list = List { visible = false, row_height = row_h, max_rows = 4, click_activates = true,
+    draw_row = function(peer, x, y, w, h)
+      common.draw_text(ui.font(), style.dialog_text, ui.fit_text(ui.font(), peer.name, w), "left", x, y, w, h)
+    end, on_activate = function(peer)
+      self.address_field:set_text(peer.host)
+      pair_input_changed()
+      self:focus(self.code_field)
+    end }
   self.pair_page = layout.Column {
-    layout.Group { title = "Pair a Machine", layout.Field { title = "Machine address", stacked = true, control = self.address_field },
+    layout.Group { title = "Pair a Machine", self.peer_list, layout.Field { title = "Machine address", stacked = true, control = self.address_field },
       layout.Field { title = "Code from the other Machine", control = self.code_field } },
     self.pair_status, layout.Row { self.pair_back, layout.Spacer {grow=1}, self.pair_button },
   }
@@ -238,6 +254,13 @@ function MachineDialog:show_page(page)
   self.this_page.visible, self.others_page.visible = this, page == "others"
   self.pair_page.visible, self.projects_page.visible = page == "pair", page == "projects"
   self.pair_back.visible = #self.machine_list.rows > 0
+  if page == "pair" then
+    access.peers(function(peers)
+      if not self.owner or self.page ~= "pair" then return end
+      self.peer_list:set_rows(peers)
+      self.peer_list.visible = #peers > 0
+    end)
+  end
   if this then self:refresh_devices(); self:check_access(); self:check_lan() end
   self:update_buttons()
   if self.is_open then self:focus(self:page_focus()) end
@@ -349,7 +372,7 @@ function MachineDialog:make_code()
     if err then
       self.code = { error = err.message or err.code }
     else
-      self.code = { code = result.code, level = level, expires = system.get_time() + result.expires_in,
+      self.code = { code = result.code, pin = result.pin, level = level, expires = system.get_time() + result.expires_in,
         made = os.time() }
       core.log_quiet("Machines Dialog: made a pairing code for %s access", level)
     end
@@ -638,6 +661,15 @@ function MachineDialog:lan_text()
 end
 
 -- Update the address, the pairing code and its time, and the pairing state.
+function MachineDialog:pairing_invite()
+  local code = self:active_code()
+  local tail, lan = self:shared_address(), self:lan_address()
+  if not (code and code.pin and (tail or lan)) then return end
+  local host, port = parse_address(tail or lan)
+  if not host then return end
+  return {anvil = 1, host = host, port = port, alternate = tail and lan and parse_address(lan), pin = code.pin, code = code.code}
+end
+
 function MachineDialog:update_status()
   if self.page == "pair" then
     local status = self.pairing and "Pairing…" or self.pair_error
@@ -654,6 +686,25 @@ function MachineDialog:update_status()
   self.lan_row.description:set_text(text)
   self.lan_row.description.color = color
   local code = self:active_code()
+  local invite = self:pairing_invite()
+  if not invite then
+    self.qr.image, self.qr.key, self.qr.visible = nil, nil, false
+  else
+    local key = invite.host .. ":" .. invite.port .. "/" .. (invite.alternate or "") .. invite.pin .. invite.code
+    if self.qr.key ~= key then
+      local rows = require("machine").qr_rows(json.encode(invite))
+      self.qr.image, self.qr.key, self.qr.visible = nil, key, rows ~= nil
+      if rows then
+        local side = (#rows + 8) * 4
+        local image = require("canvas").new(side, side, {255,255,255,255}, true)
+        for i, row in ipairs(rows) do
+          for a, b in row:gmatch("()1+()") do image:draw_rect((a + 3) * 4, (i + 3) * 4, (b-a)*4, 4, {0,0,0,255}, true) end
+        end
+        image:render()
+        self.qr.image, self.qr.side = image, side
+      end
+    end
+  end
   self.code_row.visible = code ~= nil
   self.copy_code_button.visible = code ~= nil and code.code ~= nil
   if code and code.error then

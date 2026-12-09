@@ -167,7 +167,8 @@ class MachineConnection private constructor(private val socket: Socket, private 
         // such as Tailscale Serve, can accept a connection that no server answers. Returns the `hello` result.
         // With `pin`, the connection uses TLS and accepts only the certificate with that fingerprint. An empty pin
         // accepts any certificate, for a pairing; the connection's `pin` then tells which one it was.
-        suspend fun open(host: String, port: Int, credentials: JSONObject, pin: String? = null): Pair<MachineConnection, JSONObject> {
+        suspend fun open(host: String, port: Int, credentials: JSONObject, pin: String? = null,
+            afterHandshake: ((String?) -> JSONObject)? = null): Pair<MachineConnection, JSONObject> {
             val trust = pin?.let { Pinning(it) }
             val connection = withContext(Dispatchers.IO) {
                 val socket = Socket()
@@ -190,7 +191,7 @@ class MachineConnection private constructor(private val socket: Socket, private 
             }
             try {
                 val hello = withTimeout(CONNECT_TIMEOUT_MS.toLong()) {
-                    connection.request("hello", JSONObject(credentials.toString()).put("protocol", PROTOCOL))
+                    connection.request("hello", JSONObject((afterHandshake?.invoke(connection.pin) ?: credentials).toString()).put("protocol", PROTOCOL))
                 }
                 return connection to hello
             } catch (e: Throwable) {

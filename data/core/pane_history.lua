@@ -71,41 +71,31 @@ local function places(projects)
   end
 end
 
-local function find_repeated_panes(keys)
-  for length = 1, math.floor(#keys / 2) do
-    for start = 1, #keys - 2 * length + 1 do
-      local matches = true
-      for offset = 0, length - 1 do
-        if keys[start + offset] ~= keys[start + length + offset] then
-          matches = false
-          break
-        end
-      end
-      if matches then return start, length end
+-- Keeps only the last visit to each place, so Back and Forward never return to a place twice. The position moves to
+-- the kept visit of its place.
+local function keep_last_visits(list, current, place)
+  local current_place = place(list[current].path, list[current].id)
+  local seen, reversed = {}, {}
+  for index = #list, 1, -1 do
+    local entry = list[index]
+    local key = place(entry.path, entry.id)
+    if not seen[key] then
+      seen[key] = true
+      reversed[#reversed + 1] = entry
     end
   end
-end
-
-local function compress_repetitions(list, current, place)
-  local keys = {}
-  for index, entry in ipairs(list) do keys[index] = place(entry.path, entry.id) end
-  while true do
-    local start, length = find_repeated_panes(keys)
-    if not start then return list, current end
-    -- Keep the later copy. A position in the earlier copy moves to the same Pane there.
-    if current >= start and current < start + length then current = current + length end
-    if current >= start + length then current = current - length end
-    for _ = 1, length do
-      table.remove(list, start)
-      table.remove(keys, start)
-    end
+  local kept = {}
+  for index = #reversed, 1, -1 do
+    kept[#kept + 1] = reversed[index]
+    if place(reversed[index].path, reversed[index].id) == current_place then current = #kept end
   end
+  return kept, current
 end
 
 -- The Pane History in the Project Sidebar model `projects`, oldest first, as {path, id, at}, and the position of the
 -- current entry. When the user leaves a Pane that a move showed, that Pane goes again at the end, so no visit is lost.
--- Consecutive visits to one Pane Group are one entry, for its last Pane. A focus change inside the Pane Group of the
--- current entry keeps the history position.
+-- Visits to one Pane Group are one place, for its last Pane. Each place appears once, at its last visit. A focus change
+-- inside the Pane Group of the current entry keeps the history position.
 function pane_history.timeline(projects, window_id)
   local place = places(projects)
   window_id = window_id or system.get_anvil_window_id()
@@ -147,8 +137,9 @@ function pane_history.timeline(projects, window_id)
       add(entry.path, entry.id, entry.at)
     end
   end
-  -- Replay moves before compression, so their original visit times still resolve.
-  return compress_repetitions(list, current or #list, place)
+  -- Replay moves first, so their original visit times still resolve.
+  if #list == 0 then return list, 0 end
+  return keep_last_visits(list, current or #list, place)
 end
 
 -- This Project's view of all Projects: the last fetched Project Sidebar model, with this Project's live Panes and

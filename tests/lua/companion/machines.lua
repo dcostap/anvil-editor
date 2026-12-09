@@ -70,6 +70,7 @@ test.describe("Companion Machines", function()
 
   test.after_each(function(context)
     context.finished = true
+    if context.reverse then run {context.adb, "-s", context.serial, "reverse", "--remove", context.reverse} end
     if context.owner then context.owner:close() end
     machine_server.stop(context.server)
     if context.session then context.session:close() end
@@ -92,17 +93,24 @@ test.describe("Companion Machines", function()
   -- class on the emulator. Returns the runner's output.
   local function instrument(context, level, class, tests, ready)
     local found
-    context.server, found = machine_server.start(USERDIR, {context.project})
-    context.owner = MachineClient.new(machine_server.discovery_path(USERDIR))
+    local user = context.server_user or USERDIR
+    context.server, found = machine_server.start(user, {context.project})
+    context.owner = MachineClient.new(machine_server.discovery_path(user))
     wait_until(function() return context.owner.state == "ready" end, "The owner did not connect")
     local err, pairing = call(context.owner, "pairing.start", {level = level})
     test.equal(err, nil)
-    if ready then ready() end
+    if ready then ready(found.port) end
     -- The emulator reaches this PC's loopback address through 10.0.2.2.
-    local code, output = run {context.adb, "-s", context.serial, "shell", "am", "instrument", "-w",
+    local args = {context.adb, "-s", context.serial, "shell", "am", "instrument", "-w",
       "-e", "host", "10.0.2.2", "-e", "port", tostring(found.port), "-e", "code", pairing.code, "-e", "pin", fingerprint(found.port),
-      "-e", "project", common.basename(context.project), "-e", "class", PACKAGE .. "." .. class,
-      PACKAGE .. ".test/androidx.test.runner.AndroidJUnitRunner"}
+      "-e", "project", common.basename(context.project), "-e", "class", PACKAGE .. "." .. class}
+    if class == "MachineRoutesTest" then
+      local text = require("core.json").encode {anvil = 1, host = "10.0.2.2", port = found.port, code = pairing.code, pin = pairing.pin}
+      args[#args + 1] = "-e"; args[#args + 1] = "qr"
+      args[#args + 1] = table.concat(require("machine").qr_rows(text), ",")
+    end
+    args[#args + 1] = PACKAGE .. ".test/androidx.test.runner.AndroidJUnitRunner"
+    local code, output = run(args)
     test.equal(code, 0, output)
     test.ok(output:find("OK (" .. tests .. " test", 1, true), output)
   end
@@ -133,6 +141,20 @@ test.describe("Companion Machines", function()
   test.it("pairs and shows a waiting agent in its Project", function(context)
     start_terminal(context)
     instrument(context, "view", "MachinesTest#pairsAndShowsTheAgentStatusOfEachProject", 1)
+  end)
+
+  test.it("adds a second pinned route without another device grant", function(context)
+    context.server_user = context.project .. PATHSEP .. "server-user"
+    test.ok(common.mkdirp(context.server_user))
+    instrument(context, "full", "MachineRoutesTest", 1, function(port)
+      local endpoint = "tcp:" .. port
+      local code, output = run {context.adb, "-s", context.serial, "reverse", "--no-rebind", endpoint, endpoint}
+      test.equal(code, 0, output)
+      context.reverse = endpoint
+    end)
+    local err, result = call(context.owner, "devices.list", {})
+    test.equal(err, nil)
+    test.equal(#result.devices, 1)
   end)
 
   test.it("opens a Pi transcript and sends a human reply", function(context)

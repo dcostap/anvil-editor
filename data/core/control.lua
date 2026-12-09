@@ -395,6 +395,16 @@ local function terminal_view(id)
   error("Terminal Session has no View in this Project", 0)
 end
 
+-- A restored Terminal waits to revive until its Pane shows. A call for it revives it, and the caller tries again.
+local function wake_deferred(id)
+  for _, view in ipairs(require("plugins.terminal").open_views()) do
+    if view.session_id == id and view.state == "deferred" then
+      view:resume_deferred_session()
+      error("The Terminal is reviving. Try again in a few seconds.", 0)
+    end
+  end
+end
+
 function M:terminal(args, caller)
   local view = terminal_view(args.terminal)
   if args.action == "close" then
@@ -403,6 +413,7 @@ function M:terminal(args, caller)
     local closed = panes.close_view(pane, {view = view, keep_pane = pane.current_view ~= view, close_caller = caller})
     return {status = closed and "closed" or "confirmation_required"}
   end
+  wake_deferred(args.terminal)
   assert(view.session and view.state == "running", "Terminal is not running")
   if args.action == "input" then
     assert(args.request_id and args.text, "Input needs text and a request_id")
@@ -570,6 +581,7 @@ function M:sender(caller, external)
 end
 
 function M:queue_agent_command(args, command)
+  if not self.peers[args.terminal] and not self.headless then wake_deferred(args.terminal) end
   local peer = self:peer(args, true)
   local task = command.id or net.random_token()
   if peer.commands[task] or peer.receipts[task] then return end

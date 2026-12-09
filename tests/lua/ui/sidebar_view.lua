@@ -1126,6 +1126,17 @@ test.describe("Sidebar agent status", function()
     test.same(item.color, style.warn)
   end)
 
+  test.it("says that a Terminal reconnects instead of its last agent status", function()
+    local view = SidebarView(function() end)
+    local projects = model({agent_state="done",agent_message="GLP4",agent_since=now-300})
+    local terminal = projects[1].panes[2].terminal
+    terminal.state, terminal.notice = "reconnecting", "Reconnecting to Machine b71feffb"
+    view:set_model(projects, 1)
+    local texts = drawn(view)
+    test.not_nil(find(texts, "Reconnecting to Machine b71feffb"), "The notice is missing: " .. joined(texts))
+    test.is_nil(find(texts, "Done"), "The last agent status still shows")
+  end)
+
   test.it("marks an agent's result until its Tab was active", function()
     local view = SidebarView(function() end)
     local result = {agent_state="done",agent_message="GLP4",agent_since=now-120}

@@ -444,7 +444,7 @@ Automatic focus replacement skips Panes with attention marks and Snoozed Panes. 
 _Avoid_: Left Pane, Right Pane, panel, split
 
 **Pane History**:
-The order of the Panes that the user visited across Projects in one Anvil Window. Each Window has its own history. Back and Forward move through it and add no visit.
+The order of the Panes that the user visited across Projects in one Anvil Window. Each Pane appears once, at its last visit. Each Window has its own history. Back and Forward move through it and add no visit.
 _Avoid_: global Navigation History, Pane navigation history
 
 **Recent Pane**:
