@@ -234,6 +234,26 @@ test.describe("Fuzzy Searcher preview", function()
     test.ok(ph > 0)
   end)
 
+  test.it("keeps its margins after the display scale drops", function()
+    local scale = require "plugins.scale"
+    local root_panel, backdrop_rect = core.root_panel, core.root_panel.backdrop_rect
+    local start_scale = scale.get()
+    local ok, err = pcall(function()
+      -- An RDP session starts Anvil at a high scale; the local display then reports a lower one.
+      scale.set(start_scale / 2.25)
+      local w, h = 1600 * SCALE, 900 * SCALE
+      root_panel.backdrop_rect = function() return 0, 0, w, h end
+      fuzzy_searcher.open("")
+      local picker = core.fuzzy_searcher_active_view
+      picker:layout()
+      test.ok(picker.size.x < w * 0.95, "expected side margins, got the full window width")
+      test.ok(picker.size.y < h * 0.95, "expected top and bottom margins, got the full window height")
+    end)
+    root_panel.backdrop_rect = backdrop_rect
+    scale.set(start_scale)
+    test.ok(ok, err)
+  end)
+
   test.it("keeps the picker focused after opening an Editor in a new Pane Group", function(context)
     local path = temp_file_path("fuzzy-confirm-side-focus-test.txt")
     context.files = { path }

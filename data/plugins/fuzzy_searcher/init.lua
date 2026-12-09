@@ -53,10 +53,11 @@ local fuzzy_searcher = {
   max_result_limit = 500,
   width = 0.90,
   height = 0.80,
-  side_padding_reduce_width = 1500 * SCALE,
-  min_width = 1200 * SCALE,
+  -- Unscaled sizes. layout() multiplies them by the current SCALE, which changes with the display.
+  side_padding_reduce_width = 1500,
+  min_width = 1200,
   min_side_padding = nil,
-  min_height = 650 * SCALE,
+  min_height = 650,
   preview_width = 0.50,
   deep_code_results_height = 0.42,
   rg = PLATFORM == "Windows" and bundled_tool("rg.exe") or "rg",
@@ -3965,8 +3966,8 @@ function FSView:layout()
   -- The picker spans the whole window. In a hosted shell, it shows above the Sidebar.
   local rx, ry, rw, rh = core.root_panel:backdrop_rect()
   local width_ratio = fuzzy_searcher.width or 0.90
-  local reduce_at = fuzzy_searcher.side_padding_reduce_width or 1500 * SCALE
-  local min_width = fuzzy_searcher.min_width or 1200 * SCALE
+  local reduce_at = fuzzy_searcher.side_padding_reduce_width * SCALE
+  local min_width = fuzzy_searcher.min_width * SCALE
   local min_side_padding = fuzzy_searcher.min_side_padding or style.padding.x
   local normal_side_padding = rw * (1 - width_ratio) / 2
   local side_padding = normal_side_padding
@@ -3977,7 +3978,7 @@ function FSView:layout()
   end
   side_padding = common.clamp(side_padding, 0, math.max(0, rw / 2 - 1))
   local w = math.max(1, rw - side_padding * 2)
-  local h = math.min(rh, math.max(rh * fuzzy_searcher.height, fuzzy_searcher.min_height or 0))
+  local h = math.min(rh, math.max(rh * fuzzy_searcher.height, fuzzy_searcher.min_height * SCALE))
   local x = rx + (rw - w) / 2
   local y = ry + (rh - h) / 2
   self:set_size(w, h)
@@ -4045,7 +4046,7 @@ function FSView:uses_vertical_preview(width)
   if self:is_deep_code_mode() then return true end
   -- Below the popup's normal minimum width, a horizontal preview leaves both
   -- the result list and the preview too narrow to be useful.
-  return width < (fuzzy_searcher.min_width or 1200 * SCALE)
+  return width < fuzzy_searcher.min_width * SCALE
 end
 
 function FSView:list_metrics(font)
