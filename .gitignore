@@ -10,6 +10,7 @@ __pycache__/
 .run*
 *.diff
 *.exe
+*.apk
 !data/tools/dprint/dprint.exe
 *.tar.gz
 *.zip

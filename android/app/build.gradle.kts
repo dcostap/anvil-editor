@@ -14,6 +14,12 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "0.1"
+        providers.gradleProperty("anvilReleaseVersion").orNull?.let { version ->
+            val parts = version.split('.').map { it.toInt() }
+            require(parts.size == 3 && parts[0] in 1..2099 && parts.drop(1).all { it in 0..999 })
+            versionName = version
+            versionCode = parts[0] * 1_000_000 + parts[1] * 1_000 + parts[2]
+        }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")

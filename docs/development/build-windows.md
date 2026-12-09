@@ -49,7 +49,7 @@ Both the embedded runtime and Meson installs include the complete `licenses/` tr
 
 ### GitHub releases
 
-The only active GitHub workflow is `.github\workflows\release.yml`. It builds one Windows x86_64 standalone executable and uploads `dist\anvil.exe` to a GitHub Release. A tag that starts with `v` starts the workflow:
+The release workflow (`.github/workflows/release.yml`) builds `anvil.exe` for Windows x86_64 and `anvil-companion.apk` for Android arm64 and x86_64. It uploads both files to the same GitHub Release after the build and signature checks pass. A tag that starts with `v` starts the workflow:
 
 ```sh
 git tag -a v1.0.1 -m "Anvil 1.0.1"
@@ -61,9 +61,15 @@ Versions use `MAJOR.MINOR.PATCH`. Set the version in `meson.build` before you ta
 
 Plugins declare it in their `mod-version` header. Change it only when the plugin API changes.
 
-The workflow also supports manual dispatch. Pass an existing release tag when you retry a build. Do not commit release executables; `*.exe` is ignored.
+The workflow also supports manual dispatch. Pass an existing release tag when you retry a build. Do not commit release binaries; `*.exe` and `*.apk` are ignored.
 
-The workflow uses the same standalone script as the local build. Keep these paths and the smoke test aligned when changing release packaging. The release asset is unsigned, so Windows SmartScreen can show a warning.
+The workflow uses the same standalone script as the local Windows build. The executable is unsigned, so Windows SmartScreen can show a warning.
+
+The Android build reuses the native dependencies from the Windows build. Gradle uses the release version without the `v`. The Android version code is `major * 1000000 + minor * 1000 + patch`. Local debug builds still use the debug key.
+
+The signing step reads two GitHub Actions secrets: `ANVIL_ANDROID_KEYSTORE` (base64 of the PKCS12 file) and `ANVIL_ANDROID_PASSWORD`. The key alias is `anvil-companion`. Keep a secure backup of both the keystore and its password outside GitHub. Restore the same key for each release. A new key cannot update an installed release APK. Switching from a debug install requires an uninstall and clears local app data.
+
+To sign a local release build, run `android/gradlew.bat -p android assembleRelease -PanvilReleaseVersion=1.6.0`. Then set `ANDROID_HOME` and `ANVIL_ANDROID_PASSWORD`, and run `scripts/sign-companion.ps1 <keystore>`. The script writes `dist/anvil-companion.apk`.
 
 ### Release updates
 
