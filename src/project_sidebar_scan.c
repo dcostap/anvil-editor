@@ -208,6 +208,56 @@ static int session_order(const void *left, const void *right) {
   return strcmp(((const AnvilSidebarTerminal *)left)->id,
                 ((const AnvilSidebarTerminal *)right)->id);
 }
+/* The Terminal ID of a file `<id><suffix>` in the session folder. */
+static bool file_id(const wchar_t *name, const wchar_t *suffix, char id[33]) {
+  if (wcslen(name) != 32 + wcslen(suffix) || wcscmp(name + 32, suffix))
+    return false;
+  for (size_t i = 0; i < 32; i++) {
+    if (name[i] > 127)
+      return false;
+    id[i] = (char)name[i];
+  }
+  id[32] = 0;
+  return anvil_terminal_id_valid(id);
+}
+static int id_order(const void *left, const void *right) { return memcmp(left, right, 32); }
+/* The sorted IDs of the closed markers. The folder keeps the records of closed Panes for Reopen, so most
+   records have a marker. One listing of the markers costs much less than one file query for each record. */
+static bool closed_ids(char *directory, int length, char (**ids)[33], size_t *count) {
+  *ids = NULL;
+  *count = 0;
+  strcpy(directory + length, "*.closed");
+  wchar_t *pattern = wide(directory);
+  WIN32_FIND_DATAW entry;
+  HANDLE search = pattern ? FindFirstFileW(pattern, &entry) : INVALID_HANDLE_VALUE;
+  free(pattern);
+  if (search == INVALID_HANDLE_VALUE) {
+    DWORD error = GetLastError();
+    return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
+  }
+  size_t capacity = 0;
+  bool ok = true;
+  do {
+    char id[33];
+    if (!file_id(entry.cFileName, L".closed", id))
+      continue;
+    if (*count == capacity) {
+      capacity = capacity ? capacity * 2 : 256;
+      char (*larger)[33] = realloc(*ids, capacity * sizeof(**ids));
+      if (!larger) {
+        ok = false;
+        break;
+      }
+      *ids = larger;
+    }
+    memcpy((*ids)[(*count)++], id, sizeof(id));
+  } while (FindNextFileW(search, &entry));
+  ok = ok && GetLastError() == ERROR_NO_MORE_FILES;
+  FindClose(search);
+  if (ok && *count)
+    qsort(*ids, *count, sizeof(**ids), id_order);
+  return ok;
+}
 static void terminal_records(AnvilSidebarScan *job, lua_State *L) {
   char *directory = malloc(32768);
   if (!directory) {
@@ -220,7 +270,15 @@ static void terminal_records(AnvilSidebarScan *job, lua_State *L) {
     job->limited = true;
     return;
   }
-  strcat(directory, "*.lua");
+  char (*closed)[33];
+  size_t closed_count;
+  if (!closed_ids(directory, length, &closed, &closed_count)) {
+    free(closed);
+    free(directory);
+    job->limited = true;
+    return;
+  }
+  strcpy(directory + length, "*.lua");
   wchar_t *pattern = wide(directory);
   WIN32_FIND_DATAW entry;
   HANDLE search = pattern ? FindFirstFileW(pattern, &entry) : INVALID_HANDLE_VALUE;
@@ -228,6 +286,7 @@ static void terminal_records(AnvilSidebarScan *job, lua_State *L) {
   if (search == INVALID_HANDLE_VALUE) {
     DWORD error = GetLastError();
     job->limited = error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND;
+    free(closed);
     free(directory);
     return;
   }
@@ -241,24 +300,11 @@ static void terminal_records(AnvilSidebarScan *job, lua_State *L) {
       job->limited = true;
       break;
     }
-    if (wcslen(entry.cFileName) != 36 || wcscmp(entry.cFileName + 32, L".lua"))
-      continue;
     char id[33];
-    bool valid_name = true;
-    for (size_t i = 0; i < 32; i++) {
-      if (entry.cFileName[i] > 127)
-        valid_name = false;
-      id[i] = (char)entry.cFileName[i];
-    }
-    id[32] = 0;
-    if (!valid_name || !anvil_terminal_id_valid(id))
+    if (!file_id(entry.cFileName, L".lua", id))
       continue;
     /* Closed Panes retain records for Reopen, not session discovery. */
-    snprintf(directory + length, 32768 - length, "%s.closed", id);
-    wchar_t *closed_path = wide(directory);
-    bool closed = closed_path && GetFileAttributesW(closed_path) != INVALID_FILE_ATTRIBUTES;
-    free(closed_path);
-    if (closed)
+    if (closed_count && bsearch(id, closed, closed_count, sizeof(*closed), id_order))
       continue;
     if (++files > 512) {
       job->limited = true;
@@ -388,6 +434,7 @@ static void terminal_records(AnvilSidebarScan *job, lua_State *L) {
     project->terminals[project->terminal_count++] = terminal;
   } while (FindNextFileW(search, &entry));
   FindClose(search);
+  free(closed);
   free(directory);
   for (size_t i = 0; i < job->result.count; i++) {
     AnvilSidebarProject *project = job->result.projects[i];
