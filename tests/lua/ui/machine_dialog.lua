@@ -139,6 +139,16 @@ test.describe("Machines Dialog", function()
     for _, line in ipairs(commands) do test.is_nil(line:find("unexpected", 1, true), line) end
   end)
 
+  test.it("selects a tailnet peer without typing its address", function()
+    access.run = function(_, done)
+      done('{"BackendState":"Running","Peer":{"key":{"Online":true,"HostName":"desk","TailscaleIPs":["100.64.1.2"]}}}')
+    end
+    local open = open_dialog("machine:pair")
+    test.ok(open.peer_list.visible)
+    open.peer_list:activate()
+    test.equal(open.address_field:get_text(), "100.64.1.2")
+  end)
+
   test.it("shares this PC on the local network, and stops", function(context)
     access.run = function(_, on_done) on_done(nil, "missing") end
     local open = open_dialog("machine:manage")

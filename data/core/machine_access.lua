@@ -74,6 +74,22 @@ local function decode(output)
   return ok and type(value) == "table" and value or nil
 end
 
+function access.peers(done)
+  access.run({"status", "--json"}, function(output)
+    local status, peers = decode(output), {}
+    if status and status.BackendState == "Running" and type(status.Peer) == "table" then
+      for _, peer in pairs(status.Peer) do
+        local ip = type(peer) == "table" and peer.Online and type(peer.TailscaleIPs) == "table" and peer.TailscaleIPs[1]
+        if type(ip) == "string" and ip:match("^%d+%.%d+%.%d+%.%d+$") then
+          peers[#peers + 1] = {host = ip, name = peer.HostName or ip}
+        end
+      end
+      table.sort(peers, function(a, b) return a.name < b.name end)
+    end
+    done(peers)
+  end)
+end
+
 -- Calls `on_done(status)` with the access of the server on `port`. `status.state` is one of:
 --   "missing"       Tailscale is not installed
 --   "disconnected"  Tailscale does not run, or is not signed in

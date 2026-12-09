@@ -171,8 +171,16 @@ function MachineDialog:new()
     layout.Row { self.add_button },
   }
   self.pair_back = Button { label = "Back", on_click = function() self:show_page("others") end }
+  self.peer_list = List { visible = false, row_height = row_h, max_rows = 4, click_activates = true,
+    draw_row = function(peer, x, y, w, h)
+      common.draw_text(ui.font(), style.dialog_text, ui.fit_text(ui.font(), peer.name, w), "left", x, y, w, h)
+    end, on_activate = function(peer)
+      self.address_field:set_text(peer.host)
+      pair_input_changed()
+      self:focus(self.code_field)
+    end }
   self.pair_page = layout.Column {
-    layout.Group { title = "Pair a Machine", layout.Field { title = "Machine address", stacked = true, control = self.address_field },
+    layout.Group { title = "Pair a Machine", self.peer_list, layout.Field { title = "Machine address", stacked = true, control = self.address_field },
       layout.Field { title = "Code from the other Machine", control = self.code_field } },
     self.pair_status, layout.Row { self.pair_back, layout.Spacer {grow=1}, self.pair_button },
   }
@@ -238,6 +246,13 @@ function MachineDialog:show_page(page)
   self.this_page.visible, self.others_page.visible = this, page == "others"
   self.pair_page.visible, self.projects_page.visible = page == "pair", page == "projects"
   self.pair_back.visible = #self.machine_list.rows > 0
+  if page == "pair" then
+    access.peers(function(peers)
+      if not self.owner or self.page ~= "pair" then return end
+      self.peer_list:set_rows(peers)
+      self.peer_list.visible = #peers > 0
+    end)
+  end
   if this then self:refresh_devices(); self:check_access(); self:check_lan() end
   self:update_buttons()
   if self.is_open then self:focus(self:page_focus()) end
