@@ -15,7 +15,8 @@ local function publish(path, value)
   assert(system.replace_file(path .. ".tmp", path))
 end
 
-function M.new(server, live_record)
+-- `open_ids` lists the Terminal Session records without a closed marker.
+function M.new(server, live_record, open_ids)
   -- One Control for each Project, keyed by its path. It holds the Project's Pi conversations.
   local controls, registered = {}, {}
   local pending = {}
@@ -117,9 +118,8 @@ function M.new(server, live_record)
           end
         end
         -- A locally opened Terminal need not attach through the Machine service.
-        for _, name in ipairs(system.list_dir(USERDIR .. "/terminal-sessions") or {}) do
-          local id = name:match("^(%x+)%.lua$")
-          if id and not registered[id] then
+        for _, id in ipairs(open_ids()) do
+          if not registered[id] then
             local record = live_record(id)
             if record then observe(record) end
           end

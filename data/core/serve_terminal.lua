@@ -25,6 +25,21 @@ local function read_record(id)
   end
 end
 
+-- The IDs of the records without a closed marker, from one folder listing. The folder keeps the records of closed
+-- Panes for 30 days, so most records have a marker. A caller that looks at each record reads only these.
+local function open_ids()
+  local names, closed, ids = system.list_dir(USERDIR .. PATHSEP .. "terminal-sessions") or {}, {}, {}
+  for _, name in ipairs(names) do
+    local id = name:match("^(%x+)%.closed$")
+    if id then closed[id] = true end
+  end
+  for _, name in ipairs(names) do
+    local id = name:match("^(%x+)%.lua$")
+    if id and not closed[id] then ids[#ids + 1] = id end
+  end
+  return ids
+end
+
 local function closed_marker(id)
   return USERDIR .. PATHSEP .. "terminal-sessions" .. PATHSEP .. id .. ".closed"
 end
@@ -70,7 +85,7 @@ function terminal.new(server)
         and terminal_link.host_alive(record.host_pid, record.host_creation_time)
         and not system.get_file_info(closed_marker(id)) then return record end
   end
-  local agents, observe = require("core.serve_agents").new(server, live_record)
+  local agents, observe = require("core.serve_agents").new(server, live_record, open_ids)
 
   local function find_record(client, id, params)
     local record = read_record(params.id)
@@ -138,16 +153,8 @@ function terminal.new(server)
     -- The Project Sidebar saves each Snooze time by Terminal Session. A past time is no Snooze.
     local ok, snoozes = pcall(storage.load, "sidebar", "snoozes")
     snoozes = ok and type(snoozes) == "table" and snoozes or {}
-    -- The folder keeps the records of closed Panes for 30 days, so most records have a closed marker.
-    -- Find the markers in the listing, and read only the other records.
-    local names, closed = system.list_dir(USERDIR .. PATHSEP .. "terminal-sessions") or {}, {}
-    for _, name in ipairs(names) do
-      local id = name:match("^(%x+)%.closed$")
-      if id then closed[id] = true end
-    end
-    for _, name in ipairs(names) do
-      local id = name:match("^(%x+)%.lua$")
-      local record = id and not closed[id] and read_record(id)
+    for _, id in ipairs(open_ids()) do
+      local record = read_record(id)
       local key = record and common.path_compare_key(record.project_path)
       if record and record.status == "running" and (not only or key == only)
           and terminal_link.host_alive(record.host_pid, record.host_creation_time) then
