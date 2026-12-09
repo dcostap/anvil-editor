@@ -234,6 +234,14 @@ static bool decode_snapshot(Session *session) {
     session->role_pending = false;
     apply_role(session, &session->pending_role);
   }
+  /* The program kept running while no Client showed it, so it gets this Client's colour scheme again. */
+  GhosttyTerminalModeConfig mode = { .mode = GHOSTTY_MODE_REPORT_COLOR_SCHEME };
+  uint8_t report[32];
+  size_t length = 0;
+  if (!session->viewer && ghostty_terminal_get(model, GHOSTTY_TERMINAL_DATA_MODE, &mode) == GHOSTTY_SUCCESS &&
+      mode.value && ghostty_color_scheme_report_encode(GHOSTTY_COLOR_SCHEME_DARK, report, sizeof(report), &length)
+        == GHOSTTY_SUCCESS)
+    queue_input(session, report, length);
   return true;
 }
 
@@ -254,30 +262,35 @@ static uint32_t read_records(Session *session, const uint8_t *bytes, size_t leng
           return result | FEED_INVALID;
         AnvilTerminalRole role = {0};
         memcpy(&role, payload, header.size);
-        if (role.controller > 1 || !role.clients) return result | FEED_INVALID;
+        if (role.controller > 1 || !role.clients || role.clients > 64 || role.views > role.clients ||
+            !memchr(role.controller_name, 0, sizeof(role.controller_name))) return result | FEED_INVALID;
         if (session->replaying) { session->pending_role = role; session->role_pending = true; }
         else apply_role(session, &role);
         result |= FEED_CHANGED;
         break;
       }
       case ANVIL_TERMINAL_REPLAY:
-        if (!session->replaying || header.size > SNAPSHOT_LIMIT - session->replay.length ||
+        if (!session->replaying || !header.size || header.size > SNAPSHOT_LIMIT - session->replay.length ||
             !append(&session->replay, payload, header.size)) return result | FEED_INVALID;
         break;
       case ANVIL_TERMINAL_REPLAY_END:
-        if (!session->replaying || !decode_snapshot(session)) return result | FEED_INVALID;
+        if (!session->replaying || header.size || !decode_snapshot(session)) return result | FEED_INVALID;
         result |= FEED_CHANGED;
         break;
       case ANVIL_TERMINAL_OUTPUT:
-        if (session->replaying) return result | FEED_INVALID;
+        if (session->replaying || !header.size) return result | FEED_INVALID;
         ghostty_terminal_vt_write(session->terminal, payload, header.size);
         result |= FEED_CHANGED;
         break;
       case ANVIL_TERMINAL_STATUS:
-        if (header.size >= sizeof(uint32_t)) memcpy(&session->busy, payload, sizeof(uint32_t));
+        /* Newer hosts add agent fields after `busy`; the phone reads only `busy`. */
+        if (session->replaying || header.size < sizeof(uint32_t)) return result | FEED_INVALID;
+        memcpy(&session->busy, payload, sizeof(uint32_t));
+        if (session->busy > 1) return result | FEED_INVALID;
         break;
       case ANVIL_TERMINAL_EXITED:
-        if (header.size == sizeof(AnvilTerminalExited)) memcpy(&session->exit_code, payload, sizeof(uint32_t));
+        if (session->replaying || header.size != sizeof(AnvilTerminalExited)) return result | FEED_INVALID;
+        memcpy(&session->exit_code, payload, sizeof(uint32_t));
         session->exited = true;
         return result | FEED_EXITED;
       default:
@@ -370,9 +383,18 @@ JNIEXPORT jbyteArray JNICALL METHOD(outgoing)(JNIEnv *env, jclass cls, jlong han
   Session *session = from(handle);
   pthread_mutex_lock(&session->lock);
   jbyteArray array = java_bytes(env, session->out.bytes, session->out.length);
-  session->out.length = 0;
+  if (array) session->out.length = 0;
   pthread_mutex_unlock(&session->lock);
   return array;
+}
+
+/* The Machine refused a write. A TAKE in it never gets its ROLE, so the next key asks again. */
+JNIEXPORT void JNICALL METHOD(dropped)(JNIEnv *env, jclass cls, jlong handle) {
+  (void)env; (void)cls;
+  Session *session = from(handle);
+  pthread_mutex_lock(&session->lock);
+  session->take_pending = false;
+  pthread_mutex_unlock(&session->lock);
 }
 
 static bool request_control(Session *session) {
@@ -501,14 +523,15 @@ JNIEXPORT jintArray JNICALL METHOD(status)(JNIEnv *env, jclass cls, jlong handle
   return array;
 }
 
-JNIEXPORT jstring JNICALL METHOD(controller)(JNIEnv *env, jclass cls, jlong handle) {
+/* The Controller's name as UTF-8 bytes. The host sends it, so Kotlin decodes it and replaces invalid bytes. */
+JNIEXPORT jbyteArray JNICALL METHOD(controller)(JNIEnv *env, jclass cls, jlong handle) {
   (void)cls;
   Session *session = from(handle);
   char name[ANVIL_TERMINAL_NAME_LENGTH];
   pthread_mutex_lock(&session->lock);
   memcpy(name, session->controller, sizeof(name));
   pthread_mutex_unlock(&session->lock);
-  return (*env)->NewStringUTF(env, name);
+  return java_bytes(env, (const uint8_t *)name, strlen(name));
 }
 
 JNIEXPORT void JNICALL METHOD(scroll)(JNIEnv *env, jclass cls, jlong handle, jint rows) {

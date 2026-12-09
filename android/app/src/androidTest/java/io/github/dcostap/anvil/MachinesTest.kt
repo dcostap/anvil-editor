@@ -920,6 +920,9 @@ class MachinesTest {
         rule.onNode(hasText(arguments.getString("project")!!) and hasClickAction()).performTouchInput { longClick() }
         rule.onNodeWithText("New Terminal").performClick()
         typeInTerminal("echo fresh-ok\n", "fresh-ok")
+        // The phone's shell ends, so the test's Project folder is free again.
+        InstrumentationRegistry.getInstrumentation().sendStringSync("exit\n")
+        rule.waitUntil(20_000) { rule.onAllNodes(hasText("The shell has exited")).fetchSemanticsNodes().isNotEmpty() }
     }
 
     // Waits for the Terminal's screen, taps it and types `keys` as hardware keys. Each `marker` shows twice: in the

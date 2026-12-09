@@ -58,14 +58,15 @@ object TerminalNative {
     @JvmStatic external fun destroy(handle: Long)
     @JvmStatic external fun reset(handle: Long, cols: Int, rows: Int, cellWidth: Int, cellHeight: Int)
     @JvmStatic external fun feed(handle: Long, records: ByteArray): Int
-    @JvmStatic external fun outgoing(handle: Long): ByteArray
+    @JvmStatic external fun outgoing(handle: Long): ByteArray?
+    @JvmStatic external fun dropped(handle: Long)
     @JvmStatic external fun input(handle: Long, bytes: ByteArray): Boolean
     @JvmStatic external fun key(handle: Long, key: Int, mods: Int, text: String?): Boolean
     @JvmStatic external fun paste(handle: Long, bytes: ByteArray): Boolean
     @JvmStatic external fun resize(handle: Long, cols: Int, rows: Int, cellWidth: Int, cellHeight: Int)
     @JvmStatic external fun take(handle: Long): Boolean
     @JvmStatic external fun status(handle: Long): IntArray
-    @JvmStatic external fun controller(handle: Long): String
+    @JvmStatic external fun controller(handle: Long): ByteArray?
     @JvmStatic external fun scroll(handle: Long, rows: Int)
     @JvmStatic external fun selectWord(handle: Long, col: Int, row: Int): Boolean
     @JvmStatic external fun extendSelection(handle: Long, anchorCol: Int, anchorRow: Int, col: Int, row: Int)
@@ -142,9 +143,11 @@ sealed interface TerminalPhase {
 // connection attaches again with a new snapshot. The phone is a Viewer until it types or takes control, unless the
 // session has no Controller.
 class RemoteTerminal(private val link: MachineLink, private val project: String, id: String?) {
-    private val handle = TerminalNative.create().also { check(it != 0L) { "No memory for the Terminal" } }
-    // All calls run on the main thread, except `feed` and `frame` during a read, which the native lock orders.
+    // The native client lives while `run` runs. All calls run on the main thread, except `feed` during a read,
+    // which the native lock orders.
+    private var handle = 0L
     private var closed = false
+    private val live get() = !closed && handle != 0L
     var id by mutableStateOf(id)
         private set
     var phase by mutableStateOf<TerminalPhase>(TerminalPhase.Connecting)
@@ -166,6 +169,9 @@ class RemoteTerminal(private val link: MachineLink, private val project: String,
     private val sized = CompletableDeferred<Unit>()
 
     suspend fun run() {
+        handle = TerminalNative.create()
+        if (handle == 0L) { phase = TerminalPhase.Ended("The phone has no memory for the Terminal"); return }
+        TerminalNative.resize(handle, size[0], size[1], size[2], size[3])
         try {
             coroutineScope {
                 scope = this
@@ -178,11 +184,17 @@ class RemoteTerminal(private val link: MachineLink, private val project: String,
             val attached = linkId
             linkId = null
             withContext(NonCancellable) {
-                if (attached != null) withTimeoutOrNull(3000) {
-                    try { link.request("terminal.detach", JSONObject().put("link", attached)) } catch (_: MachineError) {}
-                }
+                if (attached != null) detach(attached)
                 TerminalNative.destroy(handle)
+                handle = 0L
             }
+        }
+    }
+
+    // Ends a link on the Machine, so it stops counting as a Client of the session.
+    private suspend fun detach(current: String) {
+        withTimeoutOrNull(3000) {
+            try { link.request("terminal.detach", JSONObject().put("link", current)) } catch (_: MachineError) {}
         }
     }
 
@@ -215,6 +227,7 @@ class RemoteTerminal(private val link: MachineLink, private val project: String,
             phase = TerminalPhase.Live
             if (!read(current)) return
             linkId = null
+            detach(current)
             delay(250)
         }
     }
@@ -228,20 +241,20 @@ class RemoteTerminal(private val link: MachineLink, private val project: String,
                 return true
             }
             if (reply.result.optBoolean("done")) return true
-            val (flags, frame) = withContext(Dispatchers.Default) {
-                val flags = TerminalNative.feed(handle, reply.bytes)
-                flags to TerminalNative.frame(handle)?.let(TerminalFrame::decode)
-            }
+            val flags = withContext(Dispatchers.Default) { TerminalNative.feed(handle, reply.bytes) }
             if (closed) return false
             flush()
-            show(frame)
+            // The frame comes from the main thread, so it is never older than one that a scroll showed.
+            refresh()
             if (flags and TerminalNative.EXITED != 0) {
                 phase = TerminalPhase.Ended("The shell has exited")
                 return false
             }
+            // The desktop also stops at records that it cannot read; attaching again would get the same records.
             if (flags and TerminalNative.INVALID != 0) {
-                Log.d("AnvilMachine", "Terminal $id sent records that the phone cannot read; attaching again")
-                return true
+                Log.d("AnvilMachine", "Terminal $id sent records that the phone cannot read")
+                phase = TerminalPhase.Ended("This phone cannot read the Terminal's output")
+                return false
             }
         }
     }
@@ -250,13 +263,13 @@ class RemoteTerminal(private val link: MachineLink, private val project: String,
         val status = TerminalNative.status(handle)
         viewer = status[1] != 0
         others = maxOf(0, status[2] - 1)
-        if (viewer) controller = TerminalNative.controller(handle)
+        if (viewer) controller = TerminalNative.controller(handle)?.toString(Charsets.UTF_8).orEmpty()
         frame?.let { onFrame?.invoke(it) }
     }
 
     // Shows the current screen after a local change, such as a scroll or a selection.
     fun refresh() {
-        if (closed) return
+        if (!live) return
         show(TerminalNative.frame(handle)?.let(TerminalFrame::decode))
     }
 
@@ -265,51 +278,54 @@ class RemoteTerminal(private val link: MachineLink, private val project: String,
         val scope = scope ?: return
         scope.launch {
             writes.withLock {
-                if (closed) return@withLock
-                val bytes = TerminalNative.outgoing(handle)
+                if (!live) return@withLock
+                // Records wait in the client until a link exists.
                 val current = linkId ?: return@withLock
-                if (bytes.isEmpty()) return@withLock
-                repeat(20) {
+                val bytes = TerminalNative.outgoing(handle)
+                if (bytes == null || bytes.isEmpty()) return@withLock
+                for (attempt in 1..20) {
                     try {
                         link.call("terminal.write", JSONObject().put("link", current), bytes)
                         return@withLock
                     } catch (e: MachineError) {
-                        if (e.code != "busy") return@withLock
+                        if (e.code != "busy") break
                         delay(100)
                     }
                 }
+                if (live) TerminalNative.dropped(handle)
             }
         }
     }
 
     private fun after(sent: Boolean) {
-        if (!sent || closed) return
+        if (!sent || !live) return
         flush()
         refresh()
     }
 
-    fun type(text: String) { if (!closed && text.isNotEmpty()) after(TerminalNative.input(handle, text.toByteArray())) }
-    fun key(key: Int, mods: Int = 0, text: String? = null) { if (!closed) after(TerminalNative.key(handle, key, mods, text)) }
-    fun paste(text: String) { if (!closed && text.isNotEmpty()) after(TerminalNative.paste(handle, text.toByteArray())) }
-    fun take() { if (!closed) after(TerminalNative.take(handle)) }
+    fun type(text: String) { if (live && text.isNotEmpty()) after(TerminalNative.input(handle, text.toByteArray())) }
+    fun key(key: Int, mods: Int = 0, text: String? = null) { if (live) after(TerminalNative.key(handle, key, mods, text)) }
+    fun paste(text: String) { if (live && text.isNotEmpty()) after(TerminalNative.paste(handle, text.toByteArray())) }
+    fun take() { if (live) after(TerminalNative.take(handle)) }
 
     fun resize(cols: Int, rows: Int, cellWidth: Int, cellHeight: Int) {
         if (closed) return
         size = intArrayOf(cols, rows, cellWidth, cellHeight)
-        TerminalNative.resize(handle, cols, rows, cellWidth, cellHeight)
         sized.complete(Unit)
+        if (!live) return
+        TerminalNative.resize(handle, cols, rows, cellWidth, cellHeight)
         flush()
         refresh()
     }
 
-    fun scroll(rows: Int) { if (!closed) { TerminalNative.scroll(handle, rows); refresh() } }
-    fun selectWord(col: Int, row: Int) = !closed && TerminalNative.selectWord(handle, col, row).also { refresh() }
+    fun scroll(rows: Int) { if (live) { TerminalNative.scroll(handle, rows); refresh() } }
+    fun selectWord(col: Int, row: Int) = live && TerminalNative.selectWord(handle, col, row).also { refresh() }
     fun extendSelection(anchorCol: Int, anchorRow: Int, col: Int, row: Int) {
-        if (!closed) { TerminalNative.extendSelection(handle, anchorCol, anchorRow, col, row); refresh() }
+        if (live) { TerminalNative.extendSelection(handle, anchorCol, anchorRow, col, row); refresh() }
     }
-    fun selectAll() = !closed && TerminalNative.selectAll(handle).also { refresh() }
-    fun clearSelection() { if (!closed) { TerminalNative.clearSelection(handle); refresh() } }
-    fun selectionText(): String? = if (closed) null else TerminalNative.selectionText(handle)?.toString(Charsets.UTF_8)
+    fun selectAll() = live && TerminalNative.selectAll(handle).also { refresh() }
+    fun clearSelection() { if (live) { TerminalNative.clearSelection(handle); refresh() } }
+    fun selectionText(): String? = if (!live) null else TerminalNative.selectionText(handle)?.toString(Charsets.UTF_8)
     // The screen and its scrollback as text, for tests.
-    fun text(): String = if (closed) "" else TerminalNative.text(handle)?.toString(Charsets.UTF_8).orEmpty()
+    fun text(): String = if (!live) "" else TerminalNative.text(handle)?.toString(Charsets.UTF_8).orEmpty()
 }

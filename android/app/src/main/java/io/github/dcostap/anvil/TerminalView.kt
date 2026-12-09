@@ -218,8 +218,9 @@ class TerminalView(context: Context, private val terminal: RemoteTerminal, priva
 
     private fun typeText(text: String) {
         val mods = sticky.mods
+        // Sticky Ctrl and Alt apply to one key. A longer commit, such as a swiped word, clears them.
+        sticky.clear()
         if (mods != 0 && text.codePointCount(0, text.length) == 1) {
-            sticky.clear()
             val key = ghosttyKeyOf(text[0])
             when {
                 key != null -> terminal.key(key, mods, text.lowercase())
