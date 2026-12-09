@@ -276,15 +276,27 @@ test.describe("Terminal agent resume", function()
     local dir = USERDIR .. "/pi closed pane"
     system.mkdir(dir)
     local cli = system.getcwd() .. "/tests/fixtures/fake-pi/dist/cli.js"
-    local view = ready(terminal.open { cwd = system.getcwd(), shell = "cmd.exe /D /Q" })
+    -- Store PowerShell can start a direct child outside the Terminal's job.
+    local pwsh = os.getenv("LOCALAPPDATA") .. "/Microsoft/WindowsApps/Microsoft.PowerShell_8wekyb3d8bbwe/pwsh.exe"
+    local store = system.get_file_info(pwsh)
+    local shell = store and ('"%s" -NoLogo -NoProfile'):format(pwsh) or "cmd.exe /D /Q"
+    local view = ready(terminal.open { cwd = system.getcwd(), shell = shell })
     local id = view.session_id
     local restored
     local ok, err = pcall(function()
-      test.ok(view:write_input(string.format('"%s" "%s" --session-dir "%s" --model-events\r', exe, cli, dir)))
+      test.ok(view:write_input((store and "& " or "") .. string.format('"%s" "%s" --session-dir "%s" --model-events\r', exe, cli, dir)))
       test.ok(wait_for(view, function()
         return screen_text(view):find("FAKE_PI_READY", 1, true)
           and record(id).interrupted_pid > 0
-      end, 30), "Pi did not start: " .. screen_text(view))
+      end, 30), "The host did not detect Pi: " .. screen_text(view))
+      local first, current = session_file_name(dir)
+      test.ok(view:write_input("new\r"))
+      test.ok(wait_for(view, function()
+        for _, name in ipairs(system.list_dir(dir)) do
+          if name:match("%.jsonl$") and name ~= first then current = name end
+        end
+        return current and (record(id).recovery_agent or ""):find(current, 1, true)
+      end, 30), "The host did not record the new conversation")
       test.ok(view:write_input("idle\r"))
       test.ok(wait_for(view, function() return record(id).agent_state == "idle" end, 30))
       test.ok(panes.close(panes.pane_for_view(view)), "closing idle Pi asked for confirmation")
@@ -297,7 +309,7 @@ test.describe("Terminal agent resume", function()
       local resumed = without_extension(launches(dir)[2])
       test.equal(#resumed, 2)
       test.equal(resumed[1], "--session")
-      test.equal(resumed[2]:match("[^/\\]+$"), session_file_name(dir))
+      test.equal(resumed[2]:match("[^/\\]+$"), current)
     end)
     if restored then restored:on_close() end
     view:on_close()

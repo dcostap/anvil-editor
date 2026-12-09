@@ -235,6 +235,8 @@ The record's `recovery_agent` holds that report beside its process ID. An empty 
 
 Each process probe checks for a changed conversation in the same Pi process. A failed record write retries while the host runs. A revived host loads this copy before its first record write.
 
+Store PowerShell can start Pi outside the shell's Windows job. When the job has no command, the host checks the process in Pi's report. Pi or its launcher must be a live child of this shell. A process newer than the report cannot identify the interrupted command.
+
 `RESUME_AGENT` marks automatic resume input. The host keeps the copy until the new Pi reports its identity, a new command starts, or the resume ends normally. Another restart during startup can then resume the same conversation.
 
 A revived shell that ends before a command of its own also keeps the copy. For example, a PowerShell Store update ends running `pwsh` processes when new shells start. The next revival, such as a Sidebar click, resumes Pi.
