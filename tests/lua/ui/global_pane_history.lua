@@ -134,6 +134,31 @@ test.describe("Pane History", function()
     test.not_ok(require("core.pane_history").move("forward"))
   end)
 
+  test.it("goes back through each Pane once after the user returns to a Pane", function()
+    local zero = panes.create { factory = factory("zero") }
+    local one = panes.create { factory = factory("one") }
+    local two = panes.create { factory = factory("two") }
+    local three = panes.create { factory = factory("three") }
+    visit(zero)
+    visit(one)
+    visit(two)
+    visit(one)
+    move("back")
+    test.equal(panes.active(), two)
+    move("back")
+    test.equal(panes.active(), zero, "Back returned to the Pane that the user left")
+    move("newest")
+    test.equal(panes.active(), one)
+    visit(three)
+    move("back")
+    test.equal(panes.active(), one)
+    move("back")
+    test.equal(panes.active(), two)
+    move("back")
+    test.equal(panes.active(), zero, "Back went to an earlier visit of a Pane")
+    test.not_ok(require("core.pane_history").move("back"))
+  end)
+
   test.it("counts the Panes of one Pane Group as one place", function()
     local one = panes.create { factory = factory("one") }
     local two = panes.split(one, "right", { factory = factory("two") })
@@ -163,8 +188,7 @@ test.describe("Pane History", function()
     visit(three)
     move("back")
     test.equal(panes.active(), one)
-    move("back")
-    test.equal(panes.active(), three)
+    test.not_ok(require("core.pane_history").move("back"), "Back returned to the Pane that the user left")
   end)
 
   test.it("keeps the later cross-Project sequence and maps a history move to it", function()

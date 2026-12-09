@@ -14,7 +14,7 @@ Each observed Pane focus counts as a visit. A history move adds no visit. When t
 
 Returning to the same Pane after another Window had focus keeps the history position, including its Forward entries. The Panes of one Pane Group are one place. Consecutive visits to one Pane Group make one entry, for the last Pane that the user visited there.
 
-A focus change inside the current entry's Pane Group keeps the history position. Moves skip entries in the current Pane's group. The combined history compresses repeated consecutive Pane sequences, such as A → B → A → B, into their later copy.
+A focus change inside the current entry's Pane Group keeps the history position. Moves skip entries in the current Pane's group. The combined history keeps only the last visit to each place, so A → B → A becomes B → A, and Back never returns to a place twice.
 
 It preserves the current position. Pane identity includes its Project, so equal IDs in different Projects stay distinct. Each Project keeps its last 40 visits (`core.pane_history`) and sends them as `history` in its Pane report.
 
