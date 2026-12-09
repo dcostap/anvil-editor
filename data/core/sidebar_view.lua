@@ -927,6 +927,9 @@ function SidebarView:rebuild_rows()
       -- A Terminal Tab takes its agent's status from the Terminal Session record and its Pane's number.
       local record = item.terminal and records[item.terminal.session]
       local agent = record and record.state == "running" and tab.agent(record)
+      -- The record is the last that the host reported. A Terminal that waits for its host says so instead.
+      local notice = item.terminal and item.terminal.notice
+      if notice then agent = {state = "reconnecting", message = notice} end
       local copy = {agent = agent}
       for field, value in pairs(item) do copy[field] = value end
       item, copy.number = copy, numbers[numbered_panes.key(project.path, item.id)]

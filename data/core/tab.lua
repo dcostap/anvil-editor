@@ -62,7 +62,8 @@ function tab.describe(pane, number)
     item.name = tab.stable_title(item.name)
     item.terminal = {session = view.session_id, state = view.state, busy = view.busy, bell = view.bell_at,
       activity = view.get_activity and view:get_activity() or nil,
-      app = view.state == "running" and view.agent_app or nil, model = view.agent_model, host = view.host}
+      app = view.state == "running" and view.agent_app or nil, model = view.agent_model, host = view.host,
+      notice = view.connection_notice and view:connection_notice()}
     return item
   end
   local icon = view_icons.for_view(view)
@@ -172,7 +173,9 @@ function tab.agent_line(agent, now, unread)
     return text, tab.duration_text(elapsed), tone, not agent.finished and elapsed < 60 * 60
   end
   local text, since, tone = nil, agent.since, nil
-  if agent.step and agent.state ~= "blocked" then
+  if agent.state == "reconnecting" then
+    return agent.message, nil, nil, false
+  elseif agent.step and agent.state ~= "blocked" then
     text = agent.step
   elseif agent.state == "blocked" then
     text, tone = agent.message ~= "" and "Needs you: " .. agent.message or "Needs you", "warn"

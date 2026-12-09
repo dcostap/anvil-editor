@@ -325,7 +325,7 @@ With a nil `id`, it starts a shell through `terminal.start`. A first attach that
 
 The session's reader and writer use it as a host pipe. Lua carries the other end's records through `terminal.read` and `terminal.write`. After a disconnect, `core.machine_terminal` closes the pipe pair.
 
-The session then waits in the reconnecting state, with no time limit, and attaches again with a new snapshot when the Machine returns. A closed session sends its last record, such as CLOSE or DETACH, through the link after its pipe closes. The Client then sends `terminal.detach`.
+The session then waits in the reconnecting state, with no time limit, and attaches again with a new snapshot when the Machine returns. The session drops input while it waits. So after one second, the View dims its last screen and shows "Reconnecting to <Machine>" in its middle (`TerminalView:connection_notice()`). Its Sidebar row shows the same text in place of the agent status that the Machine last listed. A local Terminal that waits for its host shows "Reconnecting" by the same rule. A closed session sends its last record, such as CLOSE or DETACH, through the link after its pipe closes. The Client then sends `terminal.detach`.
 
 A later `not_found` attach means the session ended on the Machine. The attach ROLE comes before the snapshot. The Client applies it with the snapshot, so a key that the user types when the screen shows goes out with its role.
 
