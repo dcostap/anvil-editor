@@ -814,6 +814,42 @@ test.describe("Machine server", function()
     test.equal(bytes, "- [ ] Todo\n")
   end)
 
+  -- A Full Client opens a folder outside the Projects: the Machine adds it to the Sidebar's recent Projects and serves
+  -- it. The App State keeps its other values.
+  test.it("adds a folder to its Sidebar's Projects for a Full Client only", function(context)
+    stop_server(context)
+    local other = common.normalize_path(context.root .. PATHSEP .. "other")
+    test.ok(common.mkdirp(other))
+    write_file(other .. PATHSEP .. "photo.png", "png")
+    write_file(context.user .. PATHSEP .. "appstate.lua",
+      string.format("return { recents = { %q }, window_mode = \"maximized\" }\n", context.project))
+    context.server, context.discovery = machine_server.start(context.user, {})
+    local _, viewer = pair(context, "view")
+    test.equal(call(viewer, "projects.add", {path = other}).error.code, "forbidden")
+    local client = owner(context)
+    test.equal(call(client, "files.read", {path = other .. PATHSEP .. "photo.png"}).error.code, "outside_project")
+    test.equal(call(client, "projects.add", {path = other .. PATHSEP .. "photo.png"}).error.code, "not_a_folder")
+    test.equal(call(client, "projects.add", {path = context.root .. PATHSEP .. "missing"}).error.code, "not_a_folder")
+    test.equal(call(client, "projects.add", {path = "other"}).error.code, "invalid_path")
+    test.equal(call(client, "projects.add", {path = context.user .. PATHSEP .. "machine"}).error.code, "private")
+
+    test.same(call(client, "projects.add", {path = other .. PATHSEP}).result, {path = other})
+    test.same(call(client, "projects.add", {path = context.project}).result, {path = context.project})
+    local paths = {}
+    for i, project in ipairs(call(client, "projects.list", {}).result.projects) do paths[i] = project.path end
+    test.same(paths, {other, context.project})
+    local _, bytes = call(client, "files.read", {path = other .. PATHSEP .. "photo.png"})
+    test.equal(bytes, "png")
+    local state = dofile(context.user .. PATHSEP .. "appstate.lua")
+    test.same(state, {recents = {other, context.project}, window_mode = "maximized"})
+  end)
+
+  test.it("adds no folder to a fixed list of Projects", function(context)
+    local other = context.root .. PATHSEP .. "other"
+    test.ok(common.mkdirp(other))
+    test.equal(call(owner(context), "projects.add", {path = other}).error.code, "fixed_projects")
+  end)
+
   -- The phone lists the Projects that desktop Windows show first, and folds the others by their last activity. A
   -- Project that the Sidebar folds starts folded on the phone.
   test.it("marks the Projects that desktop Windows show, with each Project's last activity and fold", function(context)

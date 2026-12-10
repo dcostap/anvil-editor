@@ -214,6 +214,36 @@ test.describe("File Search on a Machine", function()
     end
   end)
 
+  -- A Machine that serves its Sidebar's Projects adds the folder to them, and the folder opens as a Project.
+  test.it("opens a folder of the Machine outside its Projects as a Project", function(context)
+    machine_server.stop(context.server)
+    local folder = assert(os.getenv("SystemRoot")) .. PATHSEP .. "anvil-photos-" .. math.floor(system.get_time() * 1000)
+    write_file(machine_copy(context, folder .. PATHSEP .. "photo.png"), "png")
+    write_file(context.user .. PATHSEP .. "appstate.lua", string.format("return { recents = { %q } }\n", context.project))
+    context.server = machine_server.start(context.user, { "--test-root", context.store })
+    fs.use_machine(machine_server.discovery_path(context.user), { context.project })
+    local mp = require "core.machine_project"
+    local current, open = mp.current, core.open_project_in_same_window
+    local opened
+    context.restore_machine = function() mp.current, core.open_project_in_same_window = current, open end
+    core.open_project_in_same_window = function(key) opened = key; return true end
+    test.ok(wait_until(function() return fs.machine.state == "ready" end), "The Client did not connect")
+    mp.current = mp.key(fs.machine.machine, context.project)
+
+    fuzzy_searcher.open(folder .. PATHSEP)
+    local picker = test.not_nil(core.fuzzy_searcher_active_view)
+    test.ok(wait_until(function()
+      local row = picker.results[1]
+      return row and row.kind == "machine_folder" and common.path_equals(row.path, folder)
+    end), "status=" .. tostring(picker.status))
+    test.equal(#picker.results, 1)
+    test.ok(command.perform("fuzzy:confirm"))
+    test.ok(wait_until(function() return opened end), "The folder did not open as a Project")
+    test.equal(opened, mp.key(fs.machine.machine, folder))
+    local state = dofile(context.user .. PATHSEP .. "appstate.lua")
+    test.ok(common.path_equals(state.recents[1], folder))
+  end)
+
   test.it("tells that a Text Search did not reach the Machine", function(context)
     machine_server.stop(context.server)
     test.ok(wait_until(function() return fs.machine.state == "waiting" end), "The Client did not see the disconnect")
