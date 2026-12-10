@@ -719,6 +719,38 @@ class MachinesTest {
         assertEquals(true, address.getString("project").startsWith("anvil-machine://") && address.getString("project").endsWith("/Garden"))
     }
 
+    // The plus button opens its menu over the keyboard. The keyboard stays open, and a tap outside closes the menu.
+    @Test
+    fun opensTheAttachMenuOverTheKeyboard() = fakeMachine {
+        openPi(features = "\"terminal.list\",\"files.put_temp\"")
+        rule.onNode(hasSetTextAction()).performTextReplacement("Look at this")
+        val decor = rule.activity.window.decorView
+        fun keyboard(): Boolean {
+            var shown = false
+            rule.runOnUiThread { shown = androidx.core.view.ViewCompat.getRootWindowInsets(decor)
+                ?.isVisible(androidx.core.view.WindowInsetsCompat.Type.ime()) == true }
+            return shown
+        }
+        rule.waitUntil(10_000) { keyboard() }
+        rule.onNodeWithContentDescription("Attach").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        rule.waitUntil(5_000) { rule.onAllNodes(hasText("Photos")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("Camera").assertExists()
+        rule.onNodeWithText("Files").assertExists()
+        Thread.sleep(1_000)
+        assertEquals("The keyboard stays open under the menu", true, keyboard())
+        rule.onNode(hasSetTextAction()).assert(hasText("Look at this"))
+        // A tap on the draft, through Android's input, as a finger taps. Compose test clicks skip the window system.
+        val center = rule.onNode(hasSetTextAction()).fetchSemanticsNode().boundsInWindow.center
+        val origin = IntArray(2).also { decor.getLocationOnScreen(it) }
+        val (x, y) = origin[0] + center.x to origin[1] + center.y
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val time = android.os.SystemClock.uptimeMillis()
+        instrumentation.sendPointerSync(android.view.MotionEvent.obtain(time, time, android.view.MotionEvent.ACTION_DOWN, x, y, 0))
+        instrumentation.sendPointerSync(android.view.MotionEvent.obtain(time, time + 50, android.view.MotionEvent.ACTION_UP, x, y, 0))
+        rule.waitUntil(5_000) { rule.onAllNodes(hasText("Photos")).fetchSemanticsNodes().isEmpty() }
+        assertEquals(true, keyboard())
+    }
+
     // Messages go out in order: a text sent while an earlier message uploads its photo waits for that message.
     @Test
     fun sendsMessagesInOrderWhileAPhotoUploads() = fakeMachine {

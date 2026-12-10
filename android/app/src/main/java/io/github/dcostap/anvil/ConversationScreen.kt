@@ -65,6 +65,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
+import androidx.compose.ui.window.PopupProperties
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -276,7 +277,6 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
         incoming.attachments.forEach { link.attach(conversation, it) }
         took()
     }
-    var attaching by remember { mutableStateOf(false) }
     val afterKeyboard = rememberAfterKeyboard()
     // The photo in the editor, and what Done does with the result.
     var editing by remember { mutableStateOf<Pair<android.graphics.Bitmap, (android.graphics.Bitmap) -> Unit>?>(null) }
@@ -499,7 +499,9 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
                 working = working, stopping = stopping, canStop = link.level == "full" && online,
                 canAttach = "files.put_temp" in link.features || link.features.isEmpty(), setup = setup, choose = { afterKeyboard { choosing = true } },
                 context = piContext, openContext = { afterKeyboard { contextOpen = true } },
-                paste = { add(it) }, attach = { afterKeyboard { attaching = true } }, open = ::open, remove = { link.replace(conversation, it.id, null) },
+                paste = { add(it) }, camera = ::takePhoto,
+                photos = { photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                files = { documents.launch(arrayOf("*/*")) }, open = ::open, remove = { link.replace(conversation, it.id, null) },
                 pick = { if (!openSheet("/" + it.name)) field.setTextAndPlaceCursorAtEnd("/${it.name} ") },
                 send = {
                     actionError = null
@@ -516,9 +518,6 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
             }
         }
     }
-    if (attaching) AttachSheet({ attaching = false }, camera = ::takePhoto,
-        photos = { photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-        files = { documents.launch(arrayOf("*/*")) })
     editing?.let { (bitmap, done) ->
         BackHandler { editing = null }
         ImageEditor(bitmap, done = { done(it); editing = null }, cancel = { editing = null })
@@ -641,13 +640,13 @@ private fun Modifier.fadeTop() = graphicsLayer { compositingStrategy = Compositi
 
 // The draft and its attachments, then a row with the plus button, Pi's model, its context use and one round button.
 // With text or files, the button sends; the message steers Pi when Pi works. Without them, while Pi works, the button
-// stops Pi. The plus button adds photos and files, and the keyboard can paste images. A draft that starts with "/"
+// stops Pi. The plus button opens a menu of photos and files over the keyboard, and the keyboard can paste images. A draft that starts with "/"
 // offers Pi's commands. While Pi starts, the user can write and send; the message goes when Pi is ready.
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun Composer(field: TextFieldState, attachments: List<Attachment>, commands: List<PiCommand>, connecting: Boolean, working: Boolean,
     stopping: Boolean, canStop: Boolean, canAttach: Boolean, setup: PiSetup?, choose: () -> Unit, context: PiContext?,
-    openContext: () -> Unit, paste: (List<Uri>) -> Unit, attach: () -> Unit, open: (Attachment) -> Unit, remove: (Attachment) -> Unit,
+    openContext: () -> Unit, paste: (List<Uri>) -> Unit, camera: () -> Unit, photos: () -> Unit, files: () -> Unit, open: (Attachment) -> Unit, remove: (Attachment) -> Unit,
     pick: (PiCommand) -> Unit, send: () -> Unit, stop: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val canSend = field.text.isNotBlank() || attachments.isNotEmpty()
@@ -689,9 +688,7 @@ private fun Composer(field: TextFieldState, attachments: List<Attachment>, comma
                 disabledContainerColor = Color.Transparent, focusedIndicatorColor = Color.Transparent,
                 unfocusedIndicatorColor = Color.Transparent, disabledIndicatorColor = Color.Transparent))
         Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (canAttach) IconButton(onClick = attach, Modifier.size(40.dp)) {
-                Icon(painterResource(R.drawable.ic_plus), "Attach", Modifier.size(22.dp), tint = colors.onSurfaceVariant)
-            }
+            if (canAttach) AttachMenu(camera, photos, files)
             Box(Modifier.weight(1f)) { setup?.let { ModelChip(it, open = choose) } }
             context?.let { ContextMeter(it, Modifier.padding(end = 4.dp), open = openContext) }
             val active = canSend || stops
@@ -742,22 +739,23 @@ fun FileChip(name: String, modifier: Modifier = Modifier) {
     }
 }
 
-// Camera, Photos and Files, as three large buttons.
-@OptIn(ExperimentalMaterial3Api::class)
+// The plus button and its menu of Camera, Photos and Files. The menu does not take focus, so the keyboard stays open
+// and the draft keeps its cursor. A tap outside the menu closes it and also reaches what is under it.
 @Composable
-private fun AttachSheet(dismiss: () -> Unit, camera: () -> Unit, photos: () -> Unit, files: () -> Unit) {
+private fun AttachMenu(camera: () -> Unit, photos: () -> Unit, files: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    ModalBottomSheet(onDismissRequest = dismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        dragHandle = { SheetHandle() }, contentWindowInsets = { WindowInsets.navigationBars }, containerColor = colors.surface) {
-        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 28.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    var open by remember { mutableStateOf(false) }
+    // Back reaches the activity, because the menu does not take focus.
+    BackHandler(open) { open = false }
+    Box {
+        IconButton(onClick = { open = true }, Modifier.size(40.dp)) {
+            Icon(painterResource(R.drawable.ic_plus), "Attach", Modifier.size(22.dp), tint = colors.onSurfaceVariant)
+        }
+        DropdownMenu(open, { open = false }, properties = PopupProperties(focusable = false), shape = RoundedCornerShape(20.dp)) {
             for ((label, icon, act) in listOf(Triple("Camera", R.drawable.ic_camera, camera), Triple("Photos", R.drawable.ic_image, photos),
                 Triple("Files", R.drawable.ic_file, files))) {
-                Column(Modifier.weight(1f).clip(RoundedCornerShape(18.dp)).background(colors.surfaceContainer)
-                    .press(RoundedCornerShape(18.dp)) { dismiss(); act() }.padding(vertical = 18.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(painterResource(icon), null, Modifier.size(26.dp), tint = colors.primary)
-                    Text(label, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                }
+                DropdownMenuItem({ Text(label) }, { open = false; act() }, Modifier.widthIn(min = 180.dp),
+                    leadingIcon = { Icon(painterResource(icon), null, Modifier.size(22.dp)) })
             }
         }
     }
