@@ -2668,7 +2668,7 @@ function fuzzy_searcher.visible_file_metadata(view, font, first, last)
 end
 
 local function draw_new_project_result_row(font, r, x, y, width)
-  local prefix = "Open this new folder as project: "
+  local prefix = r.kind == "machine_folder" and "Open as Project: " or "Open this new folder as project: "
   local cx = renderer.draw_text(font, prefix, x, y, style.dim)
   local project_font = style.view_text_font
   local project_y = y + math.max(0, math.floor((font:get_height() - project_font:get_height()) / 2))
@@ -3575,6 +3575,7 @@ function path_search.plan(text, options)
     end
     return { external = explicit, explicit = explicit, query = query, mode = mode }
   end
+  if path_search.off_machine(query) then return { off_machine = true, query = query, mode = mode } end
 
   local parts = path_search.external_path_parts(query) or { query = query }
   if not explicit and parts.scope then
@@ -3591,6 +3592,28 @@ function path_search.plan(text, options)
   parts.mode = mode
   parts.input_path = query
   return parts
+end
+
+---True when a Project on a Machine cannot open the path. The Machine serves only its Projects, and this PC's file
+---at that path is not the Machine's file.
+path_search.OFF_MACHINE = "This path is not in a Project of this Machine"
+function path_search.off_machine(path)
+  local fs = require "core.fs"
+  return fs.machine_file(path) and not fs.on_machine(path)
+end
+
+---The row that opens a folder of the Machine as a Project, or nil. The Machine adds the folder to its Projects first.
+---That needs Full control and a Machine that knows `projects.add`.
+function path_search.machine_folder_row(path)
+  local client, machine_project = require("core.fs").machine, require("core.machine_project")
+  local machine = machine_project.parse(machine_project.current)
+  if not (client and machine and client.level == "full") then return nil end
+  for _, feature in ipairs(client.features or {}) do
+    if feature == "projects.add" then
+      path = common.normalize_path(path)
+      return { kind = "machine_folder", label = path, path = path, machine = machine, match_spans = {} }
+    end
+  end
 end
 
 -- The typed path's information comes from a worker. Each refresh asks for it, and a busy
@@ -3676,7 +3699,7 @@ function path_search.direct_result(text, line, col, case_sensitive, wait)
     or query:find("[/\\]", 1) ~= nil
   local ok, path = pcall(common.normalize_path,
     absolute and expanded or (project_dir() .. PATHSEP .. expanded))
-  if not ok or not path then return nil end
+  if not ok or not path or path_search.off_machine(path) then return nil end
 
   local info, known = path_search.direct_info(path, wait)
   if info then
@@ -6191,6 +6214,9 @@ function FSView:refresh_normal(base, line, col, reset_selection, force_refresh)
     kill_file_search()
     self:start_current_buffer_symbol_search(base, reset_selection)
     return
+  elseif path_plan.off_machine then
+    kill_file_search()
+    out[1] = path_search.machine_folder_row(path_plan.query)
   elseif path_plan.external or path_plan.project_scope then
     kill_file_search()
     local query = fuzzy_searcher.path_match_query(base)
@@ -6265,7 +6291,9 @@ function FSView:refresh_normal(base, line, col, reset_selection, force_refresh)
   out = path_search.prepend_direct(out, direct)
   out = path_search.filter_file_picker_results(out, self.file_picker)
 
-  if path_plan.external then
+  if path_plan.off_machine then
+    self.status = path_search.OFF_MACHINE
+  elseif path_plan.external then
     if bare_path_search then
       local count = 0
       for _, r in ipairs(out) do if r.kind == "project" then count = count + 1 end end
@@ -7581,8 +7609,9 @@ function FSView:start_modifier_search(base, line, col, grep, reset_selection, ex
   if reset_selection then self.selected, self.viewport_offset = 1, 1 end
   self.has_more = false
   self.status = self.query_modifiers.error or "Searching files…"
-  if self.query_modifiers.error then
+  if self.query_modifiers.error or (path_plan and path_plan.off_machine) then
     self.results = {}
+    self.status = self.query_modifiers.error or path_search.OFF_MACHINE
     return
   end
   if path_plan and path_plan.external and everything.state == "unknown" then probe_everything(self) end
@@ -8444,6 +8473,22 @@ function FSView:activate_create_path(r, new_group)
   return opened
 end
 
+-- The Machine adds the folder to its Projects, then the folder opens as a Project, as the Machines dialog opens one.
+function FSView:open_machine_folder(r, new_group)
+  local client = require("core.fs").machine
+  if not client then return false end
+  if not new_group then self:close("project_switch") end
+  client:request("projects.add", { path = r.path }, nil, function(err, result)
+    if err then return core.error("Cannot open %s: %s", r.path, err.message or err.code) end
+    local key = require("core.machine_project").key(r.machine, result.path)
+    core.log_quiet("Fuzzy Searcher: opening a folder of the Machine as a Project")
+    core.add_thread(function()
+      if new_group then core.open_project_in_new_window(key) else core.open_project_in_same_window(key) end
+    end)
+  end)
+  return true
+end
+
 function FSView:confirm_folder_open(r, new_group)
   local path = r.abs_path or r.path or r.project
   -- A Machine Project's key is not a path on this PC. Normalization would change its separators.
@@ -8711,6 +8756,7 @@ function FSView:activate_selected_result(new_group)
   if r.kind == "create_path" then
     return self:activate_create_path(r, new_group)
   end
+  if r.kind == "machine_folder" then return self:open_machine_folder(r, new_group) end
   if r.kind == "folder" or r.kind == "project" or r.kind == "new_project"
       or (r.kind == "path" and r.is_folder and r.project) then
     return self:confirm_folder_open(r, new_group)
@@ -9174,7 +9220,7 @@ function FSView:draw_open_content()
       elseif r.kind == "path" or r.kind == "create_path" then
         reset_rendered_file_group()
         draw_path_result_row(font, r, x + pad, row_y, row_text_w)
-      elseif r.kind == "new_project" then
+      elseif r.kind == "new_project" or r.kind == "machine_folder" then
         reset_rendered_file_group()
         draw_new_project_result_row(font, r, x + pad, row_y, row_text_w)
       elseif r.kind == "item" then
@@ -9236,6 +9282,9 @@ function FSView:draw_open_content()
         r.is_folder and "Enter: create" or "Enter: create  ·  Ctrl+Enter: create and open in a new Pane Group")
     elseif r and r.kind == "project" then
       fuzzy_searcher.projects.draw_preview(fuzzy_searcher.projects.of(r), px, py, preview_w, preview_h)
+    elseif r and r.kind == "machine_folder" then
+      fuzzy_searcher.draw_preview_info(px, py, preview_w, preview_h, "Open as Project", style.accent,
+        display_root(r.path), nil, nil, nil)
     elseif r and r.kind == "path" and r.is_folder then
       fuzzy_searcher.draw_preview_info(px, py, preview_w, preview_h, "Folder",
         style.accent, display_root(r.project or r.path), r.match_spans, nil,

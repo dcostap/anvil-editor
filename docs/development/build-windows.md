@@ -107,7 +107,9 @@ The source artwork is `resources\icons\logo-source.png`. To replace the app logo
 3. Check the generated icons at small sizes on light and dark backgrounds.
 4. Run `update-anvil-dev-build.bat` to rebuild, install, and restart the dev portable app.
 
-The generator needs Python and Pillow. It crops transparent outer padding and adds no inset. It updates the Linux PNG, Windows ICO, macOS ICNS, and native window icon.
+The generator needs Python, Pillow and NumPy. It crops transparent outer padding and adds no inset. It updates the Linux PNG, Windows ICO, macOS ICNS, native window icon, and the Companion's Android launcher icon.
+
+The Android icon is an adaptive icon in `android/app/src/main/res/mipmap-*`. A launcher shows the middle 72 dp of its 108 dp layers, in a mask shape of its own: a circle, a squircle or a rounded square. The logo fills those 72 dp. Its rim and corners fade into the background layer, a smooth fit of the logo's own background colors. So no mask shape shows a seam or the logo's corners. After a logo change, check the icon on the emulator's home screen.
 
 Linux packages use the generated PNG. Do not edit generated icons separately. Commit the source PNG and all generated files together.
 

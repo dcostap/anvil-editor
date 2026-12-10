@@ -105,6 +105,7 @@ On a Machine, split `core.control` into two parts:
 - A server that Anvil started ends when Anvil ends. Terminal Sessions keep running, as they do today, but other devices cannot reach them until Anvil starts again.
 - For a Machine that other devices must always reach, the user runs `anvil serve` alone. That server runs without a UI and does not end with Anvil.
 - Without a Project list, the server serves the Projects of its user folder's Sidebar: Scratch and the recent Projects.
+- In a Project on a Machine, type the absolute path of another folder of that Machine in File Search. With Full control, the Open as Project row adds the folder to the Machine's recent Projects and opens it.
 - The server listens on loopback. Other devices reach it through a forwarder that the user sets up, such as Tailscale Serve, or through Share on Local Network. That setting opens a second listener on all networks with the same port. A Client on that listener must use TLS.
 - The server uses port 7690 when it can, so a forwarder's configuration stays correct across restarts.
 

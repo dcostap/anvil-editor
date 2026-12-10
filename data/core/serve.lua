@@ -18,6 +18,7 @@ local FEATURES = {"projects.list", "files.list", "files.changes", "files.stat", 
 local SERVICES = {"core.serve_files", "core.serve_search", "core.serve_layout", "core.serve_external", "core.serve_ports",
   "core.serve_exec"}
 FEATURES[#FEATURES + 1] = "projects.paths"
+FEATURES[#FEATURES + 1] = "projects.add"
 FEATURES[#FEATURES + 1] = "files.transfer"
 for _, name in ipairs({"external.register", "external.list", "external.read", "external.post", "chat.read", "chat.recipients", "chat.send", "chat.reply"}) do
   FEATURES[#FEATURES + 1] = name
@@ -45,7 +46,7 @@ end
 local MAX_CLIENTS, MAX_REQUEST_JSON, MAX_FILE, HELLO_TIMEOUT = 32, 64 * 1024, 16 * 1024 * 1024, 10
 local MAX_SAVES, PAIRING_TIME, PAIRING_ATTEMPTS, MAX_NAME = 1024, 300, 5, 100
 -- A View device only reads. These methods need Full control.
-local FULL_CONTROL = {["files.transfer"] = true, ["layout.set"] = true, ["files.write"] = true, ["files.put_temp"] = true, ["clipboard.set"] = true, ["files.mkdir"] = true, ["files.move"] = true,
+local FULL_CONTROL = {["projects.add"] = true, ["files.transfer"] = true, ["layout.set"] = true, ["files.write"] = true, ["files.put_temp"] = true, ["clipboard.set"] = true, ["files.mkdir"] = true, ["files.move"] = true,
   ["files.copy"] = true, ["files.delete"] = true, ["pairing.start"] = true, ["devices.list"] = true, ["devices.revoke"] = true,
   ["terminal.start"] = true, ["pi.new"] = true, ["pi.start"] = true, ["terminal.snooze"] = true, ["projects.fold"] = true, ["terminal.close"] = true, ["pi.models"] = true, ["pi.configure"] = true,
   ["pi.image"] = true, ["pi.compact"] = true, ["sharing.set"] = true, ["external.register"] = true, ["external.post"] = true, ["chat.read"] = true,
@@ -474,8 +475,8 @@ local function content_roots()
   return roots
 end
 
--- Returns the absolute Machine path, or nil, an error code and a message.
-local function check_path(path)
+-- Returns the normalized absolute path, or nil, an error code and a message. The path can be outside the Projects.
+local function valid_path(path)
   if type(path) ~= "string" or not common.is_absolute_path(path) then
     return nil, "invalid_path", "The path must be absolute"
   end
@@ -487,6 +488,14 @@ local function check_path(path)
       or path:match("[ .]\\") or path:match("[ .]$") or common.path_has_windows_reserved_filename(path)) then
     return nil, "invalid_path", "Invalid Windows path"
   end
+  return path
+end
+
+-- Returns the absolute Machine path, or nil, an error code and a message.
+local function check_path(path)
+  local code, message
+  path, code, message = valid_path(path)
+  if not path then return nil, code, message end
   for _, root in ipairs(content_roots()) do
     if contains(root, path) then
       local disk = resolved_disk(disk_path(path))
@@ -677,6 +686,41 @@ local function list_projects(client, id, params)
   reply(client, id, {result = {projects = list}})
 end
 
+-- `projects.add {path}` adds a folder of this Machine to the top of the Sidebar's recent Projects, so a Client can
+-- open it as a Project. Full control can already start a Terminal in any folder, so it gives no new access. Each
+-- Project process merges its own changes into the saved list, so they keep the new Project. A server with a fixed
+-- list of Projects refuses it.
+local function add_project(client, id, params)
+  if server.projects then return fail(client, id, "fixed_projects", "This Machine serves a fixed list of Projects") end
+  local path, code, message = valid_path(params.path)
+  if not path then return fail(client, id, code, message) end
+  path = common.normalize_volume(path)
+  local disk = machine.final_path(disk_path(path))
+  local info = disk and system.get_file_info(disk)
+  if not info or info.type ~= "dir" then return fail(client, id, "not_a_folder", "This Machine has no such folder") end
+  if is_private(disk) then return fail(client, id, "private", "The folder holds the credentials of this Machine") end
+  local known = project_root(path)
+  if known then return reply(client, id, {result = {path = known}}) end
+  local state_path = USERDIR .. PATHSEP .. "appstate.lua"
+  local chunk = system.get_file_info(state_path) and loadfile(state_path, "t", {})
+  local ok, state = pcall(chunk or function() return {} end)
+  -- Do not replace an App State that cannot be read: it also keeps the window and other values.
+  if not ok or type(state) ~= "table" then
+    return fail(client, id, "save_failed", "Cannot read the recent Projects of this Machine")
+  end
+  local recents = {path}
+  for _, other in ipairs(type(state.recents) == "table" and state.recents or {}) do
+    if type(other) == "string" and not common.path_equals(other, path) then recents[#recents + 1] = other end
+  end
+  state.recents = recents
+  if not pcall(write_file, state_path, "return " .. common.serialize(state, {pretty = true})) then
+    return fail(client, id, "save_failed", "Cannot save the recent Projects of this Machine")
+  end
+  server.sidebar = nil
+  log("Machine server added a Project for %s", client.device or "the owner")
+  reply(client, id, {result = {path = path}})
+end
+
 local function list_devices(client, id)
   local devices = {}
   for _, device in ipairs(server.devices) do
@@ -776,6 +820,7 @@ local function handle(client, id, body, bytes)
   -- A Client checks that a quiet connection still works.
   if request.method == "ping" then return reply(client, id, {result = {}}) end
   if request.method == "projects.list" then return list_projects(client, id, params) end
+  if request.method == "projects.add" then return add_project(client, id, params) end
   if request.method == "projects.paths" then
     local root = project_root(params.project)
     if not root then return fail(client, id, "not_a_project", "Unknown Project") end
