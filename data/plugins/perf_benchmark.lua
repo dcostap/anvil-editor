@@ -1464,7 +1464,7 @@ local function scenario_is_ready()
     local function closed() end
     open.owner = { state = "ready", request = closed, close = closed }
     -- The one-second countdown must not change between the three static captures.
-    local code = { code = "482913", level = "full", made = os.time() }
+    local code = { code = "482913", level = "full", made = os.time(), pin = string.rep("ab", 32) }
     open.active_code = function() code.expires = system.get_time() + 271.5; return code end
     open.device_list:set_rows({
       { id = "a", name = "2412DPC0AG", level = "view", paired = os.time() - 86400 },

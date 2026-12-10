@@ -11,6 +11,7 @@ local Dialog = require("core.ui.dialog").Dialog
 local Button = require "core.ui.button"
 local List = require "core.ui.list"
 local Segmented = require "core.ui.segmented"
+local Switch = require "core.ui.switch"
 local TextField = require "core.ui.text_field"
 local StatusDot = require "core.ui.status_dot"
 local MachineClient = require "core.machine_client"
@@ -29,6 +30,8 @@ local DEFAULT_PORT = 7690
 local DEVICES_INTERVAL = 2
 
 local LEVELS = { full = "Full control", view = "View only" }
+-- The side of the pairing QR code, in pixels at scale 1.
+local QR_SIZE = 168
 
 local function server_file()
   return USERDIR .. PATHSEP .. "machine" .. PATHSEP .. "server.json"
@@ -61,7 +64,7 @@ local function machine_label(record)
 end
 
 function MachineDialog:new()
-  MachineDialog.super.new(self, { title = "Machines", width = 600 })
+  MachineDialog.super.new(self, { title = "Machines", width = 640 })
   self.page_control = Segmented({
     options = { { value = "others", label = "Connect to a Machine" }, { value = "this", label = "Share this PC" } },
     value = "others",
@@ -73,15 +76,14 @@ function MachineDialog:new()
   local row_h = ui.metrics().control_h
 
   -- This PC
-  self.access_button = Button({ label = "Share on Tailnet", size = "small",
-    on_click = function() self:toggle_access() end })
+  -- The switches show the sharing state from update_buttons, so they never flip themselves.
+  self.access_switch = Switch({ on_change = function() self:toggle_access(); return false end })
   self.copy_address_button = Button({ label = "Copy Address", size = "small", visible = false,
     on_click = function()
       local address = self:shared_address()
       if address then system.set_clipboard(address) end
     end })
-  self.lan_button = Button({ label = "Share on Local Network", size = "small",
-    on_click = function() self:toggle_lan() end })
+  self.lan_switch = Switch({ on_change = function() self:toggle_lan(); return false end })
   self.copy_lan_button = Button({ label = "Copy Address", size = "small", visible = false,
     on_click = function()
       local address = self:lan_address()
@@ -136,14 +138,17 @@ function MachineDialog:new()
     on_submit = function() return self:valid_code(), "Enter the six-digit code from the other Machine." end })
   self.pair_button = Button({ label = "Pair Machine", kind = "primary", on_click = function() self:pair() end })
 
-  self.access_row = layout.Field { title = "Tailnet", description = "", stacked = true,
-    control = layout.Row { self.access_button, self.copy_address_button } }
-  self.lan_row = layout.Field { title = "Local network", description = "", stacked = true,
-    control = layout.Row { self.lan_button, self.copy_lan_button } }
+  self.access_row = layout.Field { title = "Tailnet", description = "",
+    control = layout.Row { self.copy_address_button, self.access_switch } }
+  self.lan_row = layout.Field { title = "Local network", description = "",
+    control = layout.Row { self.copy_lan_button, self.lan_switch } }
   self.code_text = layout.Text { role = "title", wrap = false }
   self.code_timer = layout.Text { role = "meta", wrap = false }
   self.qr = require("core.ui.control") {visible = false}
-  function self.qr:measure() return 0, self.side or 0 end
+  function self.qr:measure()
+    local side = math.floor(QR_SIZE * SCALE + 0.5)
+    return side, side
+  end
   function self.qr:draw()
     if not self.image then return end
     local side = math.min(self.w, self.h, self.side)
@@ -155,14 +160,13 @@ function MachineDialog:new()
   self.devices_group = layout.Group { title = "Devices with access to this PC", self.device_list,
     layout.Row { justify = "end", self.revoke_button } }
   self.this_page = layout.Column {
-    layout.Group {
+    layout.Group { layout.Row { gap = 20, align = "start", self.qr, layout.Column { gap = 10, grow = 1,
       self.access_row,
       self.lan_row,
-      layout.Field { title = "New pairing code", stacked = true,
-        control = layout.Row { self.level_control, layout.Spacer {grow=1}, self.code_button } },
+      layout.Separator {},
       self.code_row,
-      self.qr,
-    },
+      layout.Row { self.level_control, layout.Spacer {grow=1}, self.code_button },
+    } } },
     self.devices_group,
   }
   self.add_button = Button { label = "Pair another Machine", on_click = function() self:show_page("pair") end }
@@ -278,11 +282,12 @@ function MachineDialog:update_buttons()
   self.revoke_button.enabled = ready and self.device_list:selected_row() ~= nil
   local state = self.access and self.access.state
   self.access_row.control.visible = state == "off" or state == "on" or state == "error"
-  self.access_button.enabled = not self.changing_access
-  self.access_button.label = state == "on" and "Stop Sharing" or "Share on Tailnet"
+  self.access_switch.enabled = not self.changing_access
+  -- While a change runs, a switch shows the value that the user chose.
+  self.access_switch:set_value((state == "on") ~= (self.changing_access == true))
   self.copy_address_button.visible = self:shared_address() ~= nil
-  self.lan_button.enabled = ready and self.lan ~= nil and not self.changing_lan
-  self.lan_button.label = self.lan and self.lan.lan and "Stop Sharing" or "Share on Local Network"
+  self.lan_switch.enabled = ready and self.lan ~= nil and not self.changing_lan
+  self.lan_switch:set_value((self.lan and self.lan.lan or false) ~= (self.changing_lan == true))
   self.copy_lan_button.visible = self:lan_address() ~= nil
   local machine = self.machine_list:selected_row()
   self.devices_group.visible = #self.device_list.rows > 0
@@ -707,6 +712,7 @@ function MachineDialog:update_status()
   end
   self.code_row.visible = code ~= nil
   self.copy_code_button.visible = code ~= nil and code.code ~= nil
+  self.code_button.label = code and code.code and "New Code" or "Create Pairing Code"
   if code and code.error then
     self.code_text.role = "body"
     self.code_text:set_text(code.error)
