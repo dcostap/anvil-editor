@@ -105,6 +105,21 @@ class TranscriptTest {
         assertEquals(listOf("999", "1.2k", "85k", "1.5M", "12M"), listOf(999L, 1_234L, 85_300L, 1_500_000L, 12_000_000L).map(::formatTokens))
     }
 
+    // The composer warns of the fullest usage limit above 80% that has not reset. Vanilla Pi sends no limits.
+    @Test
+    fun warnsOfTheFullestUsageLimitThatHasNotReset() {
+        fun context(limits: JSONObject?) = PiContext.from(JSONObject().put("tokens", 1).put("window", 100).put("percent", 1.0)
+            .put("auto", true).apply { limits?.let { put("limits", it) } })!!
+        assertEquals(null, context(null).limits)
+        val limits = context(JSONObject().put("name", "Codex").put("session", 91).put("sessionResetAt", 1_000)
+            .put("weekly", 84).put("weeklyResetAt", 5_000)).limits!!
+        assertEquals(listOf("5-hour" to 91, "Weekly" to 84), limits.windows.map { it.label to it.percent })
+        assertEquals("5-hour", limits.warning(500)?.label)
+        assertEquals("The 5-hour window reset", "Weekly", limits.warning(2_000)?.label)
+        assertEquals(null, limits.warning(6_000))
+        assertEquals(null, context(JSONObject().put("name", "Claude").put("weekly", 80)).limits!!.warning(0))
+    }
+
     @Test
     fun pairsAResultWithItsCallAcrossAnotherSendersMessage() {
         val shown = blocks(listOf(

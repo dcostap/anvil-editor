@@ -22,6 +22,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -34,14 +35,15 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import org.json.JSONObject
 import java.util.Locale
 
 // Pi's context use, as Pi's footer shows it, from the `context` of each transcript page. `tokens` and `percent` are
 // null while Pi does not know them, such as just after a compaction. `error` is the last failed compaction, and
-// `errorTime` its time in Unix milliseconds.
+// `errorTime` its time in Unix milliseconds. `limits` comes from a Pi extension that tracks the account's usage limits.
 data class PiContext(val tokens: Long?, val window: Long, val percent: Double?, val auto: Boolean, val compacting: Boolean,
-    val error: String? = null, val errorTime: Long = 0) {
+    val error: String? = null, val errorTime: Long = 0, val limits: UsageLimits? = null) {
     // "14.1%/400k", as in Pi's footer.
     val label: String get() = (percent?.let { "%.1f%%".format(Locale.ROOT, it) } ?: "?") + "/" + formatTokens(window)
 
@@ -51,9 +53,32 @@ data class PiContext(val tokens: Long?, val window: Long, val percent: Double?, 
             val error = json.optJSONObject("error")
             return PiContext(if (json.isNull("tokens")) null else json.optLong("tokens"), json.optLong("window"),
                 if (json.isNull("percent")) null else json.optDouble("percent"), json.optBoolean("auto"),
-                json.optBoolean("compacting"), error?.optString("text"), error?.optLong("time") ?: 0)
+                json.optBoolean("compacting"), error?.optString("text"), error?.optLong("time") ?: 0,
+                UsageLimits.from(json.optJSONObject("limits")))
         }
     }
+}
+
+// The active account's use of its 5-hour and weekly limits, in percent, such as "Codex" or "Claude". The times are Unix
+// milliseconds, or 0 when unknown.
+data class UsageLimits(val name: String, val windows: List<UsageWindow>, val checkedAt: Long) {
+    // The fullest window above 80% that has not reset yet, for the composer.
+    fun warning(now: Long): UsageWindow? = windows.filter { it.current(now) && it.percent > 80 }.maxByOrNull { it.percent }
+
+    companion object {
+        fun from(json: JSONObject?): UsageLimits? {
+            if (json == null) return null
+            fun window(label: String, key: String) = if (json.has(key) && !json.isNull(key))
+                UsageWindow(label, json.optInt(key), json.optLong("${key}ResetAt")) else null
+            val windows = listOfNotNull(window("5-hour", "session"), window("Weekly", "weekly"))
+            return if (windows.isEmpty()) null else UsageLimits(json.optString("name", "Usage"), windows, json.optLong("checkedAt"))
+        }
+    }
+}
+
+data class UsageWindow(val label: String, val percent: Int, val resetAt: Long) {
+    // A window that has reset no longer tells the use.
+    fun current(now: Long) = resetAt == 0L || resetAt > now
 }
 
 // A token count as Pi writes it: "999", "1.2k", "85k", "1.5M".
@@ -91,11 +116,23 @@ private fun PiContext.tone(): Color = when {
     else -> MaterialTheme.colorScheme.onSurfaceVariant
 }
 
-// The context use, small, in the composer. A tap opens the details.
+// A usage limit's colour: a warning above 80%, an error from 95%.
+@Composable
+private fun UsageWindow.tone(): Color = when {
+    percent >= 95 -> MaterialTheme.colorScheme.error
+    percent > 80 -> warning()
+    else -> MaterialTheme.colorScheme.onSurfaceVariant
+}
+
+// The context use, small, in the composer, after the fullest usage limit above 80%. A tap opens the details.
 @Composable
 fun ContextMeter(context: PiContext, modifier: Modifier = Modifier, open: () -> Unit) {
-    Box(modifier.press(RoundedCornerShape(12.dp), onClick = open).padding(horizontal = 8.dp, vertical = 6.dp)
-        .semantics { contentDescription = "Context: ${context.label}" }) {
+    val limit = context.limits?.warning(System.currentTimeMillis())
+    Row(modifier.press(RoundedCornerShape(12.dp), onClick = open).padding(horizontal = 8.dp, vertical = 6.dp)
+        .semantics { contentDescription = "Context: ${context.label}" + (limit?.let { ", ${it.label} limit ${it.percent}%" } ?: "") },
+        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        limit?.let { Text("${if (it.label == "Weekly") "7d" else "5h"} ${it.percent}%", color = it.tone(), fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold, maxLines = 1) }
         if (context.compacting) Text("Compacting", style = LocalTextStyle.current.copy(brush = shimmer(MaterialTheme.colorScheme.onSurfaceVariant)),
             fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1)
         else Text(context.label, color = context.tone(), fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1)
@@ -132,6 +169,7 @@ fun ContextSheet(context: PiContext, setup: PiSetup?, idle: Boolean, usage: susp
             Text(if (context.auto) "Automatic compaction is on" else "Automatic compaction is off", color = colors.onSurfaceVariant,
                 fontSize = 13.sp)
             totals?.let { Text(footerTotals(it), color = colors.onSurfaceVariant, fontSize = 13.sp) }
+            context.limits?.let { UsageLimitsBlock(it) }
             if (context.compacting) Text("Compacting", style = LocalTextStyle.current.copy(brush = shimmer(colors.onSurfaceVariant)), fontSize = 14.sp)
             else Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilledTonalButton({ dismiss(); compact(null) }, Modifier.weight(1f), enabled = idle) { Text("Compact") }
@@ -151,3 +189,46 @@ private fun footerTotals(usage: JSONObject): String = listOfNotNull(
     usage.optLong("cache_write").takeIf { it > 0 }?.let { "W" + formatTokens(it) },
     usage.optDouble("cost", 0.0).takeIf { it > 0 }?.let { "$" + "%.3f".format(Locale.ROOT, it) },
 ).joinToString(" ")
+
+// The account's usage limits, each with its use and its reset.
+@Composable
+private fun UsageLimitsBlock(limits: UsageLimits) {
+    val colors = MaterialTheme.colorScheme
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) { while (true) { delay(30_000); now = System.currentTimeMillis() } }
+    Column(Modifier.padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(verticalAlignment = Alignment.Bottom) {
+            Text(limits.name, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.weight(1f))
+            val age = now - limits.checkedAt
+            if (limits.checkedAt > 0 && age >= 10 * 60_000) Text("Checked ${span(age)} ago", color = colors.onSurfaceVariant, fontSize = 13.sp)
+        }
+        for (window in limits.windows) Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            val current = window.current(now)
+            Row {
+                Text(window.label + (if (current) " ${window.percent}%" else ""), color = if (current) window.tone() else colors.onSurfaceVariant,
+                    fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.weight(1f))
+                if (window.resetAt > 0) Text(if (current) "Resets ${resetText(window.resetAt, now)}" else "Reset",
+                    color = colors.onSurfaceVariant, fontSize = 13.sp)
+            }
+            LinearProgressIndicator({ if (current) window.percent / 100f else 0f }, Modifier.fillMaxWidth(),
+                color = window.tone(), trackColor = colors.surfaceContainerHighest)
+        }
+    }
+}
+
+// "45m", "3h 20m", "2d 4h".
+private fun span(ms: Long): String {
+    val minutes = (ms / 60_000).coerceAtLeast(1)
+    return when {
+        minutes < 60 -> "${minutes}m"
+        minutes < 24 * 60 -> if (minutes % 60 == 0L) "${minutes / 60}h" else "${minutes / 60}h ${minutes % 60}m"
+        else -> if (minutes / 60 % 24 == 0L) "${minutes / 1440}d" else "${minutes / 1440}d ${minutes / 60 % 24}h"
+    }
+}
+
+// "in 3h 20m" within a day, else the day and time, such as "Fri 14:00".
+private fun resetText(resetAt: Long, now: Long): String =
+    if (resetAt - now < 24 * 3_600_000L) "in ${span(resetAt - now)}"
+    else java.text.SimpleDateFormat("EEE HH:mm", Locale.getDefault()).format(java.util.Date(resetAt))
