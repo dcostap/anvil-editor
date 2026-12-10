@@ -3,6 +3,7 @@ local config = require "core.config"
 local core = require "core"
 local Buffer = require "core.buffer"
 local Editor = require "core.editor"
+local LineWrapping = require "core.linewrapping"
 local markdown = require "core.markdown"
 local markdown_model = require "core.markdown.model"
 local test = require "core.test"
@@ -305,6 +306,8 @@ test.describe("Markdown frame coherence", function()
     for _, pos in ipairs({ {1, 5}, {2, 20}, {3, 14}, {1, 5} }) do
       buffer:set_selection(pos[1], pos[2])
       view:update()
+      -- A wrapped layout rebuild that passes its time slice ends in a later frame.
+      LineWrapping.complete_async_reconstruction(view)
       local parent = view:get_line_screen_position(2, 4)
       local child = view:get_line_screen_position(3, 4)
       test.ok(math.abs(parent - child) < 0.1, string.format(

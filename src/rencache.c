@@ -1518,7 +1518,8 @@ void rencache_update_rects(RenCache *rc, RenRect *rects, int count) {
       SDL_RenderTexture(rc->renderer, rc->texture, NULL, NULL);
       SDL_RenderPresent(rc->renderer);
 #ifdef _WIN32
-      DwmFlush();
+      /* A window without a Win32 handle, such as one of the dummy video driver in tests, is not composed. */
+      if (rencache_get_hwnd(rc->window)) DwmFlush();
 #endif
     }
 #else
