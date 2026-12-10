@@ -278,11 +278,10 @@ private fun Companion(swarm: Swarm) {
     var folds by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     // Home keeps its Machine tab and the scroll position of each Machine's list while other screens show.
     var machine by rememberSaveable { mutableStateOf("") }
-    var query by rememberSaveable { mutableStateOf<String?>(null) }
     val lists = remember { mutableMapOf<String, LazyListState>() }
     val home = @Composable {
         MachinesScreen(swarm, folds, toggle = { key -> folds = ArrayList(if (key in folds) folds - key else folds + key) },
-            machine = machine, pick = { machine = it }, lists = lists, query = query, search = { query = it },
+            machine = machine, pick = { machine = it }, lists = lists,
             selected = (shown as? Screen.Chat)?.let { it.link to it.terminal.id }, pair = { open(Screen.Pair) },
             files = { link, project -> open(Screen.Folder(link, project.path, project.path, project.name)) },
             chat = { link, project, terminal ->
@@ -349,7 +348,7 @@ private fun Companion(swarm: Swarm) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun MachinesScreen(swarm: Swarm, folds: List<String>, toggle: (String) -> Unit,
-    machine: String, pick: (String) -> Unit, lists: MutableMap<String, LazyListState>, query: String?, search: (String?) -> Unit,
+    machine: String, pick: (String) -> Unit, lists: MutableMap<String, LazyListState>,
     selected: Pair<MachineLink, String>?, pair: () -> Unit, files: (MachineLink, Project) -> Unit,
     chat: (MachineLink, Project, Terminal) -> Unit, shell: (MachineLink, Project, Terminal?) -> Unit) {
     // Home shows one Machine at a time, and lists only its Projects. The Machine menu needs only each link's state.
@@ -359,6 +358,7 @@ private fun MachinesScreen(swarm: Swarm, folds: List<String>, toggle: (String) -
     val list = lists.getOrPut(shown?.record?.machine.orEmpty()) { LazyListState() }
     val colors = MaterialTheme.colorScheme
     // The search filters Projects and sessions in place, as the desktop Sidebar does. It opens every group.
+    val (query, search) = remember(shown?.record?.machine, selected) { mutableStateOf<String?>(null) }
     val needle = query?.trim()?.lowercase().orEmpty()
     val searching = needle.isNotEmpty()
     val finder = remember { FocusRequester() }

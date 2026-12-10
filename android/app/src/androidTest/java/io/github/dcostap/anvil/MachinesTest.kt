@@ -122,13 +122,14 @@ class MachinesTest {
         rule.waitUntil(20_000) { rule.onAllNodes(hasText("Message Pi")).fetchSemanticsNodes().isNotEmpty() }
     }
 
-    private fun fakeMachine(block: FakeMachine.() -> Unit) {
+    private fun fakeMachine(secondMachine: Boolean = false, block: FakeMachine.() -> Unit) {
         val store = MachineStore(InstrumentationRegistry.getInstrumentation().targetContext)
         val original = store.load()
         ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
             server.soTimeout = 30_000
             try {
-                store.save(listOf(MachineRecord(UUID.randomUUID().toString(), "127.0.0.1", server.localPort, "test", "test")))
+                val record = MachineRecord(UUID.randomUUID().toString(), "127.0.0.1", server.localPort, "test", "test")
+                store.save(if (secondMachine) listOf(record, record.copy(machine = "other", host = "localhost", port = 1)) else listOf(record))
                 rule.activityRule.scenario.recreate()
                 server.accept().use { socket ->
                     socket.soTimeout = 30_000
@@ -542,6 +543,21 @@ class MachinesTest {
         rule.onNodeWithText("roses.txt").assertExists()
     }
 
+    @Test
+    fun switchingMachinesClosesHomeSearch() = fakeMachine(secondMachine = true) {
+        repeated["projects.list"] = "{\"projects\":[{\"path\":\"Garden\",\"loaded\":true}]}"
+        reply(request("hello"), "{}")
+        rule.waitUntil(20_000) { rule.onAllNodes(hasText("Garden")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithContentDescription("Search").performClick()
+        rule.onNodeWithTag("home search").performTextReplacement("nothing")
+        rule.onNodeWithContentDescription("Machines").performClick()
+        rule.onNodeWithText("localhost").performClick()
+        rule.onNodeWithTag("home search").assertDoesNotExist()
+        rule.onNodeWithContentDescription("Machines").performClick()
+        rule.onNodeWithText("127.0.0.1").performClick()
+        rule.onNodeWithText("Garden").assertExists()
+    }
+
     // The title names the Machine. Its menu lists the paired Machines and ends with Pair a Machine.
     @Test
     fun switchesAndPairsMachinesFromTheTitle() = fakeMachine {
@@ -871,7 +887,11 @@ class MachinesTest {
         rule.onNodeWithTag("home search").performTextReplacement("orc")
         rule.waitUntil(5_000) { rule.onAllNodes(hasText("Orchard")).fetchSemanticsNodes().isNotEmpty() }
         rule.onNodeWithText("Garden").assertDoesNotExist()
-        rule.onNodeWithContentDescription("Search").performClick()
+        rule.onNodeWithText("Orchard").performClick()
+        rule.onNodeWithContentDescription("Back").performClick()
+        rule.waitUntil(5_000) { rule.onAllNodesWithContentDescription("Back").fetchSemanticsNodes().isEmpty() }
+        rule.onNodeWithTag("home search").assertDoesNotExist()
+        rule.onNodeWithText("Garden").assertExists()
         rule.onNodeWithText("Orchard").assertDoesNotExist()
         rule.onNodeWithText("OLDER").performClick()
         rule.waitUntil(5_000) { rule.onAllNodes(hasText("Orchard")).fetchSemanticsNodes().isNotEmpty() }
