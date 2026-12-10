@@ -23,7 +23,7 @@ data class Draft(val text: String, val attachments: List<Attachment>, val messag
     fun restore(): Restored {
         val (maybe, back) = messages.filter { it.message.state != Delivery.Sent }
             .partition { it.message.posted && it.message.state != Delivery.Failed }
-        return Restored((back.map { it.message.text } + text).filter { it.isNotBlank() }.joinToString("\n\n"),
+        return Restored((back.map { it.message.text } + text).filter { it.isNotEmpty() }.joinToString("\n\n"),
             back.flatMap { it.message.attachments } + attachments,
             maybe.map { it.copy(message = it.message.copy(state = Delivery.Unconfirmed, error = null)) })
     }
@@ -59,9 +59,9 @@ class DraftFiles(private val folder: File) {
             if (System.currentTimeMillis() - file.lastModified() > CLOSED_KEEP && closed(terminal)) { file.delete(); continue }
             fun attachments(list: JSONArray?) = (0 until (list?.length() ?: 0)).mapNotNull { index ->
                 val item = list!!.getJSONObject(index)
-                val bytes = data(item.getString("id")).takeIf { it.exists() }?.readBytes()
+                val source = data(item.getString("id")).takeIf { it.isFile }
                     ?: return@mapNotNull null.also { Log.e(TAG, "An attachment of a draft is missing") }
-                Attachment(item.getString("id"), item.getString("name"), item.getString("mime"), bytes)
+                Attachment(item.getString("id"), item.getString("name"), item.getString("mime"), source::readBytes)
             }
             val list = json.optJSONArray("messages") ?: JSONArray()
             val messages = (0 until list.length()).map { index ->
@@ -84,7 +84,7 @@ class DraftFiles(private val folder: File) {
     // Saves `drafts`, the complete drafts of this Machine, and deletes the others with their attachments.
     fun save(drafts: Map<String, Draft>) {
         fun attachments(list: List<Attachment>) = JSONArray(list.map { file ->
-            if (!data(file.id).exists()) put(data(file.id), file.bytes)
+            if (!data(file.id).exists()) put(data(file.id), file.readBytes())
             JSONObject().put("id", file.id).put("name", file.name).put("mime", file.mime)
         })
         for ((terminal, draft) in drafts) {

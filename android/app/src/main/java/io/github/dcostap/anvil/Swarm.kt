@@ -25,7 +25,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.SupervisorJob
@@ -213,15 +213,16 @@ class MachineLink(
 
     // Puts messages that did not reach Pi back in the composer, before the draft, with their attachments.
     private fun giveBack(terminal: String, text: String, files: List<Attachment>) {
-        if (text.isNotBlank()) edit(terminal, listOf(text, draft(terminal)).filter { it.isNotBlank() }.joinToString("\n\n"))
+        if (text.isNotEmpty()) edit(terminal, listOf(text, draft(terminal)).filter { it.isNotEmpty() }.joinToString("\n\n"))
         if (files.isNotEmpty()) staged[terminal] = files + attachments(terminal)
     }
     private fun giveBack(terminal: String, messages: List<Outgoing>) =
-        giveBack(terminal, messages.map { it.text }.filter { it.isNotBlank() }.joinToString("\n\n"), messages.flatMap { it.attachments })
+        giveBack(terminal, messages.map { it.text }.filter { it.isNotEmpty() }.joinToString("\n\n"), messages.flatMap { it.attachments })
 
     // Gives the waiting messages of a starting Pi to its conversation `instance`. Messages for another conversation of
     // the Terminal cannot reach Pi now: those that Pi did not accept go back in the composer.
-    fun adopt(terminal: String, instance: String) {
+    suspend fun adopt(terminal: String, instance: String) {
+        awaitDrafts()
         for (key in outboxes.keys.filter { it.first == terminal && it.second != instance && it.second.isNotEmpty() })
             giveBack(terminal, outboxes.remove(key).orEmpty().filter { it.state != Delivery.Sent })
         val waiting = outboxes.remove(terminal to "") ?: return
@@ -235,24 +236,27 @@ class MachineLink(
         if (next.isEmpty()) staged.remove(terminal) else staged[terminal] = next
     }
 
-    // The drafts are on disk, so no text is lost when Android stops the app. They load before the first save, so a save
-    // never replaces them with an empty composer. A draft of a session that the Machine no longer lists goes after 30
-    // days.
-    private var draftsLoaded = false
+    // Merge saved drafts with edits made during startup before any save or transcript check.
     private val saving = Mutex()
-    private var keeping: Job? = null
-    init {
-        if (drafts != null) keeping = scope.launch {
+    private var closed = false
+    private val recovery = drafts?.let { store ->
+        scope.async {
             val listed = projects?.flatMap { project -> project.terminals.map { it.id } }?.toSet()
-            val loaded = withContext(Dispatchers.IO) { drafts.load { terminal -> listed != null && terminal !in listed } }
+            val loaded = withContext(Dispatchers.IO) { store.load { terminal -> listed != null && terminal !in listed } }
             for ((terminal, draft) in loaded) {
                 val restored = draft.restore()
                 giveBack(terminal, restored.text, restored.attachments)
                 for ((instance, messages) in restored.unconfirmed.groupBy({ it.instance }, { it.message }))
                     outboxes[terminal to instance] = messages + outbox(terminal to instance)
             }
-            draftsLoaded = true
-            snapshotFlow { draftsNow() }.collectLatest { delay(250); saveDrafts(it) }
+        }
+    }
+    suspend fun awaitDrafts() { recovery?.await() }
+
+    private val keeping = recovery?.let {
+        scope.launch {
+            awaitDrafts()
+            snapshotFlow { draftsNow() }.collect { delay(250); flushDrafts() }
         }
     }
 
@@ -267,20 +271,28 @@ class MachineLink(
     }
 
     // A save that starts finishes, also when a newer change comes during it.
-    private suspend fun saveDrafts(state: Map<String, Draft>) = withContext(NonCancellable) {
+    suspend fun flushDrafts() = saveDrafts(closing = false)
+
+    private suspend fun saveDrafts(closing: Boolean): Boolean = withContext(NonCancellable) {
+        awaitDrafts()
         saving.withLock {
-            try { withContext(Dispatchers.IO) { drafts?.save(state) } }
-            catch (e: Exception) { Log.e("AnvilDrafts", "Cannot save the drafts", e) }
+            if (closed) return@withLock false
+            try {
+                do {
+                    val state = draftsNow()
+                    withContext(Dispatchers.IO) { drafts?.save(state) }
+                } while (closing && state != draftsNow())
+                closed = closing
+                true
+            }
+            catch (e: Exception) { Log.e("AnvilDrafts", "Cannot save the drafts", e); false }
         }
     }
 
-    // Saves the drafts now, such as when the app goes to the background.
-    suspend fun flushDrafts() { if (draftsLoaded) saveDrafts(draftsNow()) }
-
     // Saves the drafts and stops saving them, for a link that another link replaces.
     suspend fun close() {
-        flushDrafts()
-        keeping?.cancel()
+        check(saveDrafts(closing = true)) { "Cannot save the drafts" }
+        keeping?.cancelAndJoin()
     }
 
     fun outbox(key: Pair<String, String>) = outboxes[key].orEmpty()
@@ -341,11 +353,14 @@ class MachineLink(
             // Each attachment goes to the Machine's temporary folder first, once.
             for (file in outbox(key).firstOrNull { it.id == id }?.attachments.orEmpty()) {
                 if (outbox(key).firstOrNull { it.id == id }?.paths?.containsKey(file.id) != false) continue
-                val path = call("files.put_temp", JSONObject().put("name", file.name), file.bytes).result.getString("path")
+                val bytes = withContext(Dispatchers.IO) { file.readBytes() }
+                val path = call("files.put_temp", JSONObject().put("name", file.name), bytes).result.getString("path")
                 update(key, id) { it.copy(paths = it.paths + (file.id to path)) }
             }
             val message = outbox(key).firstOrNull { it.id == id } ?: return true
             update(key, id) { it.copy(posted = true) }
+            if (!flushDrafts()) throw MachineError("storage", "Cannot save the message on this phone")
+            if (closed || outbox(key).none { it.id == id }) return true
             val recipient = JSONObject().put("terminal", key.first).put("instance", key.second)
             request("chat.send", JSONObject().put("project", message.project).put("recipient", recipient).put("text", message.sent))
             Delivery.Sent to null
@@ -357,6 +372,8 @@ class MachineLink(
                 "unknown_method" -> Delivery.Failed to "Update Anvil on the Machine to send files"
                 else -> Delivery.Failed to e.message
             }
+        } catch (e: java.io.IOException) {
+            Delivery.Failed to "Cannot read the attachment"
         } catch (e: org.json.JSONException) {
             Delivery.Failed to "The Machine sent an invalid reply"
         }
@@ -651,9 +668,20 @@ class Swarm private constructor(private val context: Context) {
     }
 
     // Reads the paired Machines again, as when the app's window starts again after a test changed them.
-    fun reload() {
+    private val changingLinks = Mutex()
+
+    private suspend fun retire(link: MachineLink) {
+        link.stop()
+        link.close()
+        links.remove(link)
+    }
+
+    fun reload() = scope.launch { changingLinks.withLock { reloadLinks() } }
+
+    private suspend fun reloadLinks() {
         val records = store.load()
-        for (link in links.filter { it.record !in records }) { link.stop(); links.remove(link); scope.launch { link.close() } }
+        for (link in links.filter { it.record !in records }) try { retire(link) }
+        catch (e: IllegalStateException) { Log.e("AnvilDrafts", "Cannot replace the Machine link", e); connect(); return }
         for (record in records) if (links.none { it.record == record }) links.add(link(record))
         links.sortBy { records.indexOf(it.record) }
         connect()
@@ -757,14 +785,14 @@ class Swarm private constructor(private val context: Context) {
         val routes = (listOf(route) + listOfNotNull(alternate?.let { MachineRoute(it, port) }) +
             previous?.takeIf { it.pin == connection.pin }?.routes.orEmpty()).distinct()
         val record = base.copy(host = host, port = port, alternates = routes.drop(1))
+        return withContext(NonCancellable) { changingLinks.withLock { install(record) } }
+    }
+
+    private suspend fun install(record: MachineRecord): MachineLink {
         val replaced = links.filter { it.record.machine == record.machine }
         val records = links.filter { it !in replaced }.map { it.record } + record
         withContext(Dispatchers.IO) { store.save(records) }
-        replaced.forEach {
-            it.stop()
-            links.remove(it)
-            it.close()
-        }
+        replaced.forEach { retire(it) }
         val link = link(record)
         links.add(link)
         notes.rebind(link)

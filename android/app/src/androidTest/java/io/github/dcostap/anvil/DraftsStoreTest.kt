@@ -40,11 +40,24 @@ class DraftsStoreTest {
 
     private suspend fun until(condition: () -> Boolean) = withTimeout(10_000) { while (!condition()) delay(20) }
 
+    @Test fun savesWhileTypingContinues() = main {
+        val link = link()
+        link.awaitDrafts()
+        var revision = 0
+        withTimeout(10_000) {
+            do {
+                link.edit("t1", "Line ${++revision}")
+                androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+                delay(25)
+            } while (withContext(Dispatchers.IO) { DraftFiles(folder).load { false }["t1"] == null })
+        }
+        link.close()
+    }
+
     @Test
     fun aNewRunPutsTheDraftAndWaitingMessagesInTheComposer() {
         main {
             val first = link()
-            delay(300)
             first.edit("t1", "Water the roses")
             first.attach("t1", Attachment("a1", "roses.png", "image/png", byteArrayOf(1, 2, 3)))
             first.send("Garden", "t1" to "i1")
@@ -56,7 +69,7 @@ class DraftsStoreTest {
             until { second.draft("t1").isNotEmpty() }
             assertEquals("Water the roses\n\nAnd the tulips", second.draft("t1"))
             assertEquals(listOf("roses.png", "notes.txt"), second.attachments("t1").map { it.name })
-            assertEquals("Tulips", second.attachments("t1")[1].bytes.decodeToString())
+            assertEquals("Tulips", second.attachments("t1")[1].readBytes().decodeToString())
             assertEquals(emptyList<Outgoing>(), second.outbox("t1" to "i1"))
 
             // An empty composer leaves no file behind, also no attachment.
@@ -86,6 +99,19 @@ class DraftsStoreTest {
             assertEquals("Water the roses\n\nPlant seeds", second.draft("t1"))
             assertEquals(emptyList<Outgoing>(), second.outbox("t1" to "i1"))
         }
+    }
+
+    @Test fun adoptsAfterMergingSavedMessagesAndFreshEdits() = main {
+        withContext(Dispatchers.IO) {
+            DraftFiles(folder).save(mapOf("t1" to Draft("Saved", emptyList(), listOf(
+                Queued("old", Outgoing("id", "Garden", "Previous", 100, Delivery.Sending, posted = true))
+            ))))
+        }
+        val link = link()
+        link.edit("t1", "Typed during startup")
+        link.adopt("t1", "new")
+        assertEquals("Previous\n\nSaved\n\nTyped during startup", link.draft("t1"))
+        link.close()
     }
 
     // A draft of a session that the Machine no longer lists goes after 30 days. A listed session keeps its draft.

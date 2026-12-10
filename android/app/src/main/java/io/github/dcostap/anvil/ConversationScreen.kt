@@ -213,6 +213,7 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
         shown.lastOrNull { it is Prose && (it.role == "assistant" || it.role == "user") }?.takeIf { (it as Prose).role == "assistant" }?.key
     } }
     LaunchedEffect(online, revision) {
+        link.awaitDrafts()
         while (online) {
             try {
                 val last = messages.lastOrNull()?.getString("id")
@@ -312,8 +313,9 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
         cameraPermission.launch(android.Manifest.permission.CAMERA)
     }
     // A tap on a staged photo edits it in place.
-    fun open(file: Attachment) {
-        val bitmap = decode(file.bytes) ?: return
+    fun open(file: Attachment) = scope.launch {
+        val bitmap = withContext(Dispatchers.IO) { try { decode(file.readBytes()) } catch (_: java.io.IOException) { null } }
+        if (bitmap == null) { actionError = "Cannot read the photo"; return@launch }
         editing = bitmap to { edited ->
             val png = file.mime == "image/png"
             link.replace(terminal.id, file.id, Attachment(java.util.UUID.randomUUID().toString(), file.name, file.mime, encode(edited, png)))

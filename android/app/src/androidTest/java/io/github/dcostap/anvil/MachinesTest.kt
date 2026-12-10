@@ -399,6 +399,11 @@ class MachinesTest {
         rule.onNodeWithText("Water the roses").assertExists()
         val first = request("chat.send")
         assertEquals("Water the roses", params.getString("text"))
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val saved = DraftFiles(draftFolder(context, MachineStore(context).load().single().machine)).load { false }
+        val pending = saved.getValue("t1").restore().unconfirmed.single()
+        assertEquals("i1", pending.instance)
+        assertEquals("Water the roses", pending.message.text)
         fail(first, "busy", "Pi is busy")
         rule.waitUntil(10_000) { rule.onAllNodes(hasText("Retry")).fetchSemanticsNodes().isNotEmpty() }
         rule.onNodeWithText("Pi is busy").assertExists()
@@ -910,7 +915,8 @@ class MachinesTest {
         val attachment = kotlinx.coroutines.runBlocking { context.attachment(uri) }
         file.parentFile!!.deleteRecursively()
         assertEquals("image/png", attachment.mime)
-        val end = attachment.bytes.copyOfRange(attachment.bytes.size - 8, attachment.bytes.size - 4).decodeToString()
+        val bytes = attachment.readBytes()
+        val end = bytes.copyOfRange(bytes.size - 8, bytes.size - 4).decodeToString()
         assertEquals("The image must end with its IEND chunk", "IEND", end)
     }
 

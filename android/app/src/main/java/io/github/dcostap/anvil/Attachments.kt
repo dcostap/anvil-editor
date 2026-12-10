@@ -69,7 +69,8 @@ import kotlin.math.roundToInt
 
 // A file that goes with a message. The Machine keeps a copy in its temporary folder (`files.put_temp`), and the
 // message names its path, as a pasted file does in a desktop Terminal on a Machine. Images are scaled first.
-class Attachment(val id: String, val name: String, val mime: String, val bytes: ByteArray) {
+class Attachment(val id: String, val name: String, val mime: String, val readBytes: () -> ByteArray) {
+    constructor(id: String, name: String, mime: String, bytes: ByteArray) : this(id, name, mime, { bytes })
     val image: Boolean get() = mime.startsWith("image/")
 }
 
@@ -126,7 +127,7 @@ fun decode(bytes: ByteArray): Bitmap? = BitmapFactory.decodeByteArray(bytes, 0, 
 // A small copy of a staged or sent photo, decoded away from the UI thread. Null until it is ready.
 @Composable
 fun rememberThumbnail(file: Attachment): ImageBitmap? = produceState<ImageBitmap?>(null, file) {
-    value = withContext(Dispatchers.Default) { decodeSampled(file.bytes, 384) }
+    value = withContext(Dispatchers.IO) { try { decodeSampled(file.readBytes(), 384) } catch (_: java.io.IOException) { null } }
 }.value
 
 private fun rotated(bitmap: Bitmap, degrees: Float): Bitmap =

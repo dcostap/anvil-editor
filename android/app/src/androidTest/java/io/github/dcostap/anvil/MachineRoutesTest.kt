@@ -42,13 +42,13 @@ class MachineRoutesTest {
             assertEquals(second, store.load().single { it.machine == first.machine })
             // A restart reads the saved record, whose first route no longer answers.
             store.save(listOf(second.copy(port = 1)))
-            swarm.reload()
+            swarm.reload().join()
             swarm.start()
             withTimeout(30000) { while (swarm.links.single().state != LinkState.Online) delay(50) }
         } finally {
             swarm.stop()
             store.save(emptyList())
-            swarm.reload()
+            swarm.reload().join()
         }
     }
 }

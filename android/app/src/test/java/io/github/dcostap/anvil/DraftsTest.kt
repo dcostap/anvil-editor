@@ -5,6 +5,9 @@ import org.junit.Test
 
 // A draft that an earlier app run saved: nothing that the user wrote is lost, and nothing goes to Pi twice.
 class DraftsTest {
+    @Test fun keepsIndentationBeforeTheFirstWord() {
+        assertEquals("\n    ", Draft("\n    ", emptyList(), emptyList()).restore().text)
+    }
     private fun file(name: String) = Attachment(name, name, "text/plain", name.toByteArray())
     private fun message(text: String, state: Delivery, posted: Boolean = false, vararg files: Attachment) =
         Outgoing(text, "Garden", text, 100, state, error = "Pi is busy".takeIf { state == Delivery.Failed },
