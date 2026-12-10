@@ -20,8 +20,8 @@ test("interactive Pi connects, receives each task once, and reports completion o
   const old = process.env.ANVIL_TERMINAL_AGENT_REPORT;
   process.env.ANVIL_TERMINAL_AGENT_REPORT = report;
   const handlers = new Map(), sent = [], deliveries = [], entries = [], servers = [], tools = new Map();
-  const wakeups = [];
-  let commands = [], latest, idle = true, aborted = false, footerLabel, sessionId = "original";
+  const wakeups = [], userMessages = [];
+  let commands = [], latest, exchanges = 0, idle = true, aborted = false, footerLabel, sessionId = "original";
   const ctx = {
     mode: "tui", isIdle: () => idle, abort: () => { aborted = true; },
     model: { provider: "local", id: "scripted" },
@@ -41,13 +41,14 @@ test("interactive Pi connects, receives each task once, and reports completion o
     getThinkingLevel: () => "off",
     appendEntry(customType, data) { entries.push({ type: "custom", customType, data }); },
     sendMessage(message, options) { sent.push(message); deliveries.push(options); idle = false; },
-    sendUserMessage(text) { assert.equal(text, "Check reconnect too"); idle = false; },
+    sendUserMessage(text) { userMessages.push(text); idle = false; },
   };
   const server = http.createServer(async (req, res) => {
     assert.equal(req.headers.authorization, "Bearer test-secret");
     let body = "";
     for await (const chunk of req) body += chunk;
     latest = JSON.parse(body);
+    exchanges++;
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify({ name: "brave-otter", commands, chat_ack: latest.chat?.at(-1)?.id }));
   });
@@ -158,6 +159,7 @@ test("interactive Pi connects, receives each task once, and reports completion o
     commands = [{id: "human-question", action: "human", text: "Check reconnect too", instance: latest.instance}];
     await until(() => latest.receipts?.some(r => r.id === "human-question"));
     assert.equal(latest.receipts.find(r => r.id === "human-question").status, "accepted");
+    assert.deepEqual(userMessages, ["Check reconnect too"]);
     assert.equal(wakeups.length, 5, "A phone message to a busy Pi releases its waits, as a typed steer does");
     await handlers.get("message_end")({message: {role: "assistant", stopReason: "stop", content: [{type: "text", text: "Reconnect works"}]}}, ctx);
     await handlers.get("agent_settled")({aborted:false}, ctx);
@@ -169,17 +171,23 @@ test("interactive Pi connects, receives each task once, and reports completion o
       sender: {name: "agy", external: "agy", project: "C:\\Projects\\Alpha"}}];
     await until(() => latest.receipts?.some(r => r.id === "notice-a"));
     assert.match(sent[7].content, /^Anvil agent (task|steering) from External Agent agy\nRequest: notice-a\n\nBuild finished$/);
-    const channel = latest.reply_channel, oldInstance = latest.instance;
+    // A session move continues the conversation. A phone message that arrives after the copy waits for the moved Pi.
+    const oldInstance = latest.instance;
     process[Symbol.for("pi.sessionMove")] = {source: "test.jsonl", destination: "moved.jsonl", state: new Map()};
+    commands = [{id: "human-moving", action: "human", text: "Keep going", instance: oldInstance}];
+    const seen = exchanges;
+    await until(() => exchanges >= seen + 3);
+    assert.ok(!latest.receipts?.some(r => r.id === "human-moving"));
     await handlers.get("session_shutdown")({reason: "resume"}, ctx);
     ctx.sessionManager.getSessionFile = () => "moved.jsonl";
-    commands = [];
     handlers.clear();
+    latest = null;
     require("../data/tools/agent-sessions/pi-control.cjs")(pi);
     await handlers.get("session_start")({reason: "resume"}, ctx);
-    await until(() => latest.instance !== oldInstance);
-    assert.ok(channel);
-    assert.equal(latest.reply_channel, channel);
+    await until(() => latest?.receipts?.some(r => r.id === "human-moving"));
+    assert.equal(latest.instance, oldInstance);
+    assert.equal(latest.receipts.find(r => r.id === "human-moving").status, "accepted");
+    assert.deepEqual(userMessages, ["Check reconnect too", "Keep going"]);
     delete process[Symbol.for("pi.sessionMove")];
     await handlers.get("session_shutdown")({reason: "fork"}, ctx);
     sessionId = "fork"; // The fork can inherit the original conversation's entries.
@@ -191,7 +199,7 @@ test("interactive Pi connects, receives each task once, and reports completion o
       return prompt.systemPromptOptions.sections.anvil.includes("brave-otter");
     });
     assert.equal(footerLabel, undefined, "A fork must use Anvil before it shows the name");
-    assert.notEqual(latest.reply_channel, channel);
+    assert.notEqual(latest.instance, oldInstance);
   } finally {
     delete process[Symbol.for("pi.sessionMove")];
     if (handlers.has("session_shutdown")) await handlers.get("session_shutdown")({ reason: "quit" }, ctx);

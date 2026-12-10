@@ -240,7 +240,7 @@ module.exports = function (pi) {
   // Project Chat messages that Anvil has not acknowledged. `request` is the message that the current run answers.
   const chat = [];
   let request;
-  let instance, replyChannel, agentName, usedMcp, footerLabel;
+  let instance, agentName, usedMcp, footerLabel;
   const moveKey = Symbol.for("pi.sessionMove");
   const receipts = new Map(), tasks = new Map();
   const reports = new Map();
@@ -340,9 +340,9 @@ module.exports = function (pi) {
 
   function receive(command, endpoint) {
     if (!command || typeof command.id !== "string" || command.id.length > 128) return;
-    // The move has copied the old file. Leave this reply in the server queue for the new session.
+    // The move has copied the old file. Leave the command in the server queue for the moved conversation.
     const move = process[moveKey];
-    if (command.action === "reply" && move && move.source === ctx.sessionManager.getSessionFile()) return;
+    if (move && move.source === ctx.sessionManager.getSessionFile()) return;
     if (receipts.has(command.id)) return;
     if (receipts.size >= LIMIT) return; // Admission uses the capacity reported in the same exchange.
     const receipt = { id: command.id, status: "accepted", endpoint };
@@ -504,7 +504,7 @@ module.exports = function (pi) {
         headers: { Authorization: "Bearer " + next.token, "Content-Type": "application/json" },
         // The Machine holds this report until a device's work arrives, or for half a second. A report that leaves
         // answers for the next one does not wait.
-        body: JSON.stringify({ instance, reply_channel: replyChannel,
+        body: JSON.stringify({ instance,
           wait: file === hostDiscovery && transcripts.size <= 1 || undefined, session: ctx.sessionManager.getSessionFile(), chat: posts?.slice(0, 16),
           model: ctx.model && { provider: ctx.model.provider, id: ctx.model.id },
           thinking: pi.getThinkingLevel(), busy: !ctx.isIdle(), mcp: Boolean(connection),
@@ -573,10 +573,10 @@ module.exports = function (pi) {
   pi.on("session_start", async (_event, context) => {
     if (context.mode !== "tui" || typeof pi.registerMcpServer !== "function") return;
     ctx = context;
-    instance = randomUUID();
+    // A session move continues the same conversation, so it keeps the instance. Devices and agents see no change.
     const move = process[moveKey];
-    replyChannel = (move && move.destination === ctx.sessionManager.getSessionFile() && move.state.get("anvil-replies")) || randomUUID();
-    move?.state.delete("anvil-replies");
+    instance = (move && move.destination === ctx.sessionManager.getSessionFile() && move.state.get("anvil-instance")) || randomUUID();
+    move?.state.delete("anvil-instance");
     agentName = undefined;
     usedMcp = typeof ctx.ui?.setFooterLabel === "function" && ctx.sessionManager.getEntries().some(entry =>
       entry.type === "custom" && entry.customType === MCP_USED && entry.data === ctx.sessionManager.getSessionId());
@@ -648,7 +648,7 @@ module.exports = function (pi) {
   });
   pi.on("session_shutdown", async () => {
     const move = process[moveKey];
-    if (ctx && move && move.source === ctx.sessionManager.getSessionFile()) move.state.set("anvil-replies", replyChannel);
+    if (ctx && move && move.source === ctx.sessionManager.getSessionFile()) move.state.set("anvil-instance", instance);
     stopped = true;
     usedMcp = false;
     updateFooter();

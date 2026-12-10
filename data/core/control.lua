@@ -447,7 +447,6 @@ local commands_schema = {type = "array", maxItems = 256, items = object({name = 
 
 function M:exchange(terminal, report)
   check(id, report.instance, "Pi instance")
-  if report.reply_channel ~= nil then check(id, report.reply_channel, "Pi reply channel") end
   assert(type(report.receipts) == "table" and #report.receipts <= 256, "Invalid receipts")
   assert(type(report.tasks) == "table" and #report.tasks <= 32, "Invalid tasks")
   if report.activity then check(activity_schema, report.activity, "activity") end
@@ -459,15 +458,8 @@ function M:exchange(terminal, report)
   if report.commands ~= nil then check(commands_schema, report.commands, "commands") end
   local peer = self.peers[terminal]
   if not peer or peer.instance ~= report.instance then
-    local previous = peer
-    peer = {instance = report.instance, reply_channel = report.reply_channel, commands = {}, receipts = {}, tasks = {}, transcripts = {}}
-    -- Only a session move keeps the reply channel. Do not transfer sends, reads or interrupts.
-    if previous and peer.reply_channel and previous.reply_channel == peer.reply_channel then
-      peer.waited_replies, peer.order = previous.waited_replies, previous.order
-      for key, command in pairs(previous.commands) do
-        if command.action == "reply" then peer.commands[key] = command end
-      end
-    end
+    -- A new conversation gets none of the old one's work. A session move keeps its instance, so it keeps all of it.
+    peer = {instance = report.instance, commands = {}, receipts = {}, tasks = {}, transcripts = {}}
     self.peers[terminal] = peer
     core.log_quiet("Control: Pi connected Terminal=%s instance=%s", terminal, report.instance)
   end

@@ -530,7 +530,7 @@ test.describe("External Agents through MCP", function()
   end)
 
   test.it("carries a Pi's message to a waiting External Agent and its answer back", function(context)
-    pi_commands(context, {reply_channel = "continuing-inbox"})
+    pi_commands(context)
     local agent = tool(context, "external_agent", {action = "register"}).agent
     local first = tool(context, "external_agent", {action = "wait", agent = agent, timeout_ms = 0})
     test.equal(#first.messages, 0)
@@ -543,12 +543,10 @@ test.describe("External Agents through MCP", function()
     test.equal(page.messages[1].request, sent.task)
     test.equal(page.messages[1].from.name, agent_name.for_terminal("pi-terminal"))
 
-    local moved = {instance = "pi-moved", reply_channel = "continuing-inbox"}
-    pi_commands(context, moved)
     tool(context, "external_agent", {action = "say", agent = agent, text = "All green", reply_to = sent.task})
     local reply
     wait_until(function()
-      reply = pi_commands(context, moved)[1]
+      reply = pi_commands(context)[1]
       return reply ~= nil
     end, "The Pi did not receive the External Agent's answer")
     test.equal(reply.action, "reply")
@@ -557,9 +555,8 @@ test.describe("External Agents through MCP", function()
     test.equal(reply.sender.name, agent)
     test.equal(reply.sender.external, agent)
 
-    -- A second move before acknowledgement keeps the queued reply, but not unrelated commands.
-    moved.instance = "pi-moved-again"
-    local queued = pi_commands(context, moved)
+    -- A Pi that moved its session keeps the instance and the queued reply. A new conversation gets none of it.
+    local queued = pi_commands(context)
     test.equal(#queued, 1)
     test.equal(queued[1].id, reply.id)
     test.equal(#pi_commands(context, {instance = "unrelated"}), 0)

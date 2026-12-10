@@ -129,10 +129,7 @@ function M:follow_reply(source, target, task, route)
     local peer = source.control.peers[source.terminal]
     if not peer or peer.seen == -math.huge then return "sender disconnected" end
     if system.get_time() - peer.seen >= REPLY_RECOVERY_SECONDS then return "sender heartbeat expired" end
-    if peer.instance ~= source.instance then
-      if not source.reply_channel or peer.reply_channel ~= source.reply_channel then return "sender conversation changed" end
-      source.instance = peer.instance
-    end
+    if peer.instance ~= source.instance then return "sender conversation changed" end
     for _, waited in ipairs(peer.waited_replies or {}) do if waited == task then return "returned through agent_wait" end end
     return false
   end
@@ -433,7 +430,7 @@ end
 function M:hub_tool(client, request, args, name, tool_result, control, external_source, hosted)
   local hub, projects = self.hub, require "core.machine_project"
   local peer = control and control.peers[client.caller]
-  local source = peer and {terminal = client.caller, instance = peer.instance, reply_channel = peer.reply_channel, control = control}
+  local source = peer and {terminal = client.caller, instance = peer.instance, control = control}
   local target, route, sender_project
   client.observe = function(value)
     local follower = not args.agent and (external_source or source)
