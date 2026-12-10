@@ -244,7 +244,7 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
                 else {
                     messages.clear(); older = ""; partial = ""; loaded = false; readError = null
                     working = false; stopping = false; chat.setup = null; piContext = null; failureSeen = null
-                    instance = ""; link.restart(terminal.id); continue
+                    instance = ""; continue
                 }
             }
             catch (e: Exception) { readError = problem(e) }
@@ -270,18 +270,18 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
     LaunchedEffect(Unit) { snapshotFlow { older.takeIf { atTop } }.filterNotNull().collect { loadOlder() } }
     val atBottom by remember { derivedStateOf { list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset < 200 } }
     fun toBottom() { follow = true; scope.launch { list.animateScrollToItem(0) } }
-    // Text and files that another app shared go into the draft once Pi's conversation is known.
-    LaunchedEffect(incoming, instance) {
-        if (incoming == null || instance.isEmpty()) return@LaunchedEffect
-        if (incoming.text.isNotBlank()) link.edit(conversation, listOf(link.draft(conversation), incoming.text).filter { it.isNotBlank() }.joinToString("\n\n"))
-        incoming.attachments.forEach { link.attach(conversation, it) }
+    // Text and files that another app shared go into the draft.
+    LaunchedEffect(incoming) {
+        if (incoming == null) return@LaunchedEffect
+        if (incoming.text.isNotBlank()) link.edit(terminal.id, listOf(link.draft(terminal.id), incoming.text).filter { it.isNotBlank() }.joinToString("\n\n"))
+        incoming.attachments.forEach { link.attach(terminal.id, it) }
         took()
     }
     val afterKeyboard = rememberAfterKeyboard()
     // The photo in the editor, and what Done does with the result.
     var editing by remember { mutableStateOf<Pair<android.graphics.Bitmap, (android.graphics.Bitmap) -> Unit>?>(null) }
     fun add(uris: List<Uri>) = scope.launch {
-        for (uri in uris) try { link.attach(conversation, context.attachment(uri)) }
+        for (uri in uris) try { link.attach(terminal.id, context.attachment(uri)) }
             catch (e: CancellationException) { throw e }
             catch (e: Exception) { actionError = e.message ?: "Cannot read the file" }
     }
@@ -295,7 +295,7 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
             val bitmap = withContext(Dispatchers.IO) { context.decode(uri) }
             if (bitmap == null) { actionError = "Cannot read the photo"; return@launch }
             val name = "photo-" + java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.ROOT).format(java.util.Date()) + ".jpg"
-            editing = bitmap to { edited -> link.attach(conversation, Attachment(java.util.UUID.randomUUID().toString(), name, "image/jpeg", encode(edited, false))) }
+            editing = bitmap to { edited -> link.attach(terminal.id, Attachment(java.util.UUID.randomUUID().toString(), name, "image/jpeg", encode(edited, false))) }
         }
     }
     fun launchCamera() {
@@ -316,14 +316,14 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
         val bitmap = decode(file.bytes) ?: return
         editing = bitmap to { edited ->
             val png = file.mime == "image/png"
-            link.replace(conversation, file.id, Attachment(java.util.UUID.randomUUID().toString(), file.name, file.mime, encode(edited, png)))
+            link.replace(terminal.id, file.id, Attachment(java.util.UUID.randomUUID().toString(), file.name, file.mime, encode(edited, png)))
         }
     }
     var viewing by remember { mutableStateOf<ImageBitmap?>(null) }
     // Pi's model and thinking level. The newest change in the transcript, from here or the desktop, reads them again.
     var setup by chat::setup
     // The draft, which the link keeps as a text field state, so the keyboard can paste images into it.
-    val field = link.field(conversation)
+    val field = link.field(terminal.id)
     var choosing by remember { mutableStateOf(false) }
     val changed by remember { derivedStateOf { messages.lastOrNull { it.optString("role") == "model" || it.optString("role") == "thinking_level" }?.optString("id") } }
     LaunchedEffect(instance, changed, online) {
@@ -499,13 +499,13 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
                         messages.clear(); older = ""; partial = ""; loaded = false; readError = null; revision++
                     } else "Dismiss" to { actionError = null })
             }
-            Composer(field, link.attachments(conversation), sheets + setup?.commands.orEmpty(), connecting = connecting,
+            Composer(field, link.attachments(terminal.id), sheets + setup?.commands.orEmpty(), connecting = connecting,
                 working = working, stopping = stopping, canStop = link.level == "full" && online,
                 canAttach = "files.put_temp" in link.features || link.features.isEmpty(), setup = setup, choose = { afterKeyboard { choosing = true } },
                 context = piContext, openContext = { afterKeyboard { contextOpen = true } },
                 paste = { add(it) }, camera = ::takePhoto,
                 photos = { photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                files = { documents.launch(arrayOf("*/*")) }, open = ::open, remove = { link.replace(conversation, it.id, null) },
+                files = { documents.launch(arrayOf("*/*")) }, open = ::open, remove = { link.replace(terminal.id, it.id, null) },
                 pick = ::pick,
                 send = {
                     actionError = null

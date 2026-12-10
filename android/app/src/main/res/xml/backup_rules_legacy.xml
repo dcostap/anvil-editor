@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Android 11 and earlier. The device tokens use a Keystore key that a backup does not carry. -->
+<!-- Android 11 and earlier. The device tokens use a Keystore key that a backup does not carry. Draft attachments can be large. -->
 <full-backup-content>
     <exclude domain="file" path="machines.json" />
+    <exclude domain="file" path="drafts/" />
 </full-backup-content>

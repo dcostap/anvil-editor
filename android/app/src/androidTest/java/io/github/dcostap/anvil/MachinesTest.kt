@@ -438,7 +438,8 @@ class MachinesTest {
         rule.onNodeWithText("Water the roses").assertDoesNotExist()
     }
 
-    // Pi started a new conversation in the Terminal. The screen follows it, without an error.
+    // Pi started a new conversation in the Terminal. The screen follows it, without an error. The draft stays, and a
+    // message that the old conversation refused goes back in the composer before it.
     @Test
     fun followsPiToItsNewConversation() = fakeMachine {
         repeated["projects.list"] = "{\"projects\":[{\"path\":\"Garden\"}]}"
@@ -450,12 +451,18 @@ class MachinesTest {
         rule.waitUntil(10_000) { rule.onAllNodes(hasText("Old plan")).fetchSemanticsNodes().isNotEmpty() }
         val stale = request("agent_transcript")
         assertEquals("i1", params.optString("instance"))
+        rule.onNode(hasSetTextAction()).performTextReplacement("Water the roses")
+        tapSend()
+        fail(request("chat.send"), "replaced", "Instance i1 is not this Terminal's current Pi conversation (i2)")
+        rule.waitUntil(10_000) { rule.onAllNodes(hasText("Retry")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNode(hasSetTextAction()).performTextReplacement("Plant tulips")
         fail(stale, "replaced", "Instance i1 is not this Terminal's current Pi conversation (i2)")
         reply(request("agent_transcript"), "{}", "{\"instance\":\"i2\",\"messages\":[{\"id\":\"n1\",\"role\":\"assistant\",\"text\":\"New plan\"}]}")
         assertEquals(false, params.has("instance"))
         rule.waitUntil(10_000) { rule.onAllNodes(hasText("New plan")).fetchSemanticsNodes().isNotEmpty() }
         rule.onNodeWithText("Old plan").assertDoesNotExist()
         rule.onNodeWithText("current Pi conversation", substring = true).assertDoesNotExist()
+        rule.onNode(hasSetTextAction()).assert(hasText("Water the roses\n\nPlant tulips"))
     }
 
     // Another app shares a note and a photo. The user picks the Pi session, edits the photo and sends. Each file goes to

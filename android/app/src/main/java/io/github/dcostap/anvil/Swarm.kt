@@ -12,6 +12,7 @@ import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -23,6 +24,10 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -94,7 +99,7 @@ class ChatState {
 class MachineLink(
     val record: MachineRecord, private val scope: CoroutineScope, private val snapshot: java.io.File? = null,
     private val problem: (String) -> String? = { null }, private val visible: () -> Boolean = { true },
-    private val online: suspend (MachineLink) -> Unit,
+    private val drafts: DraftFiles? = null, private val online: suspend (MachineLink) -> Unit,
 ) {
     var state by mutableStateOf<LinkState>(LinkState.Connecting)
         private set
@@ -181,58 +186,101 @@ class MachineLink(
     // The methods that the Machine named in its last `hello`.
     var features: Set<String> = emptySet()
         private set
-    // Drafts, their attachments and sent messages belong to one conversation: a Terminal Session ID and a Pi
-    // instance. They stay when the user leaves the conversation. While Pi starts, the instance is empty: the user can
-    // write and send, and `adopt` gives all of it to the instance when Pi reports it.
+    // The draft and its attachments belong to a Terminal Session, so they stay when Pi starts a new conversation
+    // there. Sent messages belong to one Pi conversation: a Terminal Session ID and a Pi instance. While Pi starts, the
+    // instance is empty: the user can send, and `adopt` gives the messages to the instance when Pi reports it.
     // Each draft is the composer's own text field state, so a share, a send and the keyboard all edit one text.
-    private val fields = HashMap<Pair<String, String>, TextFieldState>()
-    private val staged = mutableStateMapOf<Pair<String, String>, List<Attachment>>()
+    private val fields = HashMap<String, TextFieldState>()
+    // Counts new fields, so the draft saver sees them. Composition creates fields, so the count changes after it.
+    private var fieldCount by mutableIntStateOf(0)
+    private val staged = mutableStateMapOf<String, List<Attachment>>()
     private val outboxes = mutableStateMapOf<Pair<String, String>, List<Outgoing>>()
 
-    fun field(key: Pair<String, String>): TextFieldState = fields.getOrPut(key) { TextFieldState() }
-
-    fun draft(key: Pair<String, String>) = fields[key]?.text?.toString().orEmpty()
-
-    fun edit(key: Pair<String, String>, text: String) = field(key).setTextAndPlaceCursorAtEnd(text)
-
-    fun attachments(key: Pair<String, String>) = staged[key].orEmpty()
-
-    fun attach(key: Pair<String, String>, attachment: Attachment) {
-        val to = adopted(key)
-        staged[to] = attachments(to) + attachment
+    fun field(terminal: String): TextFieldState = fields.getOrPut(terminal) {
+        scope.launch(Dispatchers.Main) { fieldCount++ }
+        TextFieldState()
     }
 
-    // The conversation that took the draft of a starting Pi. A file that the user picked while Pi started can finish
-    // loading after that.
-    private val adoptions = HashMap<String, String>()
-    private fun adopted(key: Pair<String, String>) = if (key.second.isEmpty()) adoptions[key.first]?.let { key.first to it } ?: key else key
+    fun draft(terminal: String) = fields[terminal]?.text?.toString().orEmpty()
 
-    // Gives the draft, attachments and waiting messages of a starting Pi to its conversation `instance`.
+    fun edit(terminal: String, text: String) = field(terminal).setTextAndPlaceCursorAtEnd(text)
+
+    fun attachments(terminal: String) = staged[terminal].orEmpty()
+
+    fun attach(terminal: String, attachment: Attachment) {
+        staged[terminal] = attachments(terminal) + attachment
+    }
+
+    // Puts messages that did not reach Pi back in the composer, before the draft, with their attachments.
+    private fun giveBack(terminal: String, text: String, files: List<Attachment>) {
+        if (text.isNotBlank()) edit(terminal, listOf(text, draft(terminal)).filter { it.isNotBlank() }.joinToString("\n\n"))
+        if (files.isNotEmpty()) staged[terminal] = files + attachments(terminal)
+    }
+    private fun giveBack(terminal: String, messages: List<Outgoing>) =
+        giveBack(terminal, messages.map { it.text }.filter { it.isNotBlank() }.joinToString("\n\n"), messages.flatMap { it.attachments })
+
+    // Gives the waiting messages of a starting Pi to its conversation `instance`. Messages for another conversation of
+    // the Terminal cannot reach Pi now: those that Pi did not accept go back in the composer.
     fun adopt(terminal: String, instance: String) {
-        adoptions[terminal] = instance
-        val from = terminal to ""
-        val to = terminal to instance
-        // The field itself moves, so the keyboard keeps editing it.
-        fields.remove(from)?.let { moved ->
-            if (draft(to).isEmpty()) fields[to] = moved
-            else edit(to, listOf(draft(to), moved.text.toString()).filter { it.isNotBlank() }.joinToString("\n\n"))
-        }
-        staged.remove(from)?.let { staged[to] = attachments(to) + it }
-        val waiting = outboxes.remove(from) ?: return
-        outboxes[to] = outbox(to) + waiting
-        pump(to)
-    }
-
-    // Pi started a new conversation in the Terminal. Until Pi reports it, the user writes to a starting Pi again.
-    fun restart(terminal: String) {
-        adoptions.remove(terminal)
+        for (key in outboxes.keys.filter { it.first == terminal && it.second != instance && it.second.isNotEmpty() })
+            giveBack(terminal, outboxes.remove(key).orEmpty().filter { it.state != Delivery.Sent })
+        val waiting = outboxes.remove(terminal to "") ?: return
+        outboxes[terminal to instance] = outbox(terminal to instance) + waiting
+        pump(terminal to instance)
     }
 
     // Puts `attachment` in place of the attachment with its ID, such as after an edit, or removes it without one.
-    fun replace(key: Pair<String, String>, id: String, attachment: Attachment?) {
-        @Suppress("NAME_SHADOWING") val key = adopted(key)
-        val next = attachments(key).mapNotNull { if (it.id == id) attachment else it }
-        if (next.isEmpty()) staged.remove(key) else staged[key] = next
+    fun replace(terminal: String, id: String, attachment: Attachment?) {
+        val next = attachments(terminal).mapNotNull { if (it.id == id) attachment else it }
+        if (next.isEmpty()) staged.remove(terminal) else staged[terminal] = next
+    }
+
+    // The drafts are on disk, so no text is lost when Android stops the app. They load before the first save, so a save
+    // never replaces them with an empty composer. A draft of a session that the Machine no longer lists goes after 30
+    // days.
+    private var draftsLoaded = false
+    private val saving = Mutex()
+    private var keeping: Job? = null
+    init {
+        if (drafts != null) keeping = scope.launch {
+            val listed = projects?.flatMap { project -> project.terminals.map { it.id } }?.toSet()
+            val loaded = withContext(Dispatchers.IO) { drafts.load { terminal -> listed != null && terminal !in listed } }
+            for ((terminal, draft) in loaded) {
+                val restored = draft.restore()
+                giveBack(terminal, restored.text, restored.attachments)
+                for ((instance, messages) in restored.unconfirmed.groupBy({ it.instance }, { it.message }))
+                    outboxes[terminal to instance] = messages + outbox(terminal to instance)
+            }
+            draftsLoaded = true
+            snapshotFlow { draftsNow() }.collectLatest { delay(250); saveDrafts(it) }
+        }
+    }
+
+    // The complete drafts of this Machine. Messages that Pi accepted need no copy.
+    private fun draftsNow(): Map<String, Draft> {
+        fieldCount
+        val terminals = fields.keys + staged.keys + outboxes.keys.map { it.first }
+        return terminals.associateWith { terminal ->
+            Draft(draft(terminal), attachments(terminal), outboxes.entries.filter { it.key.first == terminal }
+                .flatMap { (key, list) -> list.filter { it.state != Delivery.Sent }.map { Queued(key.second, it) } })
+        }.filterValues { !it.empty }
+    }
+
+    // A save that starts finishes, also when a newer change comes during it.
+    private suspend fun saveDrafts(state: Map<String, Draft>) = withContext(NonCancellable) {
+        saving.withLock {
+            try { withContext(Dispatchers.IO) { drafts?.save(state) } }
+            catch (e: Exception) { Log.e("AnvilDrafts", "Cannot save the drafts", e) }
+        }
+    }
+
+    // Saves the drafts now, such as when the app goes to the background.
+    suspend fun flushDrafts() { if (draftsLoaded) saveDrafts(draftsNow()) }
+
+    // Saves the drafts and stops saving them, for a link that another link replaces.
+    suspend fun close() {
+        flushDrafts()
+        keeping?.cancel()
     }
 
     fun outbox(key: Pair<String, String>) = outboxes[key].orEmpty()
@@ -245,11 +293,11 @@ class MachineLink(
 
     // Sends the draft and its attachments. The message shows at once, and goes out when the Machine is connected.
     fun send(project: String, key: Pair<String, String>, command: Boolean = false) {
-        val text = draft(key).trim()
-        val files = attachments(key)
+        val text = draft(key.first).trim()
+        val files = attachments(key.first)
         if (text.isEmpty() && files.isEmpty()) return
-        fields[key]?.clearText()
-        staged.remove(key)
+        fields[key.first]?.clearText()
+        staged.remove(key.first)
         val message = Outgoing(UUID.randomUUID().toString(), project, text, System.currentTimeMillis() / 1000, Delivery.Waiting,
             attachments = files, command = command && files.isEmpty())
         outboxes[key] = outbox(key) + message
@@ -265,8 +313,7 @@ class MachineLink(
     fun takeBack(key: Pair<String, String>, id: String) {
         val message = outbox(key).firstOrNull { it.id == id } ?: return
         update(key, id) { null }
-        edit(key, listOf(message.text, draft(key)).filter { it.isNotBlank() }.joinToString("\n\n"))
-        if (message.attachments.isNotEmpty()) staged[key] = message.attachments + attachments(key)
+        giveBack(key.first, listOf(message))
     }
 
     // Sends the waiting messages of a conversation one at a time, in order, so a message that uploads files does not
@@ -583,7 +630,8 @@ class Swarm private constructor(private val context: Context) {
 
     // A Machine that comes online gets the recovered text of its notes.
     private fun link(record: MachineRecord) = MachineLink(record, scope,
-        java.io.File(context.filesDir, "projects-" + record.machine + ".json"), { context.networkProblem(it) }, { foreground }) { notes.resume(it) }
+        java.io.File(context.filesDir, "projects-" + record.machine + ".json"), { context.networkProblem(it) }, { foreground },
+        DraftFiles(draftFolder(context, record.machine))) { notes.resume(it) }
 
     init {
         // Compose sends state changes to `snapshotFlow` only while a window shows. The Followed Sessions also need
@@ -605,7 +653,7 @@ class Swarm private constructor(private val context: Context) {
     // Reads the paired Machines again, as when the app's window starts again after a test changed them.
     fun reload() {
         val records = store.load()
-        for (link in links.filter { it.record !in records }) { link.stop(); links.remove(link) }
+        for (link in links.filter { it.record !in records }) { link.stop(); links.remove(link); scope.launch { link.close() } }
         for (record in records) if (links.none { it.record == record }) links.add(link(record))
         links.sortBy { records.indexOf(it.record) }
         connect()
@@ -670,12 +718,13 @@ class Swarm private constructor(private val context: Context) {
         if (follows.isNotEmpty() && foreground) FollowService.start(context)
     }
 
-    // Unsaved notes get up to 5 seconds to save before the connections close. A save that does not finish keeps its
-    // recovery record, so it saves on the next start.
+    // The drafts save at once. Unsaved notes get up to 5 seconds to save before the connections close. A save that does
+    // not finish keeps its recovery record, so it saves on the next start.
     fun stop() {
         foreground = false
         stopping = scope.launch {
             try {
+                links.toList().forEach { it.flushDrafts() }
                 withTimeoutOrNull(5000) { notes.flush() }
             } finally {
                 if (!foreground) connect()
@@ -714,6 +763,7 @@ class Swarm private constructor(private val context: Context) {
         replaced.forEach {
             it.stop()
             links.remove(it)
+            it.close()
         }
         val link = link(record)
         links.add(link)
