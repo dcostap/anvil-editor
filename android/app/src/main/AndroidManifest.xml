@@ -14,6 +14,7 @@
     </queries>
     <application
         android:label="Anvil"
+        android:icon="@mipmap/ic_launcher"
         android:dataExtractionRules="@xml/backup_rules"
         android:fullBackupContent="@xml/backup_rules_legacy"
         android:enableOnBackInvokedCallback="true"
