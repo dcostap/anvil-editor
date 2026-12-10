@@ -646,8 +646,8 @@ private fun Modifier.fadeTop() = graphicsLayer { compositingStrategy = Compositi
 
 // The draft and its attachments, then a row with the plus button, Pi's model, its context use and one round button.
 // With text or files, the button sends; the message steers Pi when Pi works. Without them, while Pi works, the button
-// stops Pi. The plus button opens a menu of photos and files over the keyboard, and the keyboard can paste images. The
-// slash button opens a menu of all of Pi's commands, and a draft that starts with "/" offers the commands that match it.
+// stops Pi. The plus button opens a menu of photos, files and Pi's commands over the keyboard, and the keyboard can
+// paste images. A draft that starts with "/" offers the commands that match it.
 // While Pi starts, the user can write and send; the message goes when Pi is ready.
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -695,8 +695,7 @@ private fun Composer(field: TextFieldState, attachments: List<Attachment>, comma
                 disabledContainerColor = Color.Transparent, focusedIndicatorColor = Color.Transparent,
                 unfocusedIndicatorColor = Color.Transparent, disabledIndicatorColor = Color.Transparent))
         Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (canAttach) AttachMenu(camera, photos, files)
-            if (commands.isNotEmpty()) CommandMenu(commands, pick)
+            if (canAttach || commands.isNotEmpty()) AttachMenu(canAttach, camera, photos, files, commands, pick)
             Box(Modifier.weight(1f)) { setup?.let { ModelChip(it, open = choose) } }
             context?.let { ContextMeter(it, Modifier.padding(end = 4.dp), open = openContext) }
             val active = canSend || stops
@@ -747,47 +746,39 @@ fun FileChip(name: String, modifier: Modifier = Modifier) {
     }
 }
 
-// The slash button and its menu of Pi's commands, each with its description. As the attach menu, it keeps the keyboard.
+// The plus button and its menu of Camera, Photos, Files and Commands. Commands turns the menu into the list of Pi's
+// commands, each with its description. The menu does not take focus, so the keyboard stays open and the draft keeps
+// its cursor. A tap outside the menu closes it and also reaches what is under it.
 @Composable
-private fun CommandMenu(commands: List<PiCommand>, pick: (PiCommand) -> Unit) {
+private fun AttachMenu(canAttach: Boolean, camera: () -> Unit, photos: () -> Unit, files: () -> Unit, commands: List<PiCommand>,
+    pick: (PiCommand) -> Unit) {
     val colors = MaterialTheme.colorScheme
     var open by remember { mutableStateOf(false) }
-    BackHandler(open) { open = false }
+    var listing by remember { mutableStateOf(false) }
+    val close = { open = false; listing = false }
+    // Back reaches the activity, because the menu does not take focus.
+    BackHandler(open, close)
     Box {
         IconButton(onClick = { open = true }, Modifier.size(40.dp)) {
-            Icon(painterResource(R.drawable.ic_slash), "Commands", Modifier.size(20.dp), tint = colors.onSurfaceVariant)
+            Icon(painterResource(R.drawable.ic_plus), "Attach", Modifier.size(22.dp), tint = colors.onSurfaceVariant)
         }
-        DropdownMenu(open, { open = false }, Modifier.widthIn(max = 320.dp).heightIn(max = 400.dp),
-            properties = PopupProperties(focusable = false), shape = RoundedCornerShape(20.dp)) {
-            for (command in commands) key(command.name) {
+        DropdownMenu(open, close, Modifier.widthIn(max = 320.dp).heightIn(max = 400.dp), properties = PopupProperties(focusable = false),
+            shape = RoundedCornerShape(20.dp)) {
+            if (listing) for (command in commands) key(command.name) {
                 DropdownMenuItem({
                     Column(Modifier.padding(vertical = 6.dp)) {
                         Text("/" + command.name, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(command.description, color = colors.onSurfaceVariant, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
-                }, { open = false; pick(command) }, Modifier.widthIn(min = 220.dp))
-            }
-        }
-    }
-}
-
-// The plus button and its menu of Camera, Photos and Files. The menu does not take focus, so the keyboard stays open
-// and the draft keeps its cursor. A tap outside the menu closes it and also reaches what is under it.
-@Composable
-private fun AttachMenu(camera: () -> Unit, photos: () -> Unit, files: () -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    var open by remember { mutableStateOf(false) }
-    // Back reaches the activity, because the menu does not take focus.
-    BackHandler(open) { open = false }
-    Box {
-        IconButton(onClick = { open = true }, Modifier.size(40.dp)) {
-            Icon(painterResource(R.drawable.ic_plus), "Attach", Modifier.size(22.dp), tint = colors.onSurfaceVariant)
-        }
-        DropdownMenu(open, { open = false }, properties = PopupProperties(focusable = false), shape = RoundedCornerShape(20.dp)) {
-            for ((label, icon, act) in listOf(Triple("Camera", R.drawable.ic_camera, camera), Triple("Photos", R.drawable.ic_image, photos),
-                Triple("Files", R.drawable.ic_file, files))) {
-                DropdownMenuItem({ Text(label) }, { open = false; act() }, Modifier.widthIn(min = 180.dp),
-                    leadingIcon = { Icon(painterResource(icon), null, Modifier.size(22.dp)) })
+                }, { close(); pick(command) }, Modifier.widthIn(min = 220.dp))
+            } else {
+                if (canAttach) for ((label, icon, act) in listOf(Triple("Camera", R.drawable.ic_camera, camera),
+                    Triple("Photos", R.drawable.ic_image, photos), Triple("Files", R.drawable.ic_file, files))) {
+                    DropdownMenuItem({ Text(label) }, { close(); act() }, Modifier.widthIn(min = 180.dp),
+                        leadingIcon = { Icon(painterResource(icon), null, Modifier.size(22.dp)) })
+                }
+                if (commands.isNotEmpty()) DropdownMenuItem({ Text("Commands") }, { listing = true }, Modifier.widthIn(min = 180.dp),
+                    leadingIcon = { Icon(painterResource(R.drawable.ic_slash), null, Modifier.size(22.dp)) })
             }
         }
     }

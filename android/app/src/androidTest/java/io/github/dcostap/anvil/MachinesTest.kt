@@ -719,21 +719,26 @@ class MachinesTest {
         assertEquals(true, address.getString("project").startsWith("anvil-machine://") && address.getString("project").endsWith("/Garden"))
     }
 
-    // The slash button lists all of Pi's commands. A pick keeps the draft: after the command, or under a picker
-    // command's sheet.
+    // The plus button's Commands lists all of Pi's commands. A pick keeps the draft: after the command, or under a
+    // picker command's sheet.
     @Test
     fun picksPiCommandsFromTheCommandMenu() = fakeMachine {
         openPi(features = "\"terminal.list\",\"pi.models\"")
         reply(request("pi.models"), phoneSetup)
         rule.waitUntil(10_000) { rule.onAllNodesWithContentDescription("Model: Fast").fetchSemanticsNodes().isNotEmpty() }
         rule.onNode(hasSetTextAction()).performTextReplacement("roses")
-        rule.onNodeWithContentDescription("Commands").performClick()
+        rule.onNodeWithContentDescription("Attach").performClick()
+        rule.waitUntil(5_000) { rule.onAllNodes(hasText("Commands")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("Camera").assertDoesNotExist()
+        rule.onNodeWithText("Commands").performClick()
         rule.waitUntil(5_000) { rule.onAllNodes(hasText("/hello")).fetchSemanticsNodes().isNotEmpty() }
         rule.onNodeWithText("/compact").assertExists()
         rule.onNodeWithText("/model").assertExists()
         rule.onNodeWithText("Say hello").performClick()
         rule.onNode(hasSetTextAction()).assert(hasText("/hello roses"))
-        rule.onNodeWithContentDescription("Commands").performClick()
+        rule.onNodeWithContentDescription("Attach").performClick()
+        rule.waitUntil(5_000) { rule.onAllNodes(hasText("Commands")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("Commands").performClick()
         rule.waitUntil(5_000) { rule.onAllNodes(hasText("/model")).fetchSemanticsNodes().isNotEmpty() }
         rule.onNodeWithText("/model").performClick()
         rule.waitUntil(5_000) { rule.onAllNodes(hasText("Deep")).fetchSemanticsNodes().isNotEmpty() }
