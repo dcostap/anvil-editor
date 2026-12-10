@@ -70,12 +70,14 @@ local function disable_wrapping(view)
   view.scroll.x, view.scroll.to.x = 0, 0
 end
 
+-- The scan takes one slice per frame. A headless frame waits for the desktop's composition, which runs only a few
+-- times each second while Windows is locked, so the deadline is generous.
 local function wait_for_horizontal_extent(view)
   view:get_h_scrollable_size()
   return wait_until(function()
     view:get_h_scrollable_size()
     return not view:is_horizontal_extent_scan_pending()
-  end, 10)
+  end, 60)
 end
 
 local function expected_horizontal_extent(view, text, opts)

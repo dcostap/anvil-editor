@@ -222,11 +222,16 @@ test.describe("Markdown Live Preview", function()
     context.old_markdown_live_editor = config.markdown_live_editor
     context.old_markdown_live_interactive_tables = config.markdown_live_interactive_tables
     config.markdown_live_editor = true
+    -- Tests here edit Buffers and delete their files. Autosave would save them, or ask about a missing file and take
+    -- the focus from a later test.
+    context.old_autosave = config.plugins.autosave_fast.enabled
+    config.plugins.autosave_fast.enabled = false
   end)
 
   test.after_each(function(context)
     config.markdown_live_editor = context.old_markdown_live_editor
     config.markdown_live_interactive_tables = context.old_markdown_live_interactive_tables
+    config.plugins.autosave_fast.enabled = context.old_autosave
     -- Keep presentation inputs alive until the layout reference has checked them.
     if context.cleanup then context.cleanup() end
   end)

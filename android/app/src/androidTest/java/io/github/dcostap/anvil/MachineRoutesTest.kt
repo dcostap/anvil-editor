@@ -7,18 +7,20 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 class MachineRoutesTest {
     @Test fun reconnectsWithOneGrant() = runBlocking(Dispatchers.Main) {
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext
         val args = InstrumentationRegistry.getArguments()
+        assumeTrue("Run through tests/lua/companion/machines.lua", args.getString("host") != null)
         val port = args.getString("port")!!.toInt()
         val host = args.getString("host")!!
         val code = args.getString("code")!!
         val pin = args.getString("pin")!!
         val store = MachineStore(ctx)
-        val swarm = Swarm(ctx)
+        val swarm = Swarm.of(ctx)
         try {
             val rows = args.getString("qr")!!.split(',')
             val matrix = com.google.zxing.common.BitMatrix(rows.size)
@@ -38,12 +40,15 @@ class MachineRoutesTest {
             assertEquals(first.device, second.device)
             assertEquals(listOf(MachineRoute("127.0.0.1", port), MachineRoute(host, port)), second.routes)
             assertEquals(second, store.load().single { it.machine == first.machine })
+            // A restart reads the saved record, whose first route no longer answers.
             store.save(listOf(second.copy(port = 1)))
-        } finally { swarm.close() }
-        val restarted = Swarm(ctx)
-        try {
-            restarted.start()
-            withTimeout(30000) { while (restarted.links.single().state != LinkState.Online) delay(50) }
-        } finally { restarted.close(); store.save(emptyList()) }
+            swarm.reload()
+            swarm.start()
+            withTimeout(30000) { while (swarm.links.single().state != LinkState.Online) delay(50) }
+        } finally {
+            swarm.stop()
+            store.save(emptyList())
+            swarm.reload()
+        }
     }
 }
