@@ -1842,7 +1842,12 @@ static bool host_connect(AnvilIPCPipe *pipe, HANDLE process, DWORD host_pid,
     if (*error != ERROR_PIPE_BUSY && *error != ERROR_FILE_NOT_FOUND) return false;
     WaitNamedPipeA(name, 20); Sleep(1);
   }
-  if (handle == INVALID_HANDLE_VALUE) return false;
+  if (handle == INVALID_HANDLE_VALUE) {
+    /* A running host that did not open its pipe in time is slow, not taken by another client. */
+    if ((*error == ERROR_PIPE_BUSY || *error == ERROR_FILE_NOT_FOUND) && WaitForSingleObject(process, 0) == WAIT_TIMEOUT)
+      *error = ERROR_TIMEOUT;
+    return false;
+  }
   ULONG server = 0;
   if (!GetNamedPipeServerProcessId(handle, &server) || server != host_pid ||
       WaitForSingleObject(process, 0) != WAIT_TIMEOUT) {

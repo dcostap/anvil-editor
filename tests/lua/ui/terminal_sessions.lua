@@ -123,7 +123,7 @@ test.describe("Terminal Session restoration", function()
     local view = state and terminal.from_state(state)
       or terminal.open { cwd = system.getcwd(), shell = "cmd.exe /D /Q" }
     if state then
-      test.equal(view.state, "reconnecting", "restore did not return a pending client")
+      test.equal(view.state, "reconnecting", "restore did not return a pending client: " .. tostring(view.launch_error))
       panes.place(function() return view end, { placement = "current", focus = true })
     end
     context.views[#context.views + 1] = view
@@ -373,10 +373,18 @@ test.describe("Terminal Session restoration", function()
     for _ = 1, 640 do assert(file:write(block)) end -- 50 MiB, beyond old raw replay.
     assert(file:close())
     test.ok(view.session:write('type "' .. path:gsub("/", "\\") .. '" & echo stall_output_done\r'))
-    -- Fill both queues, then exceed the host's ten-second writer stall timeout.
-    -- Allow queue fill time as well as the writer timeout on a loaded machine.
-    local deadline = system.get_time() + 30
-    while system.get_time() < deadline do end
+    -- Read nothing until the host's queue stays full for its ten-second writer timeout. On a loaded machine the
+    -- output fills the queues slowly, so wait for the host's log, not for a fixed time.
+    local host_log = USERDIR .. "/logs/terminal-session-" .. view:get_state().session_id .. ".log"
+    local function writer_stalled()
+      local log = io.open(host_log, "rb")
+      local text = log and log:read("*a") or ""
+      if log then log:close() end
+      return text:find("client writer made no progress", 1, true) ~= nil
+    end
+    local deadline = system.get_time() + 120
+    while not writer_stalled() and system.get_time() < deadline do system.sleep(0.1) end
+    test.ok(writer_stalled(), "the host's writer did not stall")
     test.ok(wait_for(view, function()
       return view.state == "failed" or (view.session:stats().attach_count or 0) > 1
     end, 20), "editor did not reattach after the writer stalled")
