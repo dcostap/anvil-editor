@@ -25,6 +25,8 @@ const TERMINAL_COMMANDS = new Set(["settings", "model", "tree", "thinking", "sco
 const REMOTE_SOURCES = new Set(["prompt", "skill"]);
 // An extension that compacts with a chosen model listens for this on Pi's event bus. See docs/agent-control.md.
 const COMPACT_WITH_MODEL = "compaction:with-model";
+// An extension that tracks the account's usage limits sends them on Pi's event bus. See docs/agent-control.md.
+const USAGE_LIMITS = "subscription:usage";
 // The phone uploads files to the Machine's paste folder (`files.put_temp`) and names each one on its own line.
 const PASTES = path.join(process.env.TEMP || process.env.TMP || process.env.TMPDIR || "/tmp", "anvil-pastes");
 const IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp"};
@@ -268,6 +270,9 @@ module.exports = function (pi) {
   }
   // The last failed compaction, until the next one starts: {text, time}.
   let compactionError;
+  // The last usage limits that an extension reported, or undefined.
+  let limits;
+  pi.events?.on?.(USAGE_LIMITS, value => { limits = value && typeof value === "object" ? value : undefined; });
   const compactionFailed = error => {
     compactionError = {text: clean(String(error?.message || error)).slice(0, 512), time: Date.now()};
   };
@@ -287,7 +292,7 @@ module.exports = function (pi) {
     const usage = ctx.getContextUsage?.();
     return {tokens: usage?.tokens ?? null, window: usage?.contextWindow ?? ctx.model?.contextWindow ?? 0,
       percent: usage?.percent ?? null, auto: pi.getSettings?.()?.compaction?.enabled !== false,
-      compacting: inspect.compacting(), ...(compactionError ? {error: compactionError} : {})};
+      compacting: inspect.compacting(), ...(compactionError ? {error: compactionError} : {}), ...(limits ? {limits} : {})};
   }
   // A message that names a command runs it, as in Pi's editor. Returns false for other text, such as "/etc/hosts".
   // Other commands, such as an extension's, run only in Pi's Terminal. The phone opens its own sheets for the useful ones.

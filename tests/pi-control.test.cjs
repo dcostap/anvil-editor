@@ -710,6 +710,19 @@ test("Pi runs commands and compactions for the phone, and reports its context an
     assert.equal(misses.cold.idle_ms, 12 * 60000);
     assert.equal(misses.cold.model_changed, false);
     assert.ok(misses.cold.cost > 0.2);
+
+    // An extension that tracks the account's usage limits reports them on Pi's event bus; the context carries the last
+    // report, and an empty report removes it.
+    const limits = {name: "Claude", session: 84, weekly: 41, sessionResetAt: 1767232800000, weeklyResetAt: 1767700000000,
+      checkedAt: 1767225600000};
+    pi.events.emit("subscription:usage", limits);
+    requests = [{id: "read-b", options: {format: "json"}}];
+    await until(() => replies.has("read-b"));
+    assert.deepEqual(replies.get("read-b").result.context.limits, limits);
+    pi.events.emit("subscription:usage", undefined);
+    requests = [{id: "read-c", options: {format: "json"}}];
+    await until(() => replies.has("read-c"));
+    assert.equal("limits" in replies.get("read-c").result.context, false);
   } finally {
     await handlers.get("session_shutdown")?.({reason: "quit"}, ctx);
     await new Promise(resolve => server.close(resolve));
