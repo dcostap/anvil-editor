@@ -140,8 +140,9 @@ test.describe("Simple Mode", function()
       test.ok(title:on_mouse_pressed("left", file.x + 2, file.y + 2, 1))
       test.ok(context_menu.is_open())
       test.equal(context_menu.labels()[1], "New File")
-      -- No Editor is active, so Save cannot run: it shows, but choosing it does nothing.
-      test.ok(context_menu.choose("Save"))
+      -- No Editor is active, so Save cannot run: it shows, but the user cannot choose it.
+      test.ok(table.concat(context_menu.labels(), "|"):find("|Save|", 1, true), "Save does not show")
+      test.not_ok(context_menu.choose("Save"), "A dim item can be chosen")
       test.ok(context_menu.is_open(), "Choosing a dim item closed the menu")
 
       core.on_event("mousemoved", edit.x + 2, edit.y + 2, 0, 0)
