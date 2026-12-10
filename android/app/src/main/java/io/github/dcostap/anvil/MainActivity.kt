@@ -441,7 +441,7 @@ private fun MachinesScreen(swarm: Swarm, folds: List<String>, toggle: (String) -
                         val collapsed = folded && !searching
                         item(key = "project:$id") { ProjectHeader(project, collapsed, listMotion(), { menu = Menu(link, project) }) {
                             when {
-                                project.terminals.isEmpty() -> files(link, project)
+                                project.terminals.isEmpty() -> menu = Menu(link, project)
                                 shared -> scope.launch {
                                     try { link.fold(project, !folded) }
                                     catch (e: CancellationException) { throw e }
