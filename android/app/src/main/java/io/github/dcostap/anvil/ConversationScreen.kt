@@ -21,7 +21,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
-import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.onSizeChanged
@@ -379,14 +379,18 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
         if (known != null && known.compactWithModel && known.models.isNotEmpty() && piContext != null && compactable)
             add(PiCommand("compact-with-model", "Compact with a chosen model"))
     }
-    // Opens the sheet of a picker command, such as "/model", and clears the draft. False for other text.
-    fun openSheet(text: String): Boolean {
-        val name = sheets.firstOrNull { "/" + it.name == text.trim() }?.name ?: return false
-        afterKeyboard {
-            field.clearText()
-            if (name == "compact-with-model") { compactingWith = true; contextOpen = true } else choosing = true
-        }
-        return true
+    // Opens the sheet of a picker command, such as "model".
+    fun openSheet(name: String) = afterKeyboard {
+        if (name == "compact-with-model") { compactingWith = true; contextOpen = true } else choosing = true
+    }
+    // A pick from the suggestions or the command menu. A draft that only types a command, such as "/he", gives way to
+    // the pick. Other text stays: after the command, or in the draft while a picker command's sheet opens.
+    fun pick(command: PiCommand) {
+        val typed = field.text.toString()
+        val rest = if (typed.startsWith("/") && typed.none { it.isWhitespace() }) "" else typed.trim()
+        if (command in sheets) { if (rest.isEmpty()) field.clearText(); openSheet(command.name); return }
+        val head = "/${command.name} "
+        field.edit { replace(0, length, head + rest); selection = TextRange(head.length) }
     }
     // The images of an entry, which Pi saved for this phone.
     @Composable
@@ -502,10 +506,12 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
                 paste = { add(it) }, camera = ::takePhoto,
                 photos = { photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                 files = { documents.launch(arrayOf("*/*")) }, open = ::open, remove = { link.replace(conversation, it.id, null) },
-                pick = { if (!openSheet("/" + it.name)) field.setTextAndPlaceCursorAtEnd("/${it.name} ") },
+                pick = ::pick,
                 send = {
                     actionError = null
-                    if (!openSheet(field.text.toString())) { link.send(project.path, conversation, isCommand(field.text.toString())); toBottom() }
+                    val sheet = sheets.firstOrNull { "/" + it.name == field.text.toString().trim() }
+                    if (sheet != null) { field.clearText(); openSheet(sheet.name) }
+                    else { link.send(project.path, conversation, isCommand(field.text.toString())); toBottom() }
                 },
                 stop = {
                     stopping = true
@@ -640,8 +646,9 @@ private fun Modifier.fadeTop() = graphicsLayer { compositingStrategy = Compositi
 
 // The draft and its attachments, then a row with the plus button, Pi's model, its context use and one round button.
 // With text or files, the button sends; the message steers Pi when Pi works. Without them, while Pi works, the button
-// stops Pi. The plus button opens a menu of photos and files over the keyboard, and the keyboard can paste images. A draft that starts with "/"
-// offers Pi's commands. While Pi starts, the user can write and send; the message goes when Pi is ready.
+// stops Pi. The plus button opens a menu of photos and files over the keyboard, and the keyboard can paste images. The
+// slash button opens a menu of all of Pi's commands, and a draft that starts with "/" offers the commands that match it.
+// While Pi starts, the user can write and send; the message goes when Pi is ready.
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun Composer(field: TextFieldState, attachments: List<Attachment>, commands: List<PiCommand>, connecting: Boolean, working: Boolean,
@@ -689,6 +696,7 @@ private fun Composer(field: TextFieldState, attachments: List<Attachment>, comma
                 unfocusedIndicatorColor = Color.Transparent, disabledIndicatorColor = Color.Transparent))
         Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             if (canAttach) AttachMenu(camera, photos, files)
+            if (commands.isNotEmpty()) CommandMenu(commands, pick)
             Box(Modifier.weight(1f)) { setup?.let { ModelChip(it, open = choose) } }
             context?.let { ContextMeter(it, Modifier.padding(end = 4.dp), open = openContext) }
             val active = canSend || stops
@@ -736,6 +744,30 @@ fun FileChip(name: String, modifier: Modifier = Modifier) {
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Icon(painterResource(R.drawable.ic_file), null, Modifier.size(18.dp), tint = colors.onSurfaceVariant)
         Text(name, fontSize = 13.sp, lineHeight = 17.sp, maxLines = 2, overflow = TextOverflow.MiddleEllipsis)
+    }
+}
+
+// The slash button and its menu of Pi's commands, each with its description. As the attach menu, it keeps the keyboard.
+@Composable
+private fun CommandMenu(commands: List<PiCommand>, pick: (PiCommand) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    var open by remember { mutableStateOf(false) }
+    BackHandler(open) { open = false }
+    Box {
+        IconButton(onClick = { open = true }, Modifier.size(40.dp)) {
+            Icon(painterResource(R.drawable.ic_slash), "Commands", Modifier.size(20.dp), tint = colors.onSurfaceVariant)
+        }
+        DropdownMenu(open, { open = false }, Modifier.widthIn(max = 320.dp).heightIn(max = 400.dp),
+            properties = PopupProperties(focusable = false), shape = RoundedCornerShape(20.dp)) {
+            for (command in commands) key(command.name) {
+                DropdownMenuItem({
+                    Column(Modifier.padding(vertical = 6.dp)) {
+                        Text("/" + command.name, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(command.description, color = colors.onSurfaceVariant, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                }, { open = false; pick(command) }, Modifier.widthIn(min = 220.dp))
+            }
+        }
     }
 }
 
