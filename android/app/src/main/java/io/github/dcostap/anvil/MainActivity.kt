@@ -390,7 +390,16 @@ private fun MachinesScreen(swarm: Swarm, folds: List<String>, toggle: (String) -
         LazyColumn(Modifier.padding(padding).fillMaxSize().clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
             .background(colors.surface), state = list, contentPadding = PaddingValues(vertical = 10.dp)) {
             swarm.shared?.let { shared -> item(key = "shared") { SharedBanner(shared, listMotion()) { swarm.shared = null } } }
-            if (links.isEmpty()) item { Button(onClick = pair, modifier = Modifier.padding(18.dp)) { Text("Pair a Machine") } }
+            if (links.isEmpty()) item(key = "pair") {
+                Column(Modifier.fillParentMaxSize().padding(bottom = 48.dp), verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(Modifier.size(80.dp).background(colors.surfaceContainerHigh, CircleShape), contentAlignment = Alignment.Center) {
+                        Icon(painterResource(R.drawable.ic_pair), null, Modifier.size(36.dp), tint = colors.primary)
+                    }
+                    Spacer(Modifier.height(24.dp))
+                    Button(onClick = pair, contentPadding = PaddingValues(horizontal = 28.dp, vertical = 14.dp)) { Text("Pair a Machine", fontSize = 16.sp) }
+                }
+            }
             for ((link, section) in visible) {
                 val offline = link.state as? LinkState.Offline
                 if (offline != null && section.projects.isEmpty()) { item(key = "offline:${link.record.machine}") { OfflineMachine(link, offline, listMotion()) }; continue }
@@ -658,10 +667,11 @@ private fun ProjectSkeleton(folders: Boolean) {
 }
 
 // The title names the current Machine, with the dot of its link. A tap opens a menu with each paired Machine and, last,
-// Pair a Machine.
+// Pair a Machine. Before the first pairing, the title is the app's name, and home shows Pair a Machine.
 @Composable
 private fun MachineSwitcher(links: List<MachineLink>, current: MachineLink?, pick: (MachineLink) -> Unit, pair: () -> Unit) {
     val colors = MaterialTheme.colorScheme
+    if (links.isEmpty()) return Text("Anvil", fontWeight = FontWeight.SemiBold, letterSpacing = (-0.4).sp)
     var open by remember { mutableStateOf(false) }
     @Composable
     fun Dot(link: MachineLink) {
