@@ -3575,6 +3575,7 @@ function path_search.plan(text, options)
     end
     return { external = explicit, explicit = explicit, query = query, mode = mode }
   end
+  if path_search.off_machine(query) then return { off_machine = true, query = query, mode = mode } end
 
   local parts = path_search.external_path_parts(query) or { query = query }
   if not explicit and parts.scope then
@@ -3591,6 +3592,14 @@ function path_search.plan(text, options)
   parts.mode = mode
   parts.input_path = query
   return parts
+end
+
+---True when a Project on a Machine cannot open the path. The Machine serves only its Projects, and this PC's file
+---at that path is not the Machine's file.
+path_search.OFF_MACHINE = "This path is not in a Project of this Machine"
+function path_search.off_machine(path)
+  local fs = require "core.fs"
+  return fs.machine_file(path) and not fs.on_machine(path)
 end
 
 -- The typed path's information comes from a worker. Each refresh asks for it, and a busy
@@ -3676,7 +3685,7 @@ function path_search.direct_result(text, line, col, case_sensitive, wait)
     or query:find("[/\\]", 1) ~= nil
   local ok, path = pcall(common.normalize_path,
     absolute and expanded or (project_dir() .. PATHSEP .. expanded))
-  if not ok or not path then return nil end
+  if not ok or not path or path_search.off_machine(path) then return nil end
 
   local info, known = path_search.direct_info(path, wait)
   if info then
@@ -6191,6 +6200,8 @@ function FSView:refresh_normal(base, line, col, reset_selection, force_refresh)
     kill_file_search()
     self:start_current_buffer_symbol_search(base, reset_selection)
     return
+  elseif path_plan.off_machine then
+    kill_file_search()
   elseif path_plan.external or path_plan.project_scope then
     kill_file_search()
     local query = fuzzy_searcher.path_match_query(base)
@@ -6265,7 +6276,9 @@ function FSView:refresh_normal(base, line, col, reset_selection, force_refresh)
   out = path_search.prepend_direct(out, direct)
   out = path_search.filter_file_picker_results(out, self.file_picker)
 
-  if path_plan.external then
+  if path_plan.off_machine then
+    self.status = path_search.OFF_MACHINE
+  elseif path_plan.external then
     if bare_path_search then
       local count = 0
       for _, r in ipairs(out) do if r.kind == "project" then count = count + 1 end end
@@ -7581,8 +7594,9 @@ function FSView:start_modifier_search(base, line, col, grep, reset_selection, ex
   if reset_selection then self.selected, self.viewport_offset = 1, 1 end
   self.has_more = false
   self.status = self.query_modifiers.error or "Searching files…"
-  if self.query_modifiers.error then
+  if self.query_modifiers.error or (path_plan and path_plan.off_machine) then
     self.results = {}
+    self.status = self.query_modifiers.error or path_search.OFF_MACHINE
     return
   end
   if path_plan and path_plan.external and everything.state == "unknown" then probe_everything(self) end

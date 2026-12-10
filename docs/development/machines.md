@@ -205,7 +205,7 @@ A stream that fails, such as while the Machine is away, makes Text Search show "
 
 On a Machine, it skips the local probe before a preview, and its create row makes the file through `core.file_ops`. `core.open_file` opens a Machine file as text. A line number in a File Search query does not filter a Machine's files, because their lines are not counted here.
 
-With Include Ignored Files, a path query searches the Machine's file list, not this PC's folders or Everything. Other Project rows show no preview when this Project or the row's Project is on a Machine. Their Machine and this process's Machine can differ.
+With Include Ignored Files, a path query searches the Machine's file list, not this PC's folders or Everything. An absolute path outside the Project's paths and outside this PC's own folders gives no rows and no create row, only the status "This path is not in a Project of this Machine" (`path_search.off_machine`). This PC's file at that path is not the Machine's file, and the Machine refuses the path. Other Project rows show no preview when this Project or the row's Project is on a Machine. Their Machine and this process's Machine can differ.
 
 Opening a row goes to its own Project. `core.machine_folders` keeps folder listings from `files.list_dir` for code that lists folders without a wait. `list(path)` gives nil while a listing loads.
 

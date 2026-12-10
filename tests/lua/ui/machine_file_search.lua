@@ -196,6 +196,24 @@ test.describe("File Search on a Machine", function()
     test.is_nil(raw_info(context.project .. PATHSEP .. "made"))
   end)
 
+  -- The Machine serves only its Projects. A path outside them names no file of the Machine, and this PC's file at
+  -- that path is not the Machine's file. So the picker shows neither, and offers no creation.
+  test.it("tells that a path outside the Machine's Projects is not available", function(context)
+    -- This PC's own folders, such as USERDIR and the temp folder, stay on this PC. So the path is another folder
+    -- that this PC has.
+    local outside = assert(os.getenv("SystemRoot"))
+    local missing = outside .. PATHSEP .. "anvil-missing-" .. math.floor(system.get_time() * 1000)
+    for _, query in ipairs({ outside, outside .. PATHSEP, outside .. PATHSEP .. "sys",
+        missing .. PATHSEP, missing .. PATHSEP .. "new.md", outside .. " sort:name" }) do
+      fuzzy_searcher.open(query)
+      local picker = test.not_nil(core.fuzzy_searcher_active_view)
+      test.ok(wait_until(function() return tostring(picker.status):find("not in a Project of this Machine", 1, true) end),
+        query .. ": status=" .. tostring(picker.status))
+      test.same(picker.results, {}, query)
+      picker:close()
+    end
+  end)
+
   test.it("tells that a Text Search did not reach the Machine", function(context)
     machine_server.stop(context.server)
     test.ok(wait_until(function() return fs.machine.state == "waiting" end), "The Client did not see the disconnect")
