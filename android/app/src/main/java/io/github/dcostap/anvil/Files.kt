@@ -107,7 +107,7 @@ private fun isText(name: String) = extension(name) in TEXTS || name.lowercase() 
 internal fun opensHere(entry: FileEntry) = entry.folder || isNote(entry.name) || isImage(entry.name) || isText(entry.name) ||
     entry.size <= TEXT_GUESS
 
-private fun mimeOf(name: String): String = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension(name))
+internal fun mimeOf(name: String): String = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension(name))
     ?: if (isText(name) || isNote(name)) "text/plain" else "application/octet-stream"
 
 internal fun MachineLink.child(folder: String, name: String) = folder.trimEnd('/', '\\') + separator + name
@@ -152,7 +152,8 @@ private suspend fun MachineLink.listFolder(path: String): List<FileEntry> {
 private suspend fun MachineLink.readFile(path: String): ByteArray = call("files.read", JSONObject().put("path", path)).bytes
 
 // The actions on a file or folder that do not change it: open it in another app, share it, save it on this phone,
-// and copy its path. Files come over the link whole, so the Machine's limit of 16 MiB applies.
+// and copy its path. Open With streams the file from a Machine with `files.read.range`. Otherwise, and for Share and
+// Download, the file comes over the link whole, so the Machine's limit of 16 MiB applies.
 internal class FileTools(private val context: Context, private val scope: CoroutineScope, private val clipboard: Clipboard,
     private val link: MachineLink, private val root: String) {
     fun tell(text: String) = Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
@@ -196,9 +197,21 @@ internal class FileTools(private val context: Context, private val scope: Corout
 
     private fun uri(file: File): Uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
 
-    fun openWith(path: String) = fetch(path) { file ->
-        val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri(file), mimeOf(file.name)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        try { context.startActivity(view) } catch (_: ActivityNotFoundException) { tell("No app on this phone opens ${file.name}") }
+    fun openWith(path: String) {
+        if ("files.read.range" !in link.features) return fetch(path) { file -> view(uri(file), file.name) }
+        load?.cancel()
+        load = scope.launch {
+            loading = fileName(path)
+            try { view(MachineFiles.open(context, link, path), fileName(path)) }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) { tell(e.message ?: "The file did not open") }
+            finally { loading = null }
+        }
+    }
+
+    private fun view(uri: Uri, name: String) {
+        val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, mimeOf(name)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        try { context.startActivity(view) } catch (_: ActivityNotFoundException) { tell("No app on this phone opens $name") }
     }
 
     fun share(path: String) = fetch(path) { file ->

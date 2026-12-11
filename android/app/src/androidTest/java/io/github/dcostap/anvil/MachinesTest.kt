@@ -267,6 +267,38 @@ class MachinesTest {
         rule.waitUntil(10_000) { rule.activityRule.scenario.state != androidx.lifecycle.Lifecycle.State.RESUMED }
     }
 
+    // A Machine with `files.read.range` streams a file: the other app opens at once and reads the parts that it needs.
+    @Test
+    fun streamsAFileToTheAppThatOpensIt() = fakeMachine {
+        val video = "0123456789abcdef".repeat(3 * 65536 / 16 * 16 + 1)
+        val offsets = java.util.concurrent.ConcurrentLinkedQueue<Int>()
+        repeated["files.locate"] = "{\"count\":1}"
+        repeatedBytes["files.locate"] = "[{\"text\":\"out/clip.mp4\",\"path\":\"Garden\\\\out\\\\clip.mp4\",\"type\":\"file\",\"size\":${video.length}}]"
+        repeated["files.read"] = "{\"size\":${video.length}}"
+        pages["files.read"] = { params ->
+            val offset = params.getInt("offset")
+            offsets.add(offset)
+            video.substring(minOf(offset, video.length), minOf(offset + params.getInt("length"), video.length))
+        }
+        openPi("[{\"id\":\"m1\",\"role\":\"assistant\",\"text\":\"out/clip.mp4\"}]",
+            "\"terminal.list\",\"files.locate\",\"files.read.range\"")
+        rule.waitUntil(20_000) { rule.onAllNodes(hasText("out/clip.mp4")).fetchSemanticsNodes().isNotEmpty() }
+        rule.waitForIdle()
+        rule.onNodeWithText("out/clip.mp4").performClick()
+        rule.waitUntil(5_000) { rule.onAllNodes(hasText("Open With")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("Open With").performClick()
+        rule.waitUntil(10_000) { rule.activityRule.scenario.state != androidx.lifecycle.Lifecycle.State.RESUMED }
+
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val link = Swarm.of(context).links.single()
+        val uri = runBlocking { MachineFiles.open(context, link, "Garden\\out\\clip.mp4") }
+        offsets.clear()
+        val read = context.contentResolver.openInputStream(uri)!!.use { String(it.readBytes()) }
+        assertEquals(video, read)
+        // Each part comes on its own. Photos can read too, so the order and count can differ.
+        assertEquals(true, offsets.containsAll(listOf(0, 1 shl 20, 2 shl 20, 3 shl 20)))
+    }
+
     // A Machine without `files.locate` gives no links, so a tap on a path does nothing.
     @Test
     fun showsAPathAsTextWithoutFilesLocate() = fakeMachine {

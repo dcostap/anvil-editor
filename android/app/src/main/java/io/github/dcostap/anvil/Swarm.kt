@@ -734,10 +734,21 @@ class Swarm private constructor(private val context: Context) {
         links.forEach { it.check() }
     }
 
-    // Connects the Machines that the app shows or that have Followed Sessions, and disconnects the others. The
-    // service of the Followed Sessions runs while there are any.
+    // The Machines whose files another app reads now (`MachineFiles`), with the count of open files.
+    private val holds = HashMap<MachineLink, Int>()
+
+    fun hold(link: MachineLink) = scope.launch { holds[link] = (holds[link] ?: 0) + 1; connect() }
+
+    fun release(link: MachineLink) = scope.launch {
+        val count = (holds[link] ?: 1) - 1
+        if (count > 0) holds[link] = count else holds.remove(link)
+        connect()
+    }
+
+    // Connects the Machines that the app shows, that have Followed Sessions, or whose files another app reads, and
+    // disconnects the others. The service of the Followed Sessions runs while there are any.
     fun connect() {
-        val wanted = links.filter { link -> foreground || follows.any { it.machine == link.record.machine } }
+        val wanted = links.filter { link -> foreground || link in holds || follows.any { it.machine == link.record.machine } }
         for (link in links) if (link in wanted) link.start() else link.stop()
         if (wanted.isNotEmpty() && !watching) try {
             context.getSystemService(ConnectivityManager::class.java)?.registerDefaultNetworkCallback(network)

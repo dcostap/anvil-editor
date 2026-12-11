@@ -21,6 +21,7 @@ FEATURES[#FEATURES + 1] = "projects.paths"
 FEATURES[#FEATURES + 1] = "projects.add"
 FEATURES[#FEATURES + 1] = "files.transfer"
 FEATURES[#FEATURES + 1] = "files.locate"
+FEATURES[#FEATURES + 1] = "files.read.range"
 for _, name in ipairs({"external.register", "external.list", "external.read", "external.post", "chat.read", "chat.recipients", "chat.send", "chat.reply"}) do
   FEATURES[#FEATURES + 1] = name
 end
@@ -45,6 +46,7 @@ if PLATFORM == "Windows" then
   FEATURES[#FEATURES + 1] = "terminal.list.wait"
 end
 local MAX_CLIENTS, MAX_REQUEST_JSON, MAX_FILE, HELLO_TIMEOUT = 32, 64 * 1024, 16 * 1024 * 1024, 10
+local MAX_RANGE = 4 * 1024 * 1024
 local MAX_SAVES, PAIRING_TIME, PAIRING_ATTEMPTS, MAX_NAME = 1024, 300, 5, 100
 -- A View device only reads. These methods need Full control.
 local FULL_CONTROL = {["projects.add"] = true, ["files.transfer"] = true, ["layout.set"] = true, ["files.write"] = true, ["files.put_temp"] = true, ["clipboard.set"] = true, ["files.mkdir"] = true, ["files.move"] = true,
@@ -547,9 +549,30 @@ local function load_file(path)
   return bytes
 end
 
+-- `files.read {path, offset, length}` gives up to `length` bytes from `offset`, and the file's size. A Client reads
+-- a large file in parts this way, for example to stream a video.
+local function read_range(client, id, path, params)
+  local offset, length = params.offset, params.length
+  if type(offset) ~= "number" or offset < 0 or offset % 1 ~= 0 or type(length) ~= "number" or length < 1
+      or length > MAX_RANGE or length % 1 ~= 0 then
+    return fail(client, id, "invalid_request", "offset and length must be whole numbers, with length from 1 to 4 MiB")
+  end
+  local disk = disk_path(path)
+  local info = system.get_file_info(disk)
+  if not info then return fail(client, id, "not_found", "The file does not exist") end
+  if info.type ~= "file" then return fail(client, id, "not_a_file", "The path is not a file") end
+  local file, err = io.open(disk, "rb")
+  if not file then return fail(client, id, "read_failed", tostring(err)) end
+  local bytes = ""
+  if offset < info.size and file:seek("set", offset) then bytes = file:read(length) or "" end
+  file:close()
+  reply(client, id, {result = {size = info.size, offset = offset}}, bytes)
+end
+
 local function read_file(client, id, params)
   local path = request_path(client, id, params)
   if not path then return end
+  if params.offset ~= nil then return read_range(client, id, path, params) end
   local bytes, code, message = load_file(disk_path(path))
   if not bytes then return fail(client, id, code, message, code == "too_large" and {limit = MAX_FILE} or nil) end
   local version = machine.content_version(bytes)

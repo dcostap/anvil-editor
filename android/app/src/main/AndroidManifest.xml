@@ -61,5 +61,10 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
+        <provider
+            android:name=".MachineFiles"
+            android:authorities="${applicationId}.machine"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 </manifest>
