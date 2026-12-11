@@ -241,6 +241,33 @@ class MachinesTest {
         rule.onNodeWithText("Read more").assertDoesNotExist()
     }
 
+    // A path in Pi's text that the Machine found is a link. A tap opens the file's menu.
+    @Test
+    fun opensTheMenuOfAFileThatPiNames() = fakeMachine {
+        val asked = java.util.concurrent.atomic.AtomicReference<String>()
+        repeated["files.locate"] = "{\"count\":1}"
+        pages["files.locate"] = { params ->
+            asked.set(params.optString("text"))
+            "[{\"text\":\"out/clip.mp4\",\"path\":\"Garden\\\\out\\\\clip.mp4\",\"type\":\"file\",\"size\":30000000}]"
+        }
+        openPi("[{\"id\":\"m1\",\"role\":\"assistant\",\"text\":\"out/clip.mp4\"}]", "\"terminal.list\",\"files.locate\"")
+        rule.waitUntil(20_000) { asked.get() == "out/clip.mp4" }
+        rule.waitForIdle()
+        rule.onNodeWithText("out/clip.mp4").performClick()
+        rule.waitUntil(5_000) { rule.onAllNodes(hasText("Open With")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("Download").assertExists()
+    }
+
+    // A Machine without `files.locate` gives no links, so a tap on a path does nothing.
+    @Test
+    fun showsAPathAsTextWithoutFilesLocate() = fakeMachine {
+        openPi("[{\"id\":\"m1\",\"role\":\"assistant\",\"text\":\"out/clip.mp4\"}]")
+        rule.waitUntil(20_000) { rule.onAllNodes(hasText("out/clip.mp4")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("out/clip.mp4").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("Open With").assertDoesNotExist()
+    }
+
     // A page caps an entry with a large tool call and gives it no offsets. When the page cuts its text before the call,
     // the text reads the whole entry again by itself.
     @Test

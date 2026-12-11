@@ -105,6 +105,10 @@ class MachineLink(
         private set
     // The last listing of each folder that the user opened, so a folder shows at once and offline.
     val folders = HashMap<String, List<FileEntry>>()
+    // The file links of recent texts, by Project and text, so a conversation does not ask again while it scrolls.
+    val located = object : LinkedHashMap<String, List<FileLink>>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<FileLink>>) = size > 256
+    }
     // The last list of Projects, so that home shows it at once, also after a restart and while offline. Null until
     // the first list.
     var projects by mutableStateOf(try {

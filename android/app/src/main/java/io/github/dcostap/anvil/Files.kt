@@ -101,9 +101,9 @@ private const val TEXT_GUESS = 512 * 1024
 
 private fun extension(name: String) = name.substringAfterLast('.', "").lowercase()
 internal fun isNote(name: String) = extension(name) == "md" || extension(name) == "markdown"
-private fun isImage(name: String) = extension(name) in IMAGES
+internal fun isImage(name: String) = extension(name) in IMAGES
 private fun isText(name: String) = extension(name) in TEXTS || name.lowercase() in TEXT_NAMES
-private fun opensHere(entry: FileEntry) = entry.folder || isNote(entry.name) || isImage(entry.name) || isText(entry.name) ||
+internal fun opensHere(entry: FileEntry) = entry.folder || isNote(entry.name) || isImage(entry.name) || isText(entry.name) ||
     entry.size <= TEXT_GUESS
 
 private fun mimeOf(name: String): String = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension(name))
@@ -111,7 +111,33 @@ private fun mimeOf(name: String): String = MimeTypeMap.getSingleton().getMimeTyp
 
 internal fun MachineLink.child(folder: String, name: String) = folder.trimEnd('/', '\\') + separator + name
 
-private fun fileName(path: String) = path.substringAfterLast('/').substringAfterLast('\\')
+internal fun fileName(path: String) = path.substringAfterLast('/').substringAfterLast('\\')
+
+// A path that a text names, which the Machine found with `files.locate`. `text` is the path as written.
+class FileLink(val text: String, val path: String, val entry: FileEntry)
+
+// The paths in `text` that exist in the Machine's Projects. A relative path is in `root`. The Machine finds them with
+// the rule of desktop Terminal text, so the phone and the desktop link the same paths.
+internal suspend fun MachineLink.locate(root: String, text: String): List<FileLink> {
+    val reply = call("files.locate", JSONObject().put("root", root).put("text", fitRequest(text)))
+    val list = JSONArray(reply.bytes.toString(Charsets.UTF_8))
+    return (0 until list.length()).map { list.getJSONObject(it) }.map {
+        val path = it.getString("path")
+        FileLink(it.getString("text"), path,
+            FileEntry(fileName(path), it.optString("type") == "dir", it.optLong("size"), it.optDouble("modified", 0.0).toLong()))
+    }
+}
+
+// The start of `text` that fits in a request, which the Machine takes up to 64 KiB of JSON.
+private fun fitRequest(text: String): String {
+    var bytes = 0
+    for (i in text.indices) {
+        val c = text[i]
+        bytes += if (c == '\\' || c == '"' || c < ' ') 6 else if (c.code < 0x80) 1 else 3
+        if (bytes > 56 * 1024) return text.substring(0, i)
+    }
+    return text
+}
 
 private suspend fun MachineLink.listFolder(path: String): List<FileEntry> {
     val reply = call("files.list_dir", JSONObject().put("path", path))

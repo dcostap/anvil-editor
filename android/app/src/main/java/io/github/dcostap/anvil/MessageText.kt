@@ -46,7 +46,10 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.res.painterResource
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -64,16 +67,18 @@ import kotlinx.coroutines.launch
 
 // Markdown from Pi, rendered for reading. Syntax markers do not show, list items get bullets and a hanging indent,
 // fenced code shows in a box with a copy button, and tables show as tables. Notes keep Live Preview instead, because
-// there the text stays editable.
+// there the text stays editable. Each of `links` shows as a link, and a tap gives it to `open`.
 @Composable
-fun MessageText(text: String, modifier: Modifier = Modifier) {
+fun MessageText(text: String, modifier: Modifier = Modifier, links: List<FileLink> = emptyList(), open: (FileLink) -> Unit = {}) {
     val colors = MaterialTheme.colorScheme
     val parts = remember(text) { messageParts(text) }
+    val opening by rememberUpdatedState(open)
+    val tap = remember { { link: FileLink -> opening(link) } }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         for (part in parts) when (part) {
-            is Part.Text -> Paragraph(remember(part, colors) { renderMarkdown(part.text, colors) })
+            is Part.Text -> Paragraph(remember(part, colors, links) { renderMarkdown(part.text, colors, links, tap) })
             is Part.Code -> CodeBlock(part.code, language = part.language, wrap = false)
-            is Part.Table -> Table(part)
+            is Part.Table -> Table(part, links, tap)
             Part.Rule -> HorizontalDivider(Modifier.padding(vertical = 4.dp), color = colors.outlineVariant)
         }
     }
@@ -162,7 +167,7 @@ fun messageParts(text: String): List<Part> {
 
 private val BULLETS = setOf("-", "*", "+")
 
-fun renderMarkdown(text: String, colors: ColorScheme): AnnotatedString {
+fun renderMarkdown(text: String, colors: ColorScheme, links: List<FileLink> = emptyList(), open: (FileLink) -> Unit = {}): AnnotatedString {
     val spans = if (text.length <= 100_000) MarkdownStyles.spans(text) else emptyList()
     val drop = BooleanArray(text.length)
     val bullet = BooleanArray(text.length)
@@ -204,7 +209,35 @@ fun renderMarkdown(text: String, colors: ColorScheme): AnnotatedString {
                 else styles[span.kind] ?: continue
             if (at[span.end] > at[span.start]) addStyle(style, at[span.start], at[span.end])
         }
+        val link = TextLinkStyles(SpanStyle(color = colors.primary, textDecoration = TextDecoration.Underline))
+        for ((found, range) in linkRanges(shown, links)) {
+            addLink(LinkAnnotation.Clickable(found.path, link) { open(found) }, range.first, range.last + 1)
+        }
     }
+}
+
+// Characters that can continue a path. A link starts and ends where none of them touch it, so "a.c" does not link
+// inside "data.cpp". A period after a link can end a sentence.
+private fun Char.inPath() = isLetterOrDigit() || this in "_-/\\"
+
+// Where each link shows in `text`. A longer path wins over a shorter one that it holds.
+fun linkRanges(text: CharSequence, links: List<FileLink>): List<kotlin.Pair<FileLink, IntRange>> {
+    val found = mutableListOf<kotlin.Pair<FileLink, IntRange>>()
+    for (link in links.sortedByDescending { it.text.length }) {
+        if (link.text.isEmpty()) continue
+        var at = text.indexOf(link.text)
+        while (at >= 0) {
+            val end = at + link.text.length
+            val before = text.getOrNull(at - 1)
+            val after = text.getOrNull(end)
+            val free = (before == null || !before.inPath() && before != '.') &&
+                (after == null || !after.inPath() && (after != '.' || text.getOrNull(end + 1)?.inPath() != true))
+            val range = at until end
+            if (free && found.none { (_, taken) -> range.first <= taken.last && taken.first <= range.last }) found += link to range
+            at = text.indexOf(link.text, end)
+        }
+    }
+    return found
 }
 
 // One line of a paragraph, or one list item with its marker and the lines that continue it.
@@ -250,9 +283,11 @@ private fun Paragraph(text: AnnotatedString) {
 // the columns with long text give up width first, down to their longest word. Only then does the table scroll
 // sideways.
 @Composable
-private fun Table(table: Part.Table) {
+private fun Table(table: Part.Table, links: List<FileLink>, open: (FileLink) -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val rows = remember(table, colors) { (listOf(table.header) + table.rows).map { row -> row.map { renderMarkdown(it, colors) } } }
+    val rows = remember(table, colors, links) {
+        (listOf(table.header) + table.rows).map { row -> row.map { renderMarkdown(it, colors, links, open) } }
+    }
     val line = colors.outlineVariant
     val shape = RoundedCornerShape(10.dp)
     BoxWithConstraints(Modifier.fillMaxWidth()) {

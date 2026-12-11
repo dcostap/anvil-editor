@@ -104,7 +104,8 @@ import java.time.format.DateTimeFormatter
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, back: () -> Unit,
-    incoming: Shared? = null, took: () -> Unit = {}, actions: @Composable RowScope.() -> Unit = {}) {
+    incoming: Shared? = null, took: () -> Unit = {}, browse: (path: String, folder: Boolean) -> Unit = { _, _ -> },
+    actions: @Composable RowScope.() -> Unit = {}) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
@@ -389,6 +390,30 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
             }
         }
     }
+    // The Project paths that a text names. A Machine without `files.locate` gives none.
+    @Composable
+    fun linksOf(text: String): List<FileLink> {
+        if ("files.locate" !in link.features) return emptyList()
+        val key = project.path + "\u0000" + text
+        var links by remember(key) { mutableStateOf(link.located[key]) }
+        LaunchedEffect(key, online) {
+            if (links != null || !online) return@LaunchedEffect
+            try { links = link.locate(project.path, text).also { link.located[key] = it } }
+            catch (e: CancellationException) { throw e } catch (_: Exception) {}
+        }
+        return links.orEmpty()
+    }
+    val tools = rememberFileTools(link, project.path)
+    var tapped by remember { mutableStateOf<FileLink?>(null) }
+    fun openLink(found: FileLink) {
+        val entry = found.entry
+        if (!entry.folder && isImage(entry.name)) scope.launch {
+            val image = MachineImages.load("file:${link.record.machine}:${found.path}:${entry.modified}:${entry.size}") {
+                link.call("files.read", JSONObject().put("path", found.path)).bytes
+            }
+            if (image != null) viewing = image else tools.openWith(found.path)
+        } else browse(found.path, entry.folder)
+    }
     // Image files that Pi's text names, such as a chart that it made. A path without a drive is in the Project.
     @Composable
     fun FileImages(text: String) {
@@ -452,7 +477,8 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
                                     if (cut && lastParts[id] == block.key) LaunchedEffect(id, block.message.optInt("next_offset"), online) {
                                         if (online) readMore(block.message)
                                     }
-                                    ProseRow(block, null, images = { EntryImages(it) }, files = { FileImages(it) })
+                                    ProseRow(block, null, images = { EntryImages(it) }, files = { FileImages(it) },
+                                        links = { linksOf(it) }, open = { tapped = it })
                                     if (block.last && !(working && block.key == unfinished)) Footer(block)
                                 }
                             }
@@ -515,6 +541,14 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
         ContextSheet(it, setup, idle = compactable, usage = ::usage, dismiss = { contextOpen = false }, compact = ::compact)
     }
     viewing?.let { ImageViewer(it) { viewing = null } }
+    tapped?.let { found ->
+        MenuSheet(tools.relative(found.path).ifEmpty { found.path }, { tapped = null }, buildList {
+            if (found.entry.folder || opensHere(found.entry)) {
+                add(MenuItem("Open", if (found.entry.folder) R.drawable.ic_folder else R.drawable.ic_file) { openLink(found) })
+            }
+            addAll(tools.items(found.path, found.entry.folder))
+        })
+    }
 }
 
 // A path that Pi wrote, on the Machine. A relative path is in the Project.
@@ -810,7 +844,7 @@ private fun label(type: String) = type.replace('-', ' ').replace('_', ' ').repla
 
 @Composable
 private fun ProseRow(block: Prose, more: (suspend () -> Unit)?, images: @Composable (JSONObject) -> Unit,
-    files: @Composable (String) -> Unit) {
+    files: @Composable (String) -> Unit, links: @Composable (String) -> List<FileLink> = { emptyList() }, open: (FileLink) -> Unit = {}) {
     val colors = MaterialTheme.colorScheme
     when (block.role) {
         "user" -> Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -822,7 +856,7 @@ private fun ProseRow(block: Prose, more: (suspend () -> Unit)?, images: @Composa
             more?.let { ReadMore(it) }
         }
         "assistant" -> {
-            SelectionContainer { MessageText(block.text) }
+            SelectionContainer { MessageText(block.text, links = links(block.text), open = open) }
             files(block.text)
             more?.let { ReadMore(it) }
         }
@@ -851,7 +885,8 @@ private fun ProseRow(block: Prose, more: (suspend () -> Unit)?, images: @Composa
                 val summary = block.role == "compaction_summary" || block.role == "branch_summary"
                 CompositionLocalProvider(LocalTextStyle provides small) {
                     Column(fold.body, verticalArrangement = Arrangement.spacedBy(6.dp)) { if (fold.shown) {
-                        SelectionContainer { MessageText(if (summary) summaryMarkdown(block.text) else block.text.trim()) }
+                        val text = if (summary) summaryMarkdown(block.text) else block.text.trim()
+                        SelectionContainer { MessageText(text, links = links(text), open = open) }
                         more?.let { ReadMore(it) }
                     } else Text(remember(block.text, colors) {
                         renderMarkdown(if (summary) summaryPreview(block.text) else block.text.take(400), colors).text.oneLine()

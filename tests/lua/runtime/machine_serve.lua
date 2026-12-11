@@ -611,6 +611,30 @@ test.describe("Machine server", function()
     test.equal(call(client, "files.list_dir", {path = context.root}).error.code, "outside_project")
   end)
 
+  test.it("finds the Project paths that a text names, as the desktop finds them in Terminal text", function(context)
+    test.ok(common.mkdirp(context.project .. PATHSEP .. "sub"))
+    write_file(context.project .. PATHSEP .. "sub" .. PATHSEP .. "clip.mp4", "video")
+    local client = owner(context)
+    local notes = context.project .. PATHSEP .. "notes.md"
+    local secret = context.root .. PATHSEP .. "secret.txt"
+    local text = "I made `" .. notes .. "` and sub/clip.mp4.\n"
+      .. "See notes.md:3, the sub folder, missing.txt, " .. secret .. " and https://example.com/notes.md"
+    local reply, bytes = call(client, "files.locate", {root = context.project, text = text})
+    local found = {}
+    for _, link in ipairs(json.decode(bytes)) do found[link.text] = link end
+    test.equal(reply.result.count, 4)
+    test.equal(found[notes].path, common.normalize_path(notes))
+    test.equal(found[notes].type, "file")
+    test.equal(found["sub/clip.mp4"].path, common.normalize_path(context.project .. PATHSEP .. "sub" .. PATHSEP .. "clip.mp4"))
+    test.equal(found["sub/clip.mp4"].size, #"video")
+    test.equal(found["notes.md:3"].path, common.normalize_path(notes))
+    test.equal(found["notes.md:3"].line, 3)
+    test.equal(found.sub.type, "dir")
+    test.equal(call(client, "files.locate", {root = context.root, text = text}).error.code, "not_a_project")
+    reply, bytes = call(client, "files.locate", {root = context.project, text = "nothing here"})
+    test.equal(bytes, "[]")
+  end)
+
   test.it("searches a Project's text with ripgrep, and refuses other options and paths outside its Projects", function(context)
     test.ok(common.mkdirp(context.project .. PATHSEP .. "sub"))
     write_file(context.project .. PATHSEP .. "sub" .. PATHSEP .. "plan.md", "one\nfind the needle\n")

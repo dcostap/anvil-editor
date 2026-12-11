@@ -20,6 +20,7 @@ local SERVICES = {"core.serve_files", "core.serve_search", "core.serve_layout", 
 FEATURES[#FEATURES + 1] = "projects.paths"
 FEATURES[#FEATURES + 1] = "projects.add"
 FEATURES[#FEATURES + 1] = "files.transfer"
+FEATURES[#FEATURES + 1] = "files.locate"
 for _, name in ipairs({"external.register", "external.list", "external.read", "external.post", "chat.read", "chat.recipients", "chat.send", "chat.reply"}) do
   FEATURES[#FEATURES + 1] = name
 end

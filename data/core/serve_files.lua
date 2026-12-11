@@ -6,9 +6,10 @@ local common = require "core.common"
 local file_ops = require "core.file_ops"
 local json = require "core.json"
 local project_files = require "core.project_files"
+local locations = require "core.text_poi_locations"
 
 local files = {}
-local MAX_STAT_PATHS, MAX_CHANGE_BATCHES, MAX_CHANGE_PATHS = 4096, 64, 4096
+local MAX_STAT_PATHS, MAX_CHANGE_BATCHES, MAX_CHANGE_PATHS, MAX_LOCATE = 4096, 64, 4096, 1000
 
 -- `server` gives: reply, fail, check_path (path -> path or nil, code, message), disk_path, project_root,
 -- holds_project, on_close and log.
@@ -162,6 +163,36 @@ function files.new(server)
     server.reply(client, id, {result = {count = #entries}}, #entries == 0 and "[]" or json.encode(entries))
   end
 
+  -- `files.locate {root, text}` finds the paths that a text names, with the rule of desktop Terminal text. It gives
+  -- `{text, path, type, size, modified, line}` for each path that exists in a Project, as JSON in the bytes. `text` is
+  -- the path as written, so a Client can find it in the text that it shows. A relative path is in `root`.
+  local function locate(client, id, params)
+    local root = server.content_root(params.root)
+    if not root then return server.fail(client, id, "not_a_project", "The root is not a Project of this Machine") end
+    if type(params.text) ~= "string" then return server.fail(client, id, "invalid_request", "text must be a string") end
+    local lines = {}
+    for line in (params.text .. "\n"):gmatch("(.-)\r?\n") do lines[#lines + 1] = line end
+    local links, seen, found = {}, {}, {}
+    for _, candidate in ipairs(locations.extract_candidates(params.text, MAX_LOCATE, {plain_paths = true})) do
+      local written = lines[candidate.line]:sub(candidate.col, candidate.col2 - 1)
+        :gsub("^[%(%[\"'`]+", ""):gsub("[%.%]%),;:\"'`]+$", "")
+      local path = not seen[written] and locations.candidate_path(candidate.source_path, root)
+      seen[written] = true
+      if path then
+        if found[path] == nil then
+          local info = system.get_file_info(server.disk_path(path))
+          found[path] = info and server.check_path(path) and info or false
+        end
+        local info = found[path]
+        if info then
+          links[#links + 1] = {text = written, path = path, type = info.type, size = info.size, modified = info.modified,
+            line = candidate.target_line}
+        end
+      end
+    end
+    server.reply(client, id, {result = {count = #links}}, #links == 0 and "[]" or json.encode(links))
+  end
+
   -- Returns the disk path of a path that a change can name, or nothing after it sends the error.
   -- A change cannot move or delete a Project root, or a folder that holds one.
   local function change_path(client, id, path, root_ok, recursive)
@@ -297,7 +328,7 @@ function files.new(server)
 
   return {["files.transfer"] = transfer, ["files.list"] = list, ["files.changes"] = changes, ["files.stat"] = stat_paths,
     ["files.list_dir"] = list_dir, ["files.mkdir"] = mkdir, ["files.move"] = move, ["files.copy"] = copy,
-    ["files.delete"] = delete}
+    ["files.delete"] = delete, ["files.locate"] = locate}
 end
 
 return files

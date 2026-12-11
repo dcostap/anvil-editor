@@ -297,6 +297,13 @@ private fun Companion(swarm: Swarm) {
                     swarm.shared = null
                     val index = stack.indexOf(screen)
                     if (index >= 0) stack[index] = screen.copy(incoming = null)
+                }, browse = { path, folder ->
+                    val root = screen.project.path
+                    open(when {
+                        folder -> Screen.Folder(screen.link, root, path, fileName(path))
+                        isNote(path) -> Screen.Note(swarm.notes.open(screen.link, path))
+                        else -> Screen.Text(screen.link, root, path)
+                    })
                 }, actions = {
                     ChatActions(screen.link, screen.project, screen.terminal, { link, project, terminal ->
                         open(Screen.Shell(link, project, terminal))

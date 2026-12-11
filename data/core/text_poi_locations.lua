@@ -51,8 +51,8 @@ local function existing_target(path, opts)
   return info and (opts and opts.dirs or info.type ~= "dir")
 end
 
--- `opts.dirs` also accepts a folder.
-function locations.resolve_path(path, root, opts)
+-- The absolute path that a candidate's text names, relative to `root`, without a check that it exists.
+function locations.candidate_path(path, root)
   path = clean_path(path)
   if path == "" then return nil end
   local file_path = path_from_file_uri(path)
@@ -66,8 +66,13 @@ function locations.resolve_path(path, root, opts)
       and common.normalize_path(path)
       or common.normalize_path((root or system.getcwd()) .. PATHSEP .. path)
   end)
-  if not ok then return nil end
-  return existing_target(candidate, opts) and candidate or nil
+  return ok and candidate or nil
+end
+
+-- `opts.dirs` also accepts a folder.
+function locations.resolve_path(path, root, opts)
+  local candidate = locations.candidate_path(path, root)
+  return candidate and existing_target(candidate, opts) and candidate or nil
 end
 
 local function resolved_candidate(candidate, path, kind)
