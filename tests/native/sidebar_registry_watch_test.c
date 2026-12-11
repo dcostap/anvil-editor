@@ -45,12 +45,28 @@ int main(void) {
   deadline = SDL_GetTicks() + 300;
   while (SDL_GetTicks() < deadline) { drain(); SDL_Delay(1); }
   CHECK(changes == 0);
-  write_record(record);
+  /* The host publishes records with a rename. One burst needs one refresh. */
+  char staging[MAX_PATH];
+  SDL_snprintf(staging, sizeof(staging), "%s.tmp", record);
+  for (int i = 0; i < 3; i++) {
+    write_record(staging);
+    CHECK(MoveFileExA(staging, record, MOVEFILE_REPLACE_EXISTING));
+    SDL_Delay(5);
+  }
+  SDL_Delay(300); drain();
+  CHECK(changes == 1);
+  changes = 0;
+  deadline = SDL_GetTicks() + 3000;
+  while (!changes && SDL_GetTicks() < deadline) { write_record(record); SDL_Delay(10); drain(); }
+  CHECK(changes);
+  SDL_Delay(300); drain();
+  changes = 0;
+  CHECK(DeleteFileA(record));
   deadline = SDL_GetTicks() + 3000;
   while (!changes && SDL_GetTicks() < deadline) { drain(); SDL_Delay(1); }
   CHECK(changes);
   CHECK(anvil_sidebar_watch_stop(watch, SDL_GetTicks() + 1000));
-  DeleteFileA(child); DeleteFileA(record);
+  DeleteFileA(child);
   RemoveDirectoryA(nested); RemoveDirectoryA(sessions); RemoveDirectoryA(root);
   DestroyWindow(window);
   SDL_Quit();

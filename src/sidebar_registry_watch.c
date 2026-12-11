@@ -43,6 +43,7 @@ static int SDLCALL watch_worker(void *data) {
   /* DWORD alignment is required by ReadDirectoryChangesW. */
   DWORD buffer[16384];
   HANDLE events[] = {watch->stop, operation.hEvent};
+  Uint64 notify_at = 0;
   for (;;) {
     ResetEvent(operation.hEvent);
     if (!ReadDirectoryChangesW(directory, buffer, sizeof(buffer), FALSE,
@@ -50,7 +51,18 @@ static int SDLCALL watch_worker(void *data) {
                                    FILE_NOTIFY_CHANGE_SIZE,
                                NULL, &operation, NULL))
       goto failed;
-    DWORD result = WaitForMultipleObjects(2, events, FALSE, INFINITE);
+    /* A record replacement can report removal and rename in separate reads. Keep reading
+       during the batch, but never extend its deadline when more records change. */
+    DWORD result;
+    for (;;) {
+      Uint64 now = SDL_GetTicks();
+      if (notify_at && now >= notify_at) {
+        if (!PostMessageW(watch->window, watch->message, 0, 0)) { result = WAIT_FAILED; break; }
+        notify_at = 0;
+      }
+      result = WaitForMultipleObjects(2, events, FALSE, notify_at ? (DWORD)(notify_at - now) : INFINITE);
+      if (result != WAIT_TIMEOUT) break;
+    }
     if (result != WAIT_OBJECT_0 + 1) {
       CancelIoEx(directory, &operation);
       DWORD ignored;
@@ -81,8 +93,7 @@ static int SDLCALL watch_worker(void *data) {
       }
       offset += item->NextEntryOffset;
     }
-    if (changed && !PostMessageW(watch->window, watch->message, 0, 0))
-      goto failed;
+    if (changed && !notify_at) notify_at = SDL_GetTicks() + 100;
   }
   goto finished;
 failed:
