@@ -69,7 +69,9 @@ The Android build reuses the native dependencies from the Windows build. Gradle 
 
 The signing step reads two GitHub Actions secrets: `ANVIL_ANDROID_KEYSTORE` (base64 of the PKCS12 file) and `ANVIL_ANDROID_PASSWORD`. The key alias is `anvil-companion`. Keep a secure backup of both the keystore and its password outside GitHub. Restore the same key for each release. A new key cannot update an installed release APK. Switching from a debug install requires an uninstall and clears local app data.
 
-To sign a local release build, run `android/gradlew.bat -p android assembleRelease -PanvilReleaseVersion=1.6.0`. Then set `ANDROID_HOME` and `ANVIL_ANDROID_PASSWORD`, and run `scripts/sign-companion.ps1 <keystore>`. The script writes `dist/anvil-companion.apk`.
+To sign a local release build, run `android/gradlew.bat -p android assembleRelease -PanvilReleaseVersion=1.6.0`. Then set `ANDROID_HOME` and `ANVIL_ANDROID_PASSWORD`, and run `scripts/sign-companion.ps1 <keystore>`. Without a keystore argument, the script uses `~/.android/anvil-companion.p12`. The script writes `dist/anvil-companion.apk`.
+
+The owner's PC keeps the release key at `~/.android/anvil-companion.p12`, readable only by the owner. `ANVIL_ANDROID_PASSWORD` and `ANDROID_HOME` are user environment variables there. To update the phone before a GitHub release, build with a version above the installed one, sign, and send the APK with Taildrop: `tailscale file cp dist/anvil-companion.apk <phone>:`. Tailscale on the phone shows the file; a tap installs it over the release.
 
 ### Release updates
 
