@@ -34,7 +34,19 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Surface
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -97,6 +109,8 @@ private val TEXTS = setOf("txt", "log", "json", "jsonc", "lua", "c", "h", "cpp",
     "cmd", "ps1", "ini", "cfg", "conf", "csv", "tsv", "sql", "gradle", "properties", "cs", "rb", "php", "swift", "glsl", "hlsl",
     "asm", "s", "diff", "patch", "gitignore", "gitattributes", "editorconfig", "env", "lock", "build", "scm", "vue", "svelte")
 private val TEXT_NAMES = setOf("makefile", "dockerfile", "license", "readme", "changelog", "authors", "copying")
+// Share and Download read a file in parts of this size, from a Machine with `files.read.range`.
+private const val PART = 1 shl 20
 // Other files up to this size open as text, unless they hold NUL bytes.
 private const val TEXT_GUESS = 512 * 1024
 
@@ -165,12 +179,17 @@ internal class FileTools(private val context: Context, private val scope: Corout
         tell(done)
     }
 
-    // The name of the file that loads for another app, while it loads. A large file takes seconds over the link.
-    var loading by mutableStateOf<String?>(null)
+    // The file that loads for Share or Download, or that opens for another app. A large file takes seconds over the
+    // link. `size` is 0 until the Machine gives it.
+    class Loading(val name: String, val done: Long = 0, val size: Long = 0)
+    var loading by mutableStateOf<Loading?>(null)
         private set
-    private var load: kotlinx.coroutines.Job? = null
+    private var load: Job? = null
 
-    fun cancel() { load?.cancel() }
+    fun cancel() {
+        load?.cancel()
+        loading = null
+    }
 
     // Gets the file into this phone's cache, then gives it to `use`. The cache keeps files for a day.
     private fun fetch(path: String, use: suspend (File) -> Unit) {
@@ -179,20 +198,44 @@ internal class FileTools(private val context: Context, private val scope: Corout
     }
 
     private suspend fun fetching(path: String, use: suspend (File) -> Unit) {
-        loading = fileName(path)
+        val name = fileName(path)
+        loading = Loading(name)
+        val file = withContext(Dispatchers.IO) {
+            val cache = File(context.cacheDir, "open")
+            cache.listFiles()?.filter { it.lastModified() < System.currentTimeMillis() - DateUtils.DAY_IN_MILLIS }
+                ?.forEach { it.deleteRecursively() }
+            File(File(cache, System.nanoTime().toString()).apply { mkdirs() }, name)
+        }
         try {
-            val bytes = link.readFile(path)
-            val file = withContext(Dispatchers.IO) {
-                val cache = File(context.cacheDir, "open")
-                cache.listFiles()?.filter { it.lastModified() < System.currentTimeMillis() - DateUtils.DAY_IN_MILLIS }
-                    ?.forEach { it.deleteRecursively() }
-                File(File(cache, System.nanoTime().toString()).apply { mkdirs() }, fileName(path)).apply { writeBytes(bytes) }
-            }
+            if ("files.read.range" in link.features) readParts(path, file)
+            else link.readFile(path).let { withContext(Dispatchers.IO) { file.writeBytes(it) } }
             loading = null
             use(file)
-        } catch (e: CancellationException) { throw e }
-        catch (e: Exception) { tell(e.message ?: "The file did not load") }
-        finally { loading = null }
+        } catch (e: Exception) {
+            withContext(NonCancellable + Dispatchers.IO) { file.parentFile?.deleteRecursively() }
+            if (e is CancellationException) throw e
+            tell(e.message ?: "The file did not load")
+        } finally {
+            if (load == currentCoroutineContext()[Job]) loading = null
+        }
+    }
+
+    // Reads the file in parts, so the progress shows and a file of any size loads.
+    private suspend fun readParts(path: String, file: File) {
+        val out = withContext(Dispatchers.IO) { file.outputStream() }
+        try {
+            var offset = 0L
+            while (true) {
+                val reply = link.call("files.read", JSONObject().put("path", path).put("offset", offset).put("length", PART))
+                val size = reply.result.optLong("size")
+                withContext(Dispatchers.IO) { out.write(reply.bytes) }
+                offset += reply.bytes.size
+                loading = Loading(file.name, offset, size)
+                if (reply.bytes.isEmpty() || offset >= size) break
+            }
+        } finally {
+            withContext(NonCancellable + Dispatchers.IO) { out.close() }
+        }
     }
 
     private fun uri(file: File): Uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
@@ -201,11 +244,11 @@ internal class FileTools(private val context: Context, private val scope: Corout
         if ("files.read.range" !in link.features) return fetch(path) { file -> view(uri(file), file.name) }
         load?.cancel()
         load = scope.launch {
-            loading = fileName(path)
+            loading = Loading(fileName(path))
             try { view(MachineFiles.open(context, link, path), fileName(path)) }
             catch (e: CancellationException) { throw e }
             catch (e: Exception) { tell(e.message ?: "The file did not open") }
-            finally { loading = null }
+            finally { if (load == currentCoroutineContext()[Job]) loading = null }
         }
     }
 
@@ -249,13 +292,32 @@ internal class FileTools(private val context: Context, private val scope: Corout
     }
 }
 
-// Shows the file that loads for another app, with a way to stop.
+// The file that loads, in a bar under the top bar, with its progress. The screen stays usable. Back or the cross stops
+// the load.
 @Composable
 internal fun FileLoading(tools: FileTools) {
-    val name = tools.loading ?: return
-    AlertDialog(onDismissRequest = {}, title = { Text(name, maxLines = 2, overflow = TextOverflow.MiddleEllipsis) },
-        text = { CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.5.dp) },
-        confirmButton = {}, dismissButton = { TextButton(onClick = tools::cancel) { Text("Cancel") } })
+    val loading = tools.loading ?: return
+    val colors = MaterialTheme.colorScheme
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    BackHandler { tools.cancel() }
+    val top = with(density) { WindowInsets.statusBars.getTop(density) + (barHeight() + 4.dp).roundToPx() }
+    Popup(Alignment.TopCenter, IntOffset(0, top), properties = PopupProperties(focusable = false)) {
+        Surface(Modifier.padding(horizontal = 16.dp).fillMaxWidth().testTag("file loading"), RoundedCornerShape(16.dp),
+            color = colors.surfaceContainerHighest, shadowElevation = 6.dp) {
+            Row(Modifier.padding(start = 16.dp, end = 4.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(loading.name, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+                    if (loading.size > 0) {
+                        LinearProgressIndicator({ loading.done.toFloat() / loading.size }, Modifier.fillMaxWidth())
+                        Text(Formatter.formatShortFileSize(context, loading.done) + " / " + Formatter.formatShortFileSize(context, loading.size),
+                            fontSize = 12.sp, color = colors.onSurfaceVariant)
+                    } else LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
+                IconButton(onClick = tools::cancel) { Icon(painterResource(R.drawable.ic_close), "Cancel") }
+            }
+        }
+    }
 }
 
 @Composable

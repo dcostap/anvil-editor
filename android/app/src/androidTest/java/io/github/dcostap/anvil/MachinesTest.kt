@@ -15,7 +15,6 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.hasAnyAncestor
-import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performTextReplacement
@@ -261,7 +260,7 @@ class MachinesTest {
         rule.onNodeWithText("Open With").performClick()
         val read = request("files.read")
         assertEquals("Garden\\out\\clip.mp4", params.getString("path"))
-        rule.waitUntil(5_000) { rule.onAllNodes(hasText("clip.mp4") and hasAnyAncestor(isDialog())).fetchSemanticsNodes().isNotEmpty() }
+        rule.waitUntil(5_000) { rule.onAllNodes(hasTestTag("file loading")).fetchSemanticsNodes().isNotEmpty() }
         reply(read, "{\"size\":4}", "clip")
         // Another app takes the file and comes to the front.
         rule.waitUntil(10_000) { rule.activityRule.scenario.state != androidx.lifecycle.Lifecycle.State.RESUMED }
@@ -297,6 +296,30 @@ class MachinesTest {
         assertEquals(video, read)
         // Each part comes on its own. Photos can read too, so the order and count can differ.
         assertEquals(true, offsets.containsAll(listOf(0, 1 shl 20, 2 shl 20, 3 shl 20)))
+    }
+
+    // A download shows its progress in a bar that leaves the conversation usable. Back stops it.
+    @Test
+    fun showsTheProgressOfADownloadAndBackStopsIt() = fakeMachine {
+        repeated["files.locate"] = "{\"count\":1}"
+        repeatedBytes["files.locate"] = "[{\"text\":\"out/clip.mp4\",\"path\":\"Garden\\\\out\\\\clip.mp4\",\"type\":\"file\",\"size\":3145728}]"
+        openPi("[{\"id\":\"m1\",\"role\":\"assistant\",\"text\":\"out/clip.mp4\"}]",
+            "\"terminal.list\",\"files.locate\",\"files.read.range\"")
+        rule.waitUntil(20_000) { rule.onAllNodes(hasText("out/clip.mp4")).fetchSemanticsNodes().isNotEmpty() }
+        rule.waitForIdle()
+        rule.onNodeWithText("out/clip.mp4").performClick()
+        rule.waitUntil(5_000) { rule.onAllNodes(hasText("Download")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("Download").performClick()
+        val first = request("files.read")
+        assertEquals(0, params.getInt("offset"))
+        reply(first, "{\"size\":3145728}", "x".repeat(1 shl 20))
+        request("files.read")
+        assertEquals(1 shl 20, params.getInt("offset"))
+        rule.waitUntil(5_000) { rule.onAllNodes(hasText(" / ", substring = true)).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("Message Pi").assertExists()
+        rule.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        rule.waitUntil(5_000) { rule.onAllNodes(hasTestTag("file loading")).fetchSemanticsNodes().isEmpty() }
+        rule.onNodeWithText("Message Pi").assertExists()
     }
 
     // A Machine without `files.locate` gives no links, so a tap on a path does nothing.
