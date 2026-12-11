@@ -880,10 +880,10 @@ function SidebarView:rebuild_rows()
     if session then
       local snooze = self.snoozes[session]
       row.attention = tab.attention(row.tab, self.seen[session], snooze)
-      local running = row.tab.terminal.state == "running"
-      if snooze and snooze > now and running then row.snooze = snooze end
+      -- A Terminal that waits for revival keeps its Snooze, so its row shows the Snooze too.
+      if snooze and snooze > now then row.snooze = snooze end
       local span = self.snooze_spans[session]
-      if span and span.to <= now and running then row.woke = span end
+      if span and span.to <= now then row.woke = span end
     end
     return row
   end

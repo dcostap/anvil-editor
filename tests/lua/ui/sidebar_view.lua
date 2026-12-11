@@ -1359,6 +1359,23 @@ test.describe("Sidebar Snoozes", function()
     end)
   end)
 
+  test.it("shows the Snooze time left and the woken note on a Terminal that waits for revival", function()
+    with_clock(function(set_clock)
+      local projects = model(nil, {done=true})
+      for _, pane in ipairs(projects[1].panes) do
+        if pane.terminal then pane.terminal.state = "deferred" end
+      end
+      local view = SidebarView(function() end, {}, {},
+        {done=start + 2 * 3600 + 42 * 60, works=start}, {works={from=start - 12 * 3600, to=start}})
+      set_clock(start + 12 * 60)
+      view:set_model(projects, 1)
+      view:on_mouse_pressed("left", 100, row_y(view, "terminal_group", 1, function(row) return row.label == "Snoozed" end))
+      local texts = drawn_texts(view)
+      test.ok(find_text(texts, "2h 30m"), "The time left is missing: " .. joined(texts))
+      test.ok(find_text(texts, "12h · 12m ago"), "The woken note is missing: " .. joined(texts))
+    end)
+  end)
+
   test.it("keeps a Snooze when the user looks early, and ends it when the user looks after its time", function()
     with_clock(function(set_clock)
       local actions, action = recorder()

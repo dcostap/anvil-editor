@@ -86,6 +86,62 @@ test.describe("Terminal revival", function()
     test.ok(ok, err)
   end)
 
+  -- Restores the ended shell `state` in a Snoozed Pane whose saved Snooze ends at `deadline`, as a restart does.
+  local function restore_snoozed(state, deadline)
+    local storage = require "core.storage"
+    test.ok(storage.save("sidebar", "snoozes", {[state.session_id] = deadline}))
+    local restored = terminal.from_state(state, deadline, "workspace")
+    local pane = panes.create {factory = function() return restored end, focus = false}
+    panes.snooze(pane)
+    local other = panes.create {factory = function() return require("core.view")() end}
+    return restored, pane, other
+  end
+
+  local function finish_snoozed(restored, other)
+    restored:on_close()
+    if other then panes.close(other) end
+    require("core.storage").clear("sidebar", "snoozes")
+  end
+
+  test.it("keeps a Snoozed Workspace Terminal ended until its Snooze ends, then revives it in a woken Pane", function()
+    test.skip_if(PLATFORM ~= "Windows", "ConPTY is Windows-specific")
+    terminal._set_native_for_tests(nil)
+    local state = ended_shell()
+    local restored, pane, other = restore_snoozed(state, os.time() + 3600)
+    local ok, err = pcall(function()
+      local snoozed_panes = require "core.snoozed_panes"
+      test.equal(snoozed_panes.check(), 0)
+      restored:update()
+      test.equal(restored.state, "deferred", "a Snoozed Terminal revived before its Snooze ended")
+      test.ok(pane.group.snoozed)
+      test.ok(require("core.storage").save("sidebar", "snoozes", {[state.session_id] = os.time() - 1}))
+      test.equal(snoozed_panes.check(), 1)
+      test.is_nil(pane.group.snoozed, "the Pane stayed snoozed")
+      test.equal(panes.active(), other, "the woken Pane took focus")
+      ready(restored)
+      test.equal(restored.session_id, state.session_id)
+    end)
+    finish_snoozed(restored, other)
+    test.ok(ok, err)
+  end)
+
+  test.it("wakes and revives a Snoozed Workspace Terminal whose Snooze ended while Anvil was closed", function()
+    test.skip_if(PLATFORM ~= "Windows", "ConPTY is Windows-specific")
+    terminal._set_native_for_tests(nil)
+    local state = ended_shell()
+    local restored, pane, other = restore_snoozed(state, os.time() - 3600)
+    local ok, err = pcall(function()
+      test.equal(restored.state, "deferred", "Workspace restore started an ended shell")
+      test.equal(require("core.snoozed_panes").check(), 1)
+      test.is_nil(pane.group.snoozed, "the Pane stayed snoozed")
+      test.equal(panes.active(), other, "the woken Pane took focus")
+      ready(restored)
+      test.equal(restored.session_id, state.session_id)
+    end)
+    finish_snoozed(restored, other)
+    test.ok(ok, err)
+  end)
+
   test.it("restores a closed Pane's Terminal screen and starts a usable shell", function()
     test.skip_if(PLATFORM ~= "Windows", "ConPTY is Windows-specific")
     terminal._set_native_for_tests(nil)

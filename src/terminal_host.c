@@ -1123,22 +1123,25 @@ static bool shell_busy(TerminalHost *host, char *command, size_t capacity, DWORD
   const ULONG_PTR *members = (const ULONG_PTR *)((const char *)list + offsetof(JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList));
   bool busy = false, unknown = false;
   /* Store PowerShell can start Pi outside its job. Check the report's process and launcher as
-     additional candidates, not as proof. Both still need a live direct child of this shell. */
+     additional candidates, not as proof. Both still need a live direct child of this shell.
+     The last candidate is the command that an earlier probe found. Then a failed report read
+     cannot remove a Pi that still runs. */
   DWORD reported = 0, launcher = 0, hint_pid = 0;
   if (report && sscanf(report, "pid=%lu\nppid=%lu", &reported, &launcher) == 2) hint_pid = reported;
   DWORD count = list->NumberOfProcessIdsInList;
-  for (DWORD index = 0; index < count + 2; index++) {
-    bool hint = index >= count;
-    DWORD child = hint ? hint_pid : (DWORD)members[index];
+  for (DWORD index = 0; index < count + 3; index++) {
+    bool hint = index >= count && index < count + 2, known = index == count + 2;
+    DWORD child = known ? host->interrupted_pid : hint ? hint_pid : (DWORD)members[index];
     if (hint) hint_pid = 0;
     if (!child || child == pid) continue;
-    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | (hint ? SYNCHRONIZE : 0), FALSE, child);
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | (index >= count ? SYNCHRONIZE : 0), FALSE, child);
     /* A member that ended after the list was read is gone. Any other failure hides a possible child. */
     if (!process) { if (!hint && GetLastError() != ERROR_INVALID_PARAMETER) unknown = true; continue; }
     FILETIME created;
     bool have_time = GetProcessTimes(process, &created, &unused, &unused, &unused) != FALSE;
-    if (hint && (!shell_time || !have_time || CompareFileTime(&created, written) > 0 ||
-                 WaitForSingleObject(process, 0) != WAIT_TIMEOUT)) {
+    if ((hint && (!shell_time || !have_time || CompareFileTime(&created, written) > 0 ||
+                  WaitForSingleObject(process, 0) != WAIT_TIMEOUT)) ||
+        (known && WaitForSingleObject(process, 0) != WAIT_TIMEOUT)) {
       CloseHandle(process);
       continue;
     }

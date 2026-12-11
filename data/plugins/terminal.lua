@@ -349,12 +349,15 @@ end
 -- Anvil's agent preload reports the session file that a terminal's Pi writes.
 -- A report counts only when the busy child wrote it, or that child's own child,
 -- such as the Node process that an npm shim starts.
+-- An older host could save a running Pi without its process. Its record still shows Pi's status, which ends
+-- with Pi, so the report then counts without the process check.
 local function agent_resume_command(record)
   local pid = record.interrupted_pid
-  if type(pid) ~= "number" or pid <= 0 or type(record.interrupted_command) ~= "string"
-      or record.interrupted_command == "" then return nil end
+  local identified = type(pid) == "number" and pid > 0 and type(record.interrupted_command) == "string"
+    and record.interrupted_command ~= ""
+  if not identified and not (record.busy == true and record.agent_app == "pi") then return nil end
   local text = record.recovery_agent
-  if text == nil then
+  if text == nil or (not identified and text == "") then
     local file = io.open(USERDIR .. PATHSEP .. "terminal-sessions" .. PATHSEP .. record.session_id .. ".agent", "rb")
     if not file then return nil end
     text = file:read(65536) or ""
@@ -363,7 +366,7 @@ local function agent_resume_command(record)
   if type(text) ~= "string" then return nil end
   local report = {}
   for key, value in text:gmatch("([%w_]+)=([^\r\n]*)") do report[key] = value end
-  if tonumber(report.pid) ~= pid and tonumber(report.ppid) ~= pid then
+  if identified and tonumber(report.pid) ~= pid and tonumber(report.ppid) ~= pid then
     core.log_quiet("Terminal Session %s agent report is from another process: pid=%s ppid=%s child=%d",
       record.session_id, tostring(report.pid), tostring(report.ppid), pid)
     return nil
@@ -383,6 +386,9 @@ local function agent_resume_command(record)
       if part:find('[%z\r\n"]') then return nil end
       quoted[#quoted + 1] = '"' .. part .. '"'
     end
+  end
+  if not identified then
+    core.log_quiet("Terminal Session %s record has no Pi process; resume from its report", record.session_id)
   end
   return table.concat(quoted, " "), session
 end

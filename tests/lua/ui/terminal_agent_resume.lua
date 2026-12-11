@@ -409,6 +409,83 @@ test.describe("Terminal agent resume", function()
     test.ok(ok, err)
   end)
 
+  -- Starts the fake Pi in the default shell and waits until the record names it.
+  local function start_pi(exe, dir)
+    local view = ready(terminal.open { cwd = system.getcwd() })
+    local cli = system.getcwd() .. "/tests/fixtures/fake-pi/dist/cli.js"
+    test.ok(view:write_input(string.format('& "%s" "%s" --session-dir "%s"\r', exe, cli, dir)))
+    test.ok(wait_for(view, function()
+      local saved = record(view.session_id)
+      return screen_text(view):find("FAKE_PI_READY", 1, true) and saved.interrupted_pid > 0
+        and saved.recovery_agent ~= ""
+    end), "Pi did not start: " .. screen_text(view))
+    return view
+  end
+
+  test.it("keeps a running Pi in the record when its report cannot be read", function()
+    test.skip_if(PLATFORM ~= "Windows", "ConPTY is Windows-specific")
+    local exe = find_runtime("node")
+    test.skip_if(not exe, "node is not installed")
+    terminal._set_native_for_tests(nil)
+    local dir = USERDIR .. "/pi report unreadable"
+    system.mkdir(dir)
+    local view, report, hidden
+    local ok, err = pcall(function()
+      view = start_pi(exe, dir)
+      local pid = record(view.session_id).interrupted_pid
+      -- Pi can start outside the shell's Windows job. Then its report is the host's only way to find it.
+      report = USERDIR .. "/terminal-sessions/" .. view.session_id .. ".agent"
+      hidden = report .. ".hidden"
+      test.ok(os.rename(report, hidden))
+      local changed = wait_for(view, function() return record(view.session_id).interrupted_pid ~= pid end, 3)
+      test.not_ok(changed, "a failed report read removed the running Pi from the record")
+    end)
+    if hidden and system.get_file_info(hidden) then os.rename(hidden, report) end
+    if view then view:on_close() end
+    require("terminal_native").finish_close_commands()
+    test.ok(test.remove_tree(dir))
+    test.ok(ok, err)
+  end)
+
+  test.it("resumes Pi from its report when the record lost Pi's process", function()
+    test.skip_if(PLATFORM ~= "Windows", "ConPTY is Windows-specific")
+    local exe = find_runtime("node")
+    test.skip_if(not exe, "node is not installed")
+    terminal._set_native_for_tests(nil)
+    local dir = USERDIR .. "/pi record lost"
+    system.mkdir(dir)
+    local view, restored
+    local ok, err = pcall(function()
+      view = start_pi(exe, dir)
+      local state, host = view:get_state(), view.session:stats().host_pid
+      view:end_session()
+      require("terminal_native").finish_close_commands()
+      test.ok(wait_for(nil, function() return system.process_state(host) == "ended" end), "End did not end the host")
+      -- An older host saved a running Pi without its process. The record still shows Pi's status.
+      local path = USERDIR .. "/terminal-sessions/" .. state.session_id .. ".lua"
+      local file = assert(io.open(path, "rb"))
+      local text = file:read("*a"); file:close()
+      text = text:gsub("\n  interrupted_command = [^\n]*", '\n  interrupted_command = "",', 1)
+        :gsub("\n  interrupted_pid = %d+", "\n  interrupted_pid = 0", 1)
+        :gsub("\n  recovery_agent = [^\n]*", '\n  recovery_agent = "",', 1)
+      file = assert(io.open(path, "wb")); file:write(text); file:close()
+      local saved = record(state.session_id)
+      test.equal(saved.interrupted_pid, 0)
+      test.equal(saved.agent_app, "pi")
+      restored = panes.place(function() return terminal.from_state(state) end, { placement = "current" })
+      test.ok(wait_for(restored, function() return #launches(dir) == 2 end, 15),
+        "revival did not resume Pi: " .. screen_text(restored))
+      local resumed = without_extension(launches(dir)[2])
+      test.equal(resumed[1], "--session")
+      test.equal(resumed[2]:match("[^/\\]+$"), session_file_name(dir))
+    end)
+    if restored then restored:on_close() end
+    if view then view:on_close() end
+    require("terminal_native").finish_close_commands()
+    test.ok(test.remove_tree(dir))
+    test.ok(ok, err)
+  end)
+
   test.it("keeps the Pi session when its revived shell ends before the resume runs", function()
     test.skip_if(PLATFORM ~= "Windows", "ConPTY is Windows-specific")
     local exe = find_runtime("node")
