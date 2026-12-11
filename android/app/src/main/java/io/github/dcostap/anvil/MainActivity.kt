@@ -42,8 +42,6 @@ import androidx.compose.foundation.background
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.LocalTextStyle
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
@@ -64,8 +62,6 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.foundation.layout.offset
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -968,8 +964,7 @@ internal class MenuItem(val label: String, val icon: Int, val keep: Boolean = fa
 @Composable
 internal fun MenuSheet(title: String, dismiss: () -> Unit, items: List<MenuItem>) {
     val colors = MaterialTheme.colorScheme
-    ModalBottomSheet(onDismissRequest = dismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        dragHandle = { SheetHandle() }, contentWindowInsets = { WindowInsets.navigationBars }, containerColor = colors.surface) {
+    AppSheet(dismiss) {
         Text(title, Modifier.padding(horizontal = 24.dp).padding(bottom = 8.dp), fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
             color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         for (item in items) Row(Modifier.fillMaxWidth().press { if (!item.keep) dismiss(); item.action() }.padding(horizontal = 24.dp, vertical = 15.dp),

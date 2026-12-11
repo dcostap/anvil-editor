@@ -1,9 +1,8 @@
 package io.github.dcostap.anvil
 
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,10 +14,8 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -143,20 +140,19 @@ fun ContextMeter(context: PiContext, modifier: Modifier = Modifier, open: () -> 
 // it is idle. "Compact with model" shows when a Pi extension compacts with a chosen model.
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ContextSheet(context: PiContext, setup: PiSetup?, idle: Boolean, usage: suspend () -> JSONObject?, picking: Boolean = false,
+fun ContextSheet(context: PiContext, setup: PiSetup?, idle: Boolean, usage: suspend () -> JSONObject?,
     dismiss: () -> Unit, compact: (PiModel?) -> Unit) {
     val colors = MaterialTheme.colorScheme
-    @Suppress("NAME_SHADOWING") var picking by remember { mutableStateOf(picking) }
+    var picking by remember { mutableStateOf(false) }
     var totals by remember { mutableStateOf<JSONObject?>(null) }
     LaunchedEffect(Unit) { totals = usage() }
-    ModalBottomSheet(onDismissRequest = dismiss, dragHandle = { SheetHandle() }, contentWindowInsets = { WindowInsets.navigationBars }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = colors.surface) {
+    AppSheet(dismiss) {
         if (picking && setup != null) {
             Text("Compact with model", Modifier.padding(start = 20.dp, bottom = 8.dp), color = colors.onSurfaceVariant, fontSize = 13.sp)
             ModelList(setup.models, { false }) { model, _ -> dismiss(); if (idle) compact(model) }
-            return@ModalBottomSheet
+            return@AppSheet
         }
-        Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Row(verticalAlignment = Alignment.Bottom) {
                 Text(context.percent?.let { "%.1f%%".format(Locale.ROOT, it) } ?: "?", color = context.tone(), fontSize = 28.sp,
                     fontWeight = FontWeight.SemiBold)
@@ -168,13 +164,14 @@ fun ContextSheet(context: PiContext, setup: PiSetup?, idle: Boolean, usage: susp
                 color = context.tone(), trackColor = colors.surfaceContainerHighest)
             Text(if (context.auto) "Automatic compaction is on" else "Automatic compaction is off", color = colors.onSurfaceVariant,
                 fontSize = 13.sp)
-            totals?.let { Text(footerTotals(it), color = colors.onSurfaceVariant, fontSize = 13.sp) }
+            // Reserve the totals row before the overview reply arrives, so it does not move the sheet's anchor.
+            Text(totals?.let(::footerTotals).orEmpty(), color = colors.onSurfaceVariant, fontSize = 13.sp)
             context.limits?.let { UsageLimitsBlock(it) }
             if (context.compacting) Text("Compacting", style = LocalTextStyle.current.copy(brush = shimmer(colors.onSurfaceVariant)), fontSize = 14.sp)
-            else Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilledTonalButton({ dismiss(); compact(null) }, Modifier.weight(1f), enabled = idle) { Text("Compact") }
+            else Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                FilledTonalButton({ dismiss(); compact(null) }, Modifier.fillMaxWidth(), enabled = idle) { Text("Compact") }
                 if (setup?.compactWithModel == true && setup.models.isNotEmpty()) {
-                    OutlinedButton({ picking = true }, Modifier.weight(1f), enabled = idle) { Text("Compact with model", maxLines = 1) }
+                    OutlinedButton({ picking = true }, Modifier.fillMaxWidth(), enabled = idle) { Text("Compact with model") }
                 }
             }
         }
