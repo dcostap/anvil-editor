@@ -20,7 +20,6 @@ import androidx.compose.foundation.content.hasMediaType
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
-import androidx.compose.foundation.text.input.clearText
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.luminance
@@ -122,8 +121,6 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
     var stopping by remember { mutableStateOf(false) }
     var piContext by chat::piContext
     var contextOpen by remember { mutableStateOf(false) }
-    // The context sheet opens on its model list, for /compact-with-model.
-    var compactingWith by remember { mutableStateOf(false) }
     var failureSeen by chat::failureSeen
     val conversation = terminal.id to instance
     val outbox = link.outbox(conversation)
@@ -370,27 +367,12 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
         val first = text.trim().split(Regex("""\s"""), 2)[0]
         return first.startsWith("/") && setup?.commands?.any { "/" + it.name == first } == true
     }
-    // Pi compacts only while idle, so the context sheet and /compact-with-model offer it only then.
     val compactable = !working && "pi.compact" in link.features
-    // Pi's picker commands open the phone's own sheets, because Pi would open its picker in its Terminal. Each shows
-    // only when its sheet can work: /compact-with-model needs the Pi extension that compacts with a chosen model.
-    val known = setup
-    val sheets = buildList {
-        if (known != null && known.models.isNotEmpty()) add(PiCommand("model", "Choose the model"))
-        if ((known?.current?.levels?.size ?: 0) > 1) add(PiCommand("thinking", "Choose the thinking level"))
-        if (known != null && known.compactWithModel && known.models.isNotEmpty() && piContext != null && compactable)
-            add(PiCommand("compact-with-model", "Compact with a chosen model"))
-    }
-    // Opens the sheet of a picker command, such as "model".
-    fun openSheet(name: String) = afterKeyboard {
-        if (name == "compact-with-model") { compactingWith = true; contextOpen = true } else choosing = true
-    }
-    // A pick from the suggestions or the command menu. A draft that only types a command, such as "/he", gives way to
-    // the pick. Other text stays: after the command, or in the draft while a picker command's sheet opens.
+    val commands = setup?.commands.orEmpty().filterNot { it.name == "compact" && piContext != null && "pi.compact" in link.features }
+    // Keep an existing draft as the arguments of the selected command.
     fun pick(command: PiCommand) {
         val typed = field.text.toString()
         val rest = if (typed.startsWith("/") && typed.none { it.isWhitespace() }) "" else typed.trim()
-        if (command in sheets) { if (rest.isEmpty()) field.clearText(); openSheet(command.name); return }
         val head = "/${command.name} "
         field.edit { replace(0, length, head + rest); selection = TextRange(head.length) }
     }
@@ -501,7 +483,7 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
                         messages.clear(); older = ""; partial = ""; loaded = false; readError = null; revision++
                     } else "Dismiss" to { actionError = null })
             }
-            Composer(field, link.attachments(terminal.id), sheets + setup?.commands.orEmpty(), connecting = connecting,
+            Composer(field, link.attachments(terminal.id), commands, connecting = connecting,
                 working = working, stopping = stopping, canStop = link.level == "full" && online,
                 canAttach = "files.put_temp" in link.features || link.features.isEmpty(), setup = setup, choose = { afterKeyboard { choosing = true } },
                 context = piContext, openContext = { afterKeyboard { contextOpen = true } },
@@ -511,9 +493,7 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
                 pick = ::pick,
                 send = {
                     actionError = null
-                    val sheet = sheets.firstOrNull { "/" + it.name == field.text.toString().trim() }
-                    if (sheet != null) { field.clearText(); openSheet(sheet.name) }
-                    else { link.send(project.path, conversation, isCommand(field.text.toString())); toBottom() }
+                    link.send(project.path, conversation, isCommand(field.text.toString())); toBottom()
                 },
                 stop = {
                     stopping = true
@@ -532,9 +512,7 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
     }
     if (choosing) setup?.let { ModelSheet(it, dismiss = { choosing = false }, choose = ::configure) }
     if (contextOpen) piContext?.let {
-        ContextSheet(it, setup, idle = compactable, usage = ::usage, picking = compactingWith,
-            dismiss = { contextOpen = false; compactingWith = false },
-            compact = ::compact)
+        ContextSheet(it, setup, idle = compactable, usage = ::usage, dismiss = { contextOpen = false }, compact = ::compact)
     }
     viewing?.let { ImageViewer(it) { viewing = null } }
 }

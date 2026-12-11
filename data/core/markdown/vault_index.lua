@@ -1458,6 +1458,26 @@ function Index:resolve_entry_result(entry, link, target)
   return resolved(entry.kind, entry)
 end
 
+-- The index has only notes and attachments. A link can also name another file with its extension,
+-- such as `todo.txt` or a dropped `spec.html`. It is beside the note, as in CommonMark, or else under the root.
+local function existing_file(index, target, source_path)
+  local root, path = index.root, display_path(target)
+  if not path:match("%.[^./]+$") or is_markdown(path) or index:is_attachment(path)
+    or path:match("^[%a][%w+.-]*:")
+  then
+    return nil
+  end
+  local bases = { root }
+  if source_path and not path:match("^/[^/]") then table.insert(bases, 1, common.dirname(source_path)) end
+  path = path:gsub("^/+", "")
+  for _, base in ipairs(bases) do
+    local abs = common.normalize_path(join_path(base, path))
+    if file_exists(abs) then
+      return { kind = "file", abs_path = abs, rel_path = display_path(common.relative_path(root, abs)) }
+    end
+  end
+end
+
 function Index:resolve(link_or_target, source_path)
   local link = type(link_or_target) == "table" and link_or_target or links.find_links("[[" .. tostring(link_or_target or "") .. "]]", 1)[1]
   local target = strip_target_fragment(
@@ -1488,7 +1508,10 @@ function Index:resolve(link_or_target, source_path)
   local destinations = self:link_destinations(target, source_path)
   local destination = destinations[1]
   local entry = destination and (self:note(destination.abs_path) or self:attachment(destination.abs_path))
-  if not entry then return missing(target) end
+  if not entry then
+    local file = existing_file(self, target, source_path)
+    return file and resolved(file.kind, file) or missing(target)
+  end
   if #destinations > 1 then
     core.log_quiet("Markdown link %s matched %d files; chose %s", target, #destinations, entry.rel_path)
   end

@@ -1,8 +1,6 @@
 package io.github.dcostap.anvil
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -19,9 +17,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -103,8 +99,7 @@ fun ModelChip(setup: PiSetup, modifier: Modifier = Modifier, open: () -> Unit) {
 @Composable
 fun ModelSheet(setup: PiSetup, dismiss: () -> Unit, choose: (PiModel?, String?) -> Unit) {
     val colors = MaterialTheme.colorScheme
-    ModalBottomSheet(onDismissRequest = dismiss, dragHandle = { SheetHandle() }, contentWindowInsets = { WindowInsets.navigationBars }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = colors.surface) {
+    AppSheet(dismiss) {
         val levels = setup.current?.levels.orEmpty()
         if (levels.size > 1) {
             Text("Thinking", Modifier.padding(start = 20.dp, bottom = 8.dp), color = colors.onSurfaceVariant, fontSize = 13.sp)

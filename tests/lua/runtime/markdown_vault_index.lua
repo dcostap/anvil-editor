@@ -692,11 +692,14 @@ test.describe("Markdown vault index", function()
 
     with_projects({ Project(root) }, function()
       local index = vault_index.get_index(root):rebuild("unsupported-policy-disabled")
-      test.equal(index:resolve(wiki("[[message.msg]]"), source).status, "missing")
+      -- Links still open a file that the index does not keep.
+      local result = index:resolve(wiki("[[message.msg]]"), source)
+      test.equal(result.status, "resolved")
+      test.equal(result.kind, "file")
 
       write_file(settings, [[{"showUnsupportedFiles":true}]])
       test.equal(index:update_path(source), true)
-      local result = index:resolve(wiki("[[message.msg]]"), source)
+      result = index:resolve(wiki("[[message.msg]]"), source)
       test.equal(result.status, "resolved")
       test.equal(result.kind, "attachment")
     end)

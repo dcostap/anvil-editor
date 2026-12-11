@@ -90,6 +90,47 @@ test.describe("Markdown missing link activation", function()
     test.equal(c.opened, path)
   end)
 
+  test.it("resolves and opens an existing file that a Wikilink names with its extension", function(c)
+    local path = common.normalize_path(c.root .. PATHSEP .. "attachments" .. PATHSEP .. "spec.html")
+    test.ok(common.mkdirp(common.dirname(path)))
+    local file = assert(io.open(path, "wb")); file:write("<html></html>\n"); file:close()
+    local link = links.from_target("wiki", "attachments/spec.html")
+    local resolution = c.index:resolve(link, c.source)
+    test.equal(resolution.status, "resolved")
+    test.equal(common.normalize_path(resolution.path), path)
+    test.ok(live.open_link(c.view, { link = link }))
+    test.is_nil(c.confirm)
+    test.equal(c.opened, path)
+  end)
+
+  test.it("asks how to open a clicked link to another file, as a Terminal link does", function(c)
+    local path = common.normalize_path(c.root .. PATHSEP .. "spec.html")
+    local file = assert(io.open(path, "wb")); file:write("<html></html>\n"); file:close()
+    local menu = require "core.context_menu"
+    local default_app_name, open_in_system = system.default_app_name, system.open_in_system
+    local launched
+    system.default_app_name = function(ext) if ext == ".html" then return "Chrome" end end
+    system.open_in_system = function(target) launched = target; return true end
+    local ok, err = pcall(function()
+      local link = links.from_target("wiki", "spec.html")
+      test.ok(live.open_link(c.view, { link = link, x = 20, y = 20 }))
+      test.is_nil(c.opened)
+      test.same(menu.labels(), { "spec.html", "-", "Open with Chrome", "Open in Anvil", "Show in OS File Explorer" })
+      test.ok(menu.choose("Open with Chrome"))
+      test.ok(common.path_equals(launched, path))
+      test.ok(live.open_link(c.view, { link = link, x = 20, y = 20 }))
+      test.ok(menu.choose("Open in Anvil"))
+      test.equal(c.opened, path)
+      c.opened = nil
+      test.ok(live.open_link(c.view, { link = links.from_target("wiki", "Source"), x = 20, y = 20 }))
+      test.not_ok(menu.is_open())
+      test.ok(common.path_equals(c.opened, c.source))
+    end)
+    menu.close()
+    system.default_app_name, system.open_in_system = default_app_name, open_in_system
+    assert(ok, err)
+  end)
+
   test.it("does not offer to create missing images or attachments", function(c)
     for _, link in ipairs({ links.from_target("image", "image.png"), links.from_target("wiki", "file.pdf") }) do
       test.ok(not live.open_link(c.view, { link = link }))

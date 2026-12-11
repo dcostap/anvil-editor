@@ -1528,13 +1528,13 @@ local function decorate_link_fragment(view, line, span, fragment, opts, formatte
   fragment.link = span.link
   fragment.link_resolution = resolution
   fragment.cursor = "hand"
-  fragment.on_mouse_pressed = function(self, owner, _, button)
+  fragment.on_mouse_pressed = function(self, owner, _, button, x, y)
     if button ~= "left" then return false end
     owner:set_selection_state({
       selections = { line, span.col1, line, span.col1 },
       last_selection = 1,
     })
-    return live.open_link(owner, { link = self.link })
+    return live.open_link(owner, { link = self.link, x = x, y = y })
   end
   if not fragment.widget and not fragment.image_status then
     local missing = resolution.status == "missing" or resolution.subtarget_missing
@@ -8368,26 +8368,6 @@ function live.open_buffer_subtarget(view, link, index, resolution)
   return opened, status
 end
 
--- The note index has only notes and attachments. A standard link can name another file, such as `todo.txt`.
--- It is beside the note, as in CommonMark, or else under the Project root, as in Obsidian.
-local function existing_link_file(view, link)
-  if link.kind ~= "markdown" and link.kind ~= "reference" then return nil end
-  local path = (link.path or ""):match("^[^#?]*") or ""
-  if not path:match("%.[^.\\/]+$") or vault_index.is_markdown(path) or common.is_absolute_path(path)
-    or path:match("^[%a][%w+.-]*:")
-  then
-    return nil
-  end
-  local owner = view.__markdown_live_owner
-  local index = owner and owner.link_index
-  local source = view.buffer.abs_filename
-  for _, base in ipairs({ source and common.dirname(source), index and index.root }) do
-    local abs = common.normalize_path(base .. PATHSEP .. path)
-    local info = system.get_file_info(abs)
-    if info and info.type == "file" then return abs end
-  end
-end
-
 function live.open_link(view, opts)
   opts = opts or live.link_at_caret(view)
   if not opts then return false, "no link at caret" end
@@ -8404,12 +8384,6 @@ function live.open_link(view, opts)
     return open_when_indexed(view, link, index), "pending"
   end
   if resolution.status == "missing" then
-    local file = existing_link_file(view, link)
-    if file then
-      core.log_quiet("Markdown link opens a file outside the note index: %s", file)
-      record_navigation_origin()
-      return core.open_file(file) and true or false, "resolved"
-    end
     local offered, reason = live.create_link_target(view, { link = link, resolution = resolution }, true)
     if not offered then
       core.warn("Markdown link target not found: %s (%s)", tostring(link.path), tostring(reason))
@@ -8422,6 +8396,11 @@ function live.open_link(view, opts)
   end
   if index and resolution.kind == "note" and link.subtarget then
     return live.open_buffer_subtarget(view, link, index, resolution)
+  end
+  -- A click on a link to another file asks how to open it, as a Terminal link does.
+  if opts.x and resolution.status == "resolved" and resolution.kind ~= "note" then
+    local items = require("core.file_link_menu").items(resolution.path)
+    if items then return require("core.context_menu").open(opts.x, opts.y, items), "menu" end
   end
   return open_link_resolution(resolution, link.raw_target),
     resolution.subtarget_missing and "missing" or resolution.status

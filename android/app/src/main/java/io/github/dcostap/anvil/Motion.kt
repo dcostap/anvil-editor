@@ -28,12 +28,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.foundation.background
+import androidx.compose.material3.LocalRippleConfiguration
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -84,12 +84,17 @@ fun Modifier.press(shape: Shape = RectangleShape, onLongClick: (() -> Unit)? = n
 @Composable
 fun barHeight(): Dp = if (LocalConfiguration.current.screenHeightDp < 480) 52.dp else TopAppBarDefaults.TopAppBarExpandedHeight
 
-// The handle at the top of a bottom sheet. The whole sheet drags, so the handle is only a mark, without the press
-// square of Material's clickable handle.
+// Keep Material's drag gestures and accessible handle actions, without a rectangular ripple on the handle.
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SheetHandle() {
-    Box(Modifier.padding(vertical = 14.dp).size(36.dp, 4.dp)
-        .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f), RoundedCornerShape(2.dp)))
+internal fun AppSheet(dismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    val ripple = LocalRippleConfiguration.current
+    CompositionLocalProvider(LocalRippleConfiguration provides null) {
+        ModalBottomSheet(onDismissRequest = dismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surface) {
+            CompositionLocalProvider(LocalRippleConfiguration provides ripple) { content() }
+        }
+    }
 }
 
 // Runs `open`, which shows a sheet or a screen, after the keyboard has closed, so the two do not slide at the same time.

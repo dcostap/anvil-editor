@@ -34,7 +34,7 @@ A Terminal Text Capture keeps the Terminal's OSC 8 links (`links` in `session:te
 
 A link shows the hand cursor, the hover background and its target, as in the Terminal View. A drag from a link selects text. Point of Interest Activation opens the link at the caret, and Point of Interest navigation moves through all links.
 
-In both Views, clicking a local file link shows its actions. Text files with a recognized type or target line offer **Open in Anvil**. For HTML, the default app comes first unless the link specifies a line. Windows supplies the app name for the file extension. **Choose an app…** opens the Windows app chooser if no name is available. Known executable and script types have no external open action. **Show in OS File Explorer** selects the file in its folder.
+In both Views, clicking a local file link shows its actions. `core.file_link_menu` builds them, and Markdown links to files use the same menu. Text files with a recognized type or target line offer **Open in Anvil**. For HTML, the default app comes first unless the link specifies a line. Windows supplies the app name for the file extension. **Choose an app…** opens the Windows app chooser if no name is available. Known executable and script types have no external open action. **Show in OS File Explorer** selects the file in its folder.
 
 A local folder link offers **Open in Anvil File Tree** and **Open in OS File Explorer**. Both show the folder contents. A supported local image still opens directly in the Image Overlay. Right-click its file link for the other actions. In a live Terminal, right-click still copies an existing selection first. Web links, Machine paths, and keyboard navigation retain their direct actions.
 
