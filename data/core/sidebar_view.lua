@@ -633,6 +633,7 @@ function SidebarView:forward_key(stroke, keep_sidebar)
   -- The shell gets both messages in this order.
   if not keep_sidebar then self.action("return_focus") end
   self.action("request", "select", project.path, {action = "key", stroke = stroke,
+    project_row = row and row.kind == "project" or nil,
     pane = row and row.kind == "tab" and row.tab.id or nil, keep_sidebar = keep_sidebar or nil})
   return true
 end

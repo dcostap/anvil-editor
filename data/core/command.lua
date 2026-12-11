@@ -438,9 +438,14 @@ end
 ---@param ... any
 ---@return boolean
 function command.perform_with_context(name, context, ...)
+  return command.with_context(context, command.perform, name, ...)
+end
+
+-- Keep the source context through key bindings, including bindings that call a function.
+function command.with_context(context, run, ...)
   local previous = invocation_context
   invocation_context = context
-  local result = table.pack(pcall(command.perform, name, ...))
+  local result = table.pack(pcall(run, ...))
   invocation_context = previous
   if not result[1] then error(result[2], 0) end
   return table.unpack(result, 2, result.n)

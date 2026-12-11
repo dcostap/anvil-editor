@@ -3962,6 +3962,9 @@ command.add(nil, {
   }),
   ["filetree:open_at_current_path"] = command.palette(function(target_path)
     local context, pane, source_view = command_context()
+    if context.project_row and type(target_path) ~= "string" then
+      return open_root_in_context(nil, context, pane, source_view) ~= nil
+    end
     local path = type(target_path) == "string" and file_context.resolve_path(target_path, source_view)
       or file_context.view_context_path(source_view)
       or file_context.source_directory(source_view)

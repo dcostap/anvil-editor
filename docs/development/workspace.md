@@ -150,7 +150,7 @@ The Sidebar process has no Buffer or Text View. Its search field uses `core.line
 
 The Sidebar keeps list navigation, search-field editing, Sidebar focus, Numbered Panes and Pane History. Pane History commands run in this Window's Selected Project, not the cursor row's Project. Copy (`core:copy`'s keys) copies the cursor row's name: a file Tab's path as File Search shows it, absolute outside the Project Paths, a Terminal's shown title, or a Project's path.
 
-The search field's copy goes first while it has a query. It sends each other key with Ctrl or Alt, and each function key, to the cursor row's Pane, or else to its Project. A row without a Project sends the key to the Selected Project.
+The search field's copy goes first while it has a query. It sends each other key with Ctrl or Alt, and each function key, to the cursor row's Pane, or else to its Project. On a Project row, Open Terminal Here and Open File Tree at Current Path use the Project root. On a Pane row, they use the Pane's path. A row without a Project sends the key to the Selected Project.
 
 Do not add Sidebar copies of editor commands. A sent key gives the keyboard to the Project. The keys of Close Pane, Close Others and Reopen Closed Pane keep it in the Sidebar.
 

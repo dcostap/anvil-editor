@@ -88,7 +88,7 @@ function M.place(pane, target)
 end
 
 local schemas = {
-  key = {pane = true, stroke = true, keep_sidebar = true}, perform = {pane = true, command = true, machine = true},
+  key = {pane = true, stroke = true, keep_sidebar = true, project_row = true}, perform = {pane = true, command = true, machine = true},
   focus = {pane = true, feedback = true, history = true}, close = {pane = true}, move = {pane = true, target = true},
   snooze = {pane = true}, unsnooze = {pane = true},
   open = {files = true, text = true, target = true},
@@ -113,6 +113,7 @@ local function validate(request)
   local schema = schemas[request.action]
   if not schema or not fields(request, schema) then return nil, "unknown action or field" end
   if request.action == "key" and (not identifier(request.stroke)
+    or request.project_row ~= nil and (request.project_row ~= true or request.pane ~= nil)
     or request.keep_sidebar ~= nil and request.keep_sidebar ~= true) then return nil, "invalid key" end
   if request.action == "perform" and not identifier(request.command) then return nil, "invalid command" end
   -- A Sidebar item can name the Machine of its command, such as New Pi on a Machine. The command gets it as its
@@ -255,7 +256,9 @@ local function execute(request, x, y)
   -- A key from the Sidebar acts as if the user pressed it in the cursor's Pane, or in this Project.
   if action == "key" then
     if pane then panes.focus(pane) end
-    local performed = require("core.keymap").perform(request.stroke)
+    local perform = require("core.keymap").perform
+    local context = request.project_row and {project_row = true} or nil
+    local performed = require("core.command").with_context(context, perform, request.stroke)
     -- A key that left the keyboard in the Sidebar can ask a question, such as a close of an unsaved file. The
     -- answer needs the keyboard.
     local asks = core.active_view == core.nag_view or core.active_view == core.global_prompt_bar

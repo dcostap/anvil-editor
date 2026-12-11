@@ -101,13 +101,13 @@ test.describe("Sidebar keyboard navigation", function()
       {"request", "select", "C:/Alpha", {action="key", stroke="ctrl+shift+e", pane="b"}}})
     view:on_key_pressed("left")
     test.ok(view:forward_key("ctrl+shift+e"))
-    test.same(actions[4], {"request", "select", "C:/Alpha", {action="key", stroke="ctrl+shift+e"}})
+    test.same(actions[4], {"request", "select", "C:/Alpha", {action="key", stroke="ctrl+shift+e", project_row=true}})
     for _, case in ipairs {{"bsv", "C:/Beta"}, {"archive", "C:/Archive"}} do
       view:on_focus(false)
       view:on_focus(true)
       view:on_text_input(case[1])
       test.ok(view:forward_key("alt+x"))
-      test.same(actions[#actions], {"request", "select", case[2], {action="key", stroke="alt+x"}})
+      test.same(actions[#actions], {"request", "select", case[2], {action="key", stroke="alt+x", project_row=case[1] == "archive" or nil}})
     end
   end)
 

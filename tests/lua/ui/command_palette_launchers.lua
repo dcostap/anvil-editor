@@ -420,6 +420,31 @@ test.describe("Command Palette View launchers", function()
     test.ok(common.path_equals(options.cwd, context.root))
   end)
 
+  test.it("opens a Terminal at the Sidebar row's folder after the active View leaves the Project", function(context)
+    local editor = Editor(core.open_buffer(context.detached_file))
+    local pane = panes.create {factory = function() return editor end}
+    local cwd
+    terminal.open = function(options) cwd = options.cwd; return View() end
+    local keymap = require "core.keymap"
+    local stroke, name = "ctrl+alt+shift+f11", "terminal:open_at_current_path"
+    keymap.add {[stroke] = name}
+    local function send(target)
+      target.action, target.stroke = "key", stroke
+      core.on_event("panerequest", common.serialize(target), -1, -1, 0)
+      return cwd
+    end
+    local from_pane = send {pane = pane.id}
+    cwd = nil
+    local from_project = send {project_row = true}
+    keymap.unbind(stroke, name)
+    test.ok(common.path_equals(from_pane, context.detached))
+    test.ok(from_project and common.path_equals(from_project, context.root), "Project row used " .. tostring(from_project))
+    test.ok(command.perform("terminal:open_at_current_path"))
+    test.ok(common.path_equals(cwd, context.detached), "The next command kept the Sidebar source")
+    test.ok(command.perform_with_context("filetree:open_at_current_path", {project_row = true}))
+    test.ok(common.path_equals(pane.current_view.root_dir, context.root))
+  end)
+
   test.it("opens a Terminal at a selected folder with new Pane Group placement", function(context)
     local source = View()
     local pane = panes.create { factory = function() return source end }

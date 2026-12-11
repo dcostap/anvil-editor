@@ -3567,7 +3567,8 @@ command.add(nil, {
       placement = context.placement or "current",
       direction = context.direction,
       focus = true,
-      cwd = source_view and source_view.selected_directory and source_view:selected_directory()
+      cwd = context.project_row and start_directory("project")
+        or source_view and source_view.selected_directory and source_view:selected_directory()
         or file_context.source_directory(source_view) or start_directory("project"),
       reason = "terminal-open-here",
     } ~= nil
