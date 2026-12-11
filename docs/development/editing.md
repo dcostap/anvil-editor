@@ -28,7 +28,9 @@ Image loads accept files up to 256 MiB and decoded images up to 64 Mi pixels. PN
 
 Markdown and Terminal links share the URI scheme rule in `core.system_link`: only `http`, `https`, `mailto` and `file` are allowed. Markdown attachments and absolute file links use the same system-opening check, inside or outside the vault. File URIs are decoded before the check.
 
-System opening asks before known program, script, installer and shortcut file types. Cancel is the default, and approval applies only to that activation. This check is not a sandbox for external apps or custom file associations. [Terminal file links](terminal.md) offer file actions on click instead.
+System opening asks before known program, script, installer and shortcut file types. Cancel is the default, and approval applies only to that activation. This check is not a sandbox for external apps or custom file associations.
+
+A click on a Markdown link to a file that is not a note shows the same file actions as a [Terminal file link](terminal.md), from `core.file_link_menu`. A left click on an image link shows no menu. Keyboard activation opens the file directly: text files in Anvil, attachments with the default app. A link with a file extension resolves to that file beside the note or under the vault root, also when the vault index does not keep its type. Run `ui/markdown_link_creation.lua` and `ui/terminal.lua` after changes.
 
 Live Preview resolves the destination file again on activation. Heading and block positions come from the loaded Buffer, not the disk index. Activation waits for loading to finish and retains the Buffer during resolution. It reuses complete current Buffer facts or parses that note on a native worker. Vault indexing size limits do not limit explicit navigation.
 

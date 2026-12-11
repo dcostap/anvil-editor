@@ -1528,13 +1528,13 @@ local function decorate_link_fragment(view, line, span, fragment, opts, formatte
   fragment.link = span.link
   fragment.link_resolution = resolution
   fragment.cursor = "hand"
-  fragment.on_mouse_pressed = function(self, owner, _, button)
+  fragment.on_mouse_pressed = function(self, owner, _, button, x, y)
     if button ~= "left" then return false end
     owner:set_selection_state({
       selections = { line, span.col1, line, span.col1 },
       last_selection = 1,
     })
-    return live.open_link(owner, { link = self.link })
+    return live.open_link(owner, { link = self.link, x = x, y = y })
   end
   if not fragment.widget and not fragment.image_status then
     local missing = resolution.status == "missing" or resolution.subtarget_missing
@@ -8396,6 +8396,11 @@ function live.open_link(view, opts)
   end
   if index and resolution.kind == "note" and link.subtarget then
     return live.open_buffer_subtarget(view, link, index, resolution)
+  end
+  -- A click on a link to another file asks how to open it, as a Terminal link does.
+  if opts.x and resolution.status == "resolved" and resolution.kind ~= "note" then
+    local items = require("core.file_link_menu").items(resolution.path)
+    if items then return require("core.context_menu").open(opts.x, opts.y, items), "menu" end
   end
   return open_link_resolution(resolution, link.raw_target),
     resolution.subtarget_missing and "missing" or resolution.status
