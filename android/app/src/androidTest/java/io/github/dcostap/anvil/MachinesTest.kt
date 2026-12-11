@@ -15,6 +15,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performTextReplacement
@@ -241,7 +242,8 @@ class MachinesTest {
         rule.onNodeWithText("Read more").assertDoesNotExist()
     }
 
-    // A path in Pi's text that the Machine found is a link. A tap opens the file's menu.
+    // A path in Pi's text that the Machine found is a link. A tap opens the file's menu. Open With shows the file
+    // while it loads, because a large file takes seconds over the link.
     @Test
     fun opensTheMenuOfAFileThatPiNames() = fakeMachine {
         val asked = java.util.concurrent.atomic.AtomicReference<String>()
@@ -256,6 +258,13 @@ class MachinesTest {
         rule.onNodeWithText("out/clip.mp4").performClick()
         rule.waitUntil(5_000) { rule.onAllNodes(hasText("Open With")).fetchSemanticsNodes().isNotEmpty() }
         rule.onNodeWithText("Download").assertExists()
+        rule.onNodeWithText("Open With").performClick()
+        val read = request("files.read")
+        assertEquals("Garden\\out\\clip.mp4", params.getString("path"))
+        rule.waitUntil(5_000) { rule.onAllNodes(hasText("clip.mp4") and hasAnyAncestor(isDialog())).fetchSemanticsNodes().isNotEmpty() }
+        reply(read, "{\"size\":4}", "clip")
+        // Another app takes the file and comes to the front.
+        rule.waitUntil(10_000) { rule.activityRule.scenario.state != androidx.lifecycle.Lifecycle.State.RESUMED }
     }
 
     // A Machine without `files.locate` gives no links, so a tap on a path does nothing.

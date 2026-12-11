@@ -34,6 +34,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -163,8 +164,21 @@ internal class FileTools(private val context: Context, private val scope: Corout
         tell(done)
     }
 
+    // The name of the file that loads for another app, while it loads. A large file takes seconds over the link.
+    var loading by mutableStateOf<String?>(null)
+        private set
+    private var load: kotlinx.coroutines.Job? = null
+
+    fun cancel() { load?.cancel() }
+
     // Gets the file into this phone's cache, then gives it to `use`. The cache keeps files for a day.
-    private fun fetch(path: String, use: suspend (File) -> Unit) = scope.launch {
+    private fun fetch(path: String, use: suspend (File) -> Unit) {
+        load?.cancel()
+        load = scope.launch { fetching(path, use) }
+    }
+
+    private suspend fun fetching(path: String, use: suspend (File) -> Unit) {
+        loading = fileName(path)
         try {
             val bytes = link.readFile(path)
             val file = withContext(Dispatchers.IO) {
@@ -173,9 +187,11 @@ internal class FileTools(private val context: Context, private val scope: Corout
                     ?.forEach { it.deleteRecursively() }
                 File(File(cache, System.nanoTime().toString()).apply { mkdirs() }, fileName(path)).apply { writeBytes(bytes) }
             }
+            loading = null
             use(file)
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { tell(e.message ?: "The file did not load") }
+        finally { loading = null }
     }
 
     private fun uri(file: File): Uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
@@ -192,7 +208,6 @@ internal class FileTools(private val context: Context, private val scope: Corout
     }
 
     fun download(path: String) {
-        tell("Downloading ${fileName(path)}")
         fetch(path) { file -> tell("Saved to ${withContext(Dispatchers.IO) { save(file) }}") }
     }
 
@@ -219,6 +234,15 @@ internal class FileTools(private val context: Context, private val scope: Corout
         relative(path).takeIf { it.isNotEmpty() }?.let { add(MenuItem("Copy Relative Path", R.drawable.ic_copy) { copy(it, "Copied the relative path") }) }
         add(MenuItem("Copy Name", R.drawable.ic_copy) { copy(fileName(path), "Copied the name") })
     }
+}
+
+// Shows the file that loads for another app, with a way to stop.
+@Composable
+internal fun FileLoading(tools: FileTools) {
+    val name = tools.loading ?: return
+    AlertDialog(onDismissRequest = {}, title = { Text(name, maxLines = 2, overflow = TextOverflow.MiddleEllipsis) },
+        text = { CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.5.dp) },
+        confirmButton = {}, dismissButton = { TextButton(onClick = tools::cancel) { Text("Cancel") } })
 }
 
 @Composable
@@ -366,6 +390,7 @@ internal fun FolderScreen(link: MachineLink, root: String, path: String, name: S
         }
         viewing?.let { ImageViewer(it) { viewing = null } }
     }
+    FileLoading(tools)
     menu?.let { entry ->
         val child = link.child(path, entry.name)
         MenuSheet(entry.name, { menu = null }, buildList {
@@ -505,4 +530,5 @@ internal fun TextFileScreen(link: MachineLink, root: String, path: String, back:
             }
         }
     }
+    FileLoading(tools)
 }

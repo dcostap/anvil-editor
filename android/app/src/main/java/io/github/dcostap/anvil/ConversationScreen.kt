@@ -541,6 +541,7 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
         ContextSheet(it, setup, idle = compactable, usage = ::usage, dismiss = { contextOpen = false }, compact = ::compact)
     }
     viewing?.let { ImageViewer(it) { viewing = null } }
+    FileLoading(tools)
     tapped?.let { found ->
         MenuSheet(tools.relative(found.path).ifEmpty { found.path }, { tapped = null }, buildList {
             if (found.entry.folder || opensHere(found.entry)) {
