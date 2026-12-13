@@ -1,6 +1,6 @@
 # Set the default behavior, in case people don't have core.autocrlf set.
 # See https://help.github.com/en/articles/dealing-with-line-endings
-* text=auto
+* text=auto eol=lf
 *.patch -text
 # cmd.exe misreads labels in LF batch files. Bash scripts keep LF for every shell.
 *.bat text eol=crlf
