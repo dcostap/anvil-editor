@@ -77,6 +77,14 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.BlurEffect
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.draw.drawBehind
+import android.os.Build
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
@@ -448,8 +456,12 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
                 val gap = Modifier.padding(top = 14.dp)
                 val reversed = shown.asReversed()
                 val conversationList = remember(list) { ConversationList(list) }
+                val behind = rememberGraphicsLayer()
                 CompositionLocalProvider(LocalConversationList provides conversationList) {
-                LazyColumn(Modifier.fillMaxSize().fadeTop(), list, reverseLayout = true,
+                LazyColumn(Modifier.fillMaxSize().drawWithContent {
+                        behind.record { this@drawWithContent.drawContent() }
+                        drawLayer(behind)
+                    }.fadeTop(), list, reverseLayout = true,
                     verticalArrangement = Arrangement.Bottom,
                     contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 12.dp + dock)) {
                     items(outbox.asReversed(), key = { "out:" + it.id }) { message ->
@@ -491,6 +503,7 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
                     }
                 }
                 }
+                Frost(behind, Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(dock + FROST_FADE))
                 androidx.compose.animation.AnimatedVisibility(!atBottom, Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 12.dp + dock),
                     enter = fadeIn() + scaleIn(initialScale = 0.8f), exit = fadeOut() + scaleOut(targetScale = 0.8f)) {
                     FilledTonalIconButton(onClick = ::toBottom, Modifier.size(40.dp)) {
@@ -657,6 +670,30 @@ private fun OutgoingRow(message: Outgoing, working: Boolean, starting: Boolean, 
 private fun Modifier.fadeTop() = graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
     drawContent()
     drawRect(Brush.verticalGradient(0f to Color.Transparent, 24.dp.toPx() / size.height to Color.Black), blendMode = BlendMode.DstIn)
+}
+
+// Behind the composer, the end of the list shows blurred, so it does not distract. The strip fades in at its top.
+// Blur needs Android 12. Older phones show a more opaque strip.
+private val FROST_FADE = 16.dp
+private val BLURS = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+
+@Composable
+private fun Frost(behind: GraphicsLayer, modifier: Modifier) {
+    val surface = MaterialTheme.colorScheme.surface
+    Box(modifier.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
+        drawContent()
+        drawRect(Brush.verticalGradient(0f to Color.Transparent, FROST_FADE.toPx() / size.height to Color.Black), blendMode = BlendMode.DstIn)
+    }.graphicsLayer {
+        if (BLURS) renderEffect = BlurEffect(6.dp.toPx(), 6.dp.toPx(), TileMode.Clamp)
+        clip = true
+    }.drawBehind {
+        // The strip is opaque, so the sharp list under it does not show through the blurred copy.
+        if (BLURS) {
+            drawRect(surface)
+            translate(top = size.height - behind.size.height) { drawLayer(behind) }
+            drawRect(surface.copy(alpha = 0.4f))
+        } else drawRect(surface.copy(alpha = 0.9f))
+    })
 }
 
 // The draft and its attachments, then a row with the plus button, Pi's model, its context use and one round button.
