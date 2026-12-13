@@ -56,7 +56,8 @@ local function key(item)
   return item.file and "file:" .. common.path_compare_key(item.file) or "terminal:" .. item.terminal
 end
 
-function M.apply(root, state)
+-- `keep` holds local Panes that stay open when the layout does not name them.
+function M.apply(root, state, keep)
   -- Changing the active Pane does not replace groups or change any View's local navigation state.
   local current, identified = capture(root,false)
   if identified and fingerprint(current.groups) == fingerprint(state.groups) then
@@ -127,7 +128,7 @@ function M.apply(root, state)
   end
   for _, q in pairs(available) do
     for _, p in ipairs(q) do
-      if not used[p] then
+      if not used[p] and not (keep and keep[p]) then
         for _, v in ipairs(panes.views(p)) do
           if v.buffer and v.buffer.is_dirty and v.buffer:is_dirty() then return false,"unsaved edits" end
           if not v:is(Editor) and not v.terminal_view and v.can_close then return false,"local View in Pane history" end
@@ -194,6 +195,10 @@ function M.start(root)
     while not done do coroutine.yield(.01) end
     return err,result
   end
+  -- A Pane that opens after the Workspace restore and before the first layout arrives is new on this PC, for
+  -- example a Pi that a phone starts in a Project that it loads. The first layout keeps it, and this PC publishes it.
+  local restored = {}
+  for _, p in ipairs(panes.ordered()) do restored[p] = true end
   core.add_thread(function()
     local revision, connections, baseline, blocked, pending, incoming, observed
     while core.workspace_restored and core.root_project() and core.root_project().path == root and (owner or client == fs.machine) do
@@ -219,13 +224,23 @@ function M.start(root)
         if observed == false then break end
         if observed ~= nil then
           if incoming and incoming.layout and (not revision or incoming.revision > revision) then
-            local ok,why = M.apply(root,incoming.layout)
-            if ok then revision,baseline,blocked=incoming.revision,fingerprint(M.capture(root)),nil
+            local fresh
+            if restored then
+              fresh = {}
+              for _, p in ipairs(panes.ordered()) do if not restored[p] then fresh[p] = true end end
+            end
+            local ok,why = M.apply(root,incoming.layout,fresh)
+            if ok then
+              revision,baseline,blocked=incoming.revision,fingerprint(M.capture(root)),nil
+              -- An empty baseline makes the next round publish the new Panes.
+              if fresh and next(fresh) then baseline = "" end
+              restored = nil
             elseif why ~= blocked then
               blocked=why
               if why == "unsaved edits" then core.log("Layout sync paused. Save your edits before applying a remote close.") end
             end
           elseif revision or observed == 0 then
+            restored = nil
             local state = M.capture(root)
             local now = fingerprint(state)
             -- When the Machine has no layout, the first participant with a Pane publishes it. A host

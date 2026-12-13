@@ -218,6 +218,47 @@ test.describe("Terminal on a Machine", function()
     assert(ok,err)
   end)
 
+  -- A phone's New Pi loads the Project and opens a Pane before the first layout arrives. The live layout closes only
+  -- restored Panes.
+  test.it("keeps a Pane that opens before the first layout arrives", function(context)
+    local sync = require "core.shared_layout"
+    local reply
+    local function layout()
+      reply = nil
+      fs.machine:request("layout.get", {project=context.project}, nil, function(err, r) reply = r or err end)
+      wait_until({}, function() return reply end, "Layout request timed out")
+      return reply
+    end
+    local function editor(name)
+      test.is_nil(fs.wait(fs.write, context.project .. PATHSEP .. name, name .. "\n", nil, nil))
+      return require("core.editor")(core.open_buffer(context.project .. PATHSEP .. name))
+    end
+    wait_until({},function() return fs.machine.state == "ready" end,"Machine not ready")
+    test.is_nil(fs.wait(fs.write, context.project .. PATHSEP .. "host.txt", "host\n", nil, nil))
+    fs.machine:request("layout.set", {project=context.project, base=0, layout={groups={{file="host.txt"}}, active=1}},
+      nil, function(err, r) reply = r or err end)
+    wait_until({}, function() return reply end, "Layout request timed out")
+    test.equal(reply.revision, 1)
+    local stale = panes.create {factory=function() return editor("stale.txt") end}
+    local restored = core.workspace_restored
+    core.workspace_restored = true
+    local ok, err = pcall(function()
+      sync.start(context.project)
+      local fresh = panes.create {factory=function() return editor("fresh.txt") end}
+      wait_until({},function() return layout().revision == 2 end,"This PC did not publish its new Pane")
+      test.ok(panes.contains(fresh), "The first layout closed a new Pane")
+      test.not_ok(panes.contains(stale), "A restored Pane outside the live layout stayed")
+      local files = {}
+      for _, group in ipairs(reply.layout.groups) do
+        local function walk(node) if node.axis then walk(node.a); walk(node.b) else files[node.file] = true end end
+        walk(group)
+      end
+      test.ok(files["host.txt"] and files["fresh.txt"], "The published layout lost a Pane")
+    end)
+    core.workspace_restored = restored
+    assert(ok,err)
+  end)
+
   test.it("runs its shell on the Machine, and closing the View ends that shell", function(context)
     local view = open(context, {})
     wait_text(view, "ANVIL_ECHO_READY:project")
