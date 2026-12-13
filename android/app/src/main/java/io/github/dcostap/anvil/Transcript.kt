@@ -86,8 +86,11 @@ data class Output(override val key: String, val message: JSONObject) : Step {
 // The images of an entry, by the names that Pi gave them (`agent_transcript` with `images`).
 val JSONObject.images: List<String> get() = optJSONArray("images")?.let { names -> List(names.length()) { names.optString(it) } }.orEmpty()
 
-// Pi writes "[image]" for each image of an entry. The phone shows the images themselves.
-fun String.withoutImageMarks(): String = lines().filterNot { it.trim() == "[image]" }.joinToString("\n").trim()
+// Pi writes "[image]" for each image of an entry, and a size note for each image that it made smaller. The phone
+// shows the images themselves.
+private val SIZE_NOTE = Regex("""^\[Image: original \d+x\d+, displayed at \d+x\d+\..*]$""")
+private fun isImageMark(line: String) = line.trim().let { it == "[image]" || SIZE_NOTE.matches(it) }
+fun String.withoutImageMarks(): String = lines().filterNot(::isImageMark).joinToString("\n").trim()
 
 // A file that this phone or a desktop paste sent: its path in the Machine's paste folder (`files.put_temp`), on its
 // own line. The value is the file name.
@@ -95,7 +98,7 @@ val PASTE = Regex("""^"?(?:[A-Za-z]:)?[\\/].*[\\/]anvil-pastes[\\/][^\\/]+[\\/](
 
 // A message as the transcript can show it. Pi turns a pasted image path into an image, which shows as "[image]".
 fun comparable(text: String): String = text.replace("\r\n", "\n").lines()
-    .filterNot { it.trim() == "[image]" || PASTE.matches(it.trim()) }.joinToString("\n").replace(Regex("\n{3,}"), "\n\n").trim()
+    .filterNot { isImageMark(it) || PASTE.matches(it.trim()) }.joinToString("\n").replace(Regex("\n{3,}"), "\n\n").trim()
 
 // Pi's summary of earlier turns as Markdown. Pi lists the files that the turns read and changed in `<read-files>` and
 // `<modified-files>`; they show as lists. Other tags, such as the `<previous-summary>` around an older summary, go.
