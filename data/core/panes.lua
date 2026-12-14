@@ -97,6 +97,7 @@ local function claim_view(pane, view)
   local existing = M.pane_for_view and M.pane_for_view(view)
   assert(not existing or existing == pane, "View is already owned by another Pane")
   view.__pane_owner = pane
+  if view.on_pane_claimed then view:on_pane_claimed() end
   if view.update_suspended then M.suspended_services[view] = true end
 end
 

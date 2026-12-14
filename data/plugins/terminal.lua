@@ -393,7 +393,7 @@ local function agent_resume_command(record)
   return table.concat(quoted, " "), session
 end
 
-function TerminalView:new(options)
+function TerminalView:new(options, wait_for_pane)
   TerminalView.super.new(self)
   self.terminal_capture_owner = {}
   options = options or {}
@@ -412,7 +412,6 @@ function TerminalView:new(options)
   self.host = valid_host(options.host)
   self.host_unavailable = options.host ~= nil and not self.host
   -- A host on another Machine runs the session there. Both hosts name the Project by its key.
-  self.host_client = self.host and not fs.machine and host_client(self.host) or nil
   self.project_key = self.host and (machine_project.current
     or machine_project.key(machine_project.own_id(), project_path("project")))
   self.launch_options = {
@@ -431,10 +430,19 @@ function TerminalView:new(options)
     self.state, self.running, self.launch_error = "failed", false, "Saved Terminal host is unavailable"
     return
   end
+  -- Placement can wait for a Close decision. Cancel must not start a shell or take a prepared session.
+  if wait_for_pane then self.pending_launch = options else self:start_session(options) end
+end
+
+function TerminalView:on_pane_claimed()
+  local options = self.pending_launch
+  if not options then return end
+  self.pending_launch = nil
   self:start_session(options)
 end
 
 function TerminalView:start_session(options)
+  self.host_client = self.host and not fs.machine and host_client(self.host) or nil
   self.state = "new"
   core.log_quiet("Terminal session %d start requested: shell=%s cwd=%s",
     self.log_id, self.launch_options.shell ~= "" and "custom" or "default",
@@ -893,11 +901,11 @@ function TerminalView:get_state()
 end
 
 function TerminalView:duplicate()
-  return TerminalView {
+  return TerminalView({
     cwd = self:get_cwd(),
     shell = self.launch_options.shell,
     host = self.host,
-  }
+  }, true)
 end
 
 function TerminalTextCaptureView:get_module() return "plugins.terminal" end
@@ -3302,7 +3310,7 @@ end
 
 function M.open(options)
   options = options or {}
-  return panes.place(function() return TerminalView(options) end, {
+  return panes.place(function() return TerminalView(options, true) end, {
     pane = options.pane,
     placement = options.placement or "current",
     direction = options.direction,

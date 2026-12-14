@@ -335,6 +335,30 @@ test.describe("Terminal View", function()
     test.equal(panes.visible_group(), pane.group)
   end)
 
+  test.it("starts Pi only after the user approves replacing a Terminal", function(context)
+    context.previous_nag_view = core.nag_view
+    core.nag_view = NagView()
+    local original, pane = terminal.open()
+    -- The host reports a busy shell at the close check, before the next View update.
+    original.session.status = { kind = "running", busy = true }
+    command.perform("terminal:open_pi")
+    test.ok(core.nag_view.visible)
+    test.ok(command.perform("core:select_dialog_no"))
+    test.equal(pane.current_view, original)
+    test.equal(#context.sessions, 1, "Cancel left a Pi session without a Pane")
+
+    command.perform("terminal:open_pi")
+    test.ok(core.nag_view.visible)
+    test.equal(#context.sessions, 1, "Pi started before the close decision")
+    test.ok(command.perform("core:select_previous_dialog_entry"))
+    test.ok(command.perform("core:select_dialog_entry"))
+    test.ok(context.sessions[1].closed)
+    test.equal(#context.sessions, 2)
+    test.equal(pane.current_view.session, context.sessions[2])
+    pane.current_view:service_session(true)
+    test.equal(context.sessions[2].writes[1], "pi\r")
+  end)
+
   test.it("keeps an idle terminal in history after typed input is deleted", function(context)
     local view = terminal.open()
     local pane = panes.pane_for_view(view)

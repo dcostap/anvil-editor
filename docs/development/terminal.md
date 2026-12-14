@@ -44,6 +44,8 @@ Remote POI Navigation uses only the file locations. Run `ui/terminal.lua` and `r
 
 Ctrl+Alt+T, Alt+D, and **Open Terminal Here** use the source View's folder. In a File Tree, a folder row uses that folder, a file row uses its containing folder, and `..` uses the displayed folder. Multiple selected rows use their nearest common folder. Selections on different drives or shares use the displayed folder.
 
+Open and Copy View wait until a Pane accepts the Terminal View before they start or attach a session. If the user cancels replacement, a prepared shell or Pi stays available for the next open.
+
 New Terminal Sessions start their host and shell on a background thread. They return in the reconnecting state, like restored sessions. Wait for running before sending input or reading the host ID.
 
 Startup copies the launch options and environment. Closing an unaccepted new session ends its shell, including during editor shutdown. A new host answers only after its shell starts, so a launch waits up to 30 seconds.
