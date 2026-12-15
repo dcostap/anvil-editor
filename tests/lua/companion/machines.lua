@@ -207,12 +207,16 @@ test.describe("Companion Machines", function()
       return (context.shell:plain_text() or ""):find(">", 1, true)
     end, "The shell did not start")
     instrument(context, "full", "MachinesTest#opensATerminalAndTypes", 1)
-    -- The phone's keys reach the host, so this PC's Client shows their output too.
-    wait_until(function()
+    -- The phone's keys reach the host, so this PC's Client shows their output too. A narrower phone can break the
+    -- command line over two rows, and the break stays after the handoff, so the check ignores rows.
+    local shown
+    local ok = pcall(wait_until, function()
       context.shell:update()
-      local _, count = (context.shell:plain_text() or ""):gsub("phone%-ok", "")
+      shown = context.shell:plain_text() or ""
+      local _, count = shown:gsub("\r?\n", ""):gsub("phone%-ok", "")
       return count >= 2
-    end, "The desktop did not show the phone's command")
+    end, "")
+    test.ok(ok, "The desktop did not show the phone's command. It shows:\n" .. tostring(shown))
   end)
 
   test.it("edits the notes of a Project and saves them on the Machine", function(context)
