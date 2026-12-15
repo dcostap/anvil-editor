@@ -1442,8 +1442,14 @@ int anvil_terminal_host_main(int argc, char **argv) {
     host.recovery.held = host.recovery.starting = true;
     host.recovery.session_generation = anvil_session_end_generation();
     /* The path is derived from the validated session ID, never from a record's arbitrary path. */
-    if (strcmp(argv[15], host.snapshot_path) ||
-        !anvil_terminal_snapshot_load(host.snapshot_path, host.project, host.id, &host.model, &error)) goto cleanup;
+    if (strcmp(argv[15], host.snapshot_path)) goto cleanup;
+    if (!anvil_terminal_snapshot_load(host.snapshot_path, host.project, host.id, &host.model, &error)) {
+      /* Snapshot eviction can remove an old screen. The record still holds the command and Pi to resume. */
+      if (error != ERROR_FILE_NOT_FOUND || !anvil_terminal_model_new(&host.model, size.cols, size.rows,
+            size.cell_width, size.cell_height, strcmp(argv[11], "-1") == 0 ? NULL : &lines, &terminal_allocator))
+        goto cleanup;
+      host_log(&host, "revival: no disk screen; start new shell on a blank screen");
+    }
     uint16_t cols = 0, rows = 0;
     ghostty_terminal_get(host.model, GHOSTTY_TERMINAL_DATA_COLS, &cols);
     ghostty_terminal_get(host.model, GHOSTTY_TERMINAL_DATA_ROWS, &rows);

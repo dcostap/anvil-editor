@@ -2899,11 +2899,11 @@ test.describe("Terminal View", function()
       local native = require "terminal_native"
       local record_text = assert(native.read_session_record(view.session_id))
       local record = assert(load(record_text, "session record", "t", {}))()
-      test.ok(record.snapshot_path, "session record has no snapshot path")
-      -- A new host can end before its first disk snapshot. Keep it absent to prevent revival.
-      local removed, remove_error, errno = os.remove(record.snapshot_path)
+      -- Without its record the session cannot revive.
+      local record_path = USERDIR .. "/terminal-sessions/" .. record.session_id .. ".lua"
+      local removed, remove_error, errno = os.remove(record_path)
       test.ok(removed or errno == 2, remove_error)
-      test.is_nil(system.get_file_info(record.snapshot_path), "the saved snapshot still exists")
+      test.is_nil(native.read_session_record(view.session_id), "the session record still exists")
 
       local deadline = system.get_time() + 5
       repeat

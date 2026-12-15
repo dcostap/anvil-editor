@@ -275,7 +275,7 @@ test.describe("Terminal revival", function()
     test.ok(ok, err)
   end)
 
-  test.it("retires a lost session's record when a new shell replaces it", function()
+  test.it("revives a lost session whose saved screen is gone with a blank screen", function()
     test.skip_if(PLATFORM ~= "Windows", "ConPTY is Windows-specific")
     terminal._set_native_for_tests(nil)
     local view = ready(terminal.open { cwd = system.getcwd(), shell = "cmd.exe /D /Q" })
@@ -285,20 +285,20 @@ test.describe("Terminal revival", function()
     local restored
     local ok, err = pcall(function()
       checkpoint_on_detach(view, state)
-      -- Without a saved screen the session cannot revive. A live host can save
-      -- again, so remove the screen only after the host has ended.
+      -- Snapshot eviction can remove an old screen. The record still holds the Pi to resume,
+      -- so the session revives without it. A live host can save again, so remove the screen
+      -- only after the host has ended.
       local snapshot = record(state.session_id).snapshot_path
       kernel.TerminateProcess(handle, 99); kernel.WaitForSingleObject(handle, 5000)
       os.remove(snapshot)
       restored = terminal.from_state(state)
-      test.ok(wait_for(restored, function() return restored.state == "running" end), "no new shell started")
-      test.ok(restored.session_id ~= state.session_id, "the lost session revived")
-      local pool = require("core.worker_pool")
+      test.ok(wait_for(restored, function() return restored.state == "running" end), "no shell started")
+      test.equal(restored.session_id, state.session_id, "a new session replaced the lost one")
+      test.ok(restored.session:write("echo ANVIL_BLANK_REVIVAL_INPUT\r"))
       test.ok(wait_for(restored, function()
-        local current = pool.current_system()
-        if current then current:drain({ max_ms = 5, max_messages = 64 }) end
-        return not require("terminal_native").read_session_record(state.session_id)
-      end), "the lost session's record stayed")
+        return screen_text(restored):find("ANVIL_BLANK_REVIVAL_INPUT", 1, true)
+      end), "revived shell did not accept input: " .. screen_text(restored))
+      test.ok(require("terminal_native").read_session_record(state.session_id), "the lost session's record was retired")
     end)
     if restored then restored:on_close() end
     view:on_close()

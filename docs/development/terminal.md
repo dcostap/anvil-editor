@@ -213,6 +213,8 @@ Run `ui/machine_terminal.lua` after changes.
 
 ## Revival and Windows shutdown
 
+A Project keeps at most 32 saved screens and removes the oldest. A revival without a saved screen starts on a blank screen. It keeps its session, interrupted command and Pi resume. Only an invalid record makes a new shell replace the session.
+
 A revived Terminal Session types the interrupted command at its new prompt. It does not press Enter. The PowerShell integration sends the submitted line as `cmdline_url` in the OSC 133 C mark.
 
 The host keeps that line in the record as `interrupted_input` until the command finishes. Without the integration, the host has no submitted line, and revival types nothing. Run `ui/terminal_revival.lua` after changes.

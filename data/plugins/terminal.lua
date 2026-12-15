@@ -520,7 +520,8 @@ function TerminalView:start_session(options)
     -- A View whose host is this PC starts again in its work folder, not in the shell's last folder.
     native_options.cwd = not self.host and validated_terminal_directory(record.cwd) or self.launch_options.cwd
     self.launch_options.cwd = native_options.cwd
-    if transport_error == 1067 and system.get_file_info(record.snapshot_path) then
+    -- A missing screen still revives: the record keeps the interrupted command and Pi to resume.
+    if transport_error == 1067 then
       native_options.revive_from, native_options.revive_session_id = record.snapshot_path, record.session_id
       native_options.project_path = record.project_path
       self.record_project = record.project_path
@@ -1168,7 +1169,7 @@ function TerminalView:revive_lost_host()
     self:defer_session(record)
     return true
   end
-  if not record or not system.get_file_info(record.snapshot_path) then return false end
+  if not record then return false end
   self.revival_attempted = generation
   local native = terminal_native()
   if not native then return false end

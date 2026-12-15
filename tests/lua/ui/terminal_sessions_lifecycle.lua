@@ -106,10 +106,12 @@ test.describe("Terminal Session lifecycle", function()
     mark(view, "after_pipe_break_marker")
   end)
 
-  test.it("starts a fresh shell in the saved cwd when a dead host has no disk snapshot", function(context)
+  test.it("revives a dead host without a disk snapshot on a blank screen in the saved cwd", function(context)
     local view = open(context)
     mark(view, "dead_host_marker")
     local state, stats = view:get_state(), view.session:stats()
+    -- The original View would revive its own lost host. Only the restored View may.
+    view:detach_session()
     local ffi = require "ffi"
     ffi.cdef [[
       void * __stdcall OpenProcess(unsigned long access, int inherit, unsigned long pid);
@@ -130,7 +132,7 @@ test.describe("Terminal Session lifecycle", function()
     test.equal(ended, 0)
     os.remove(USERDIR .. "/terminal-sessions/" .. state.session_id .. ".snapshot")
     local restored = open(context, state)
-    test.not_equal(restored:get_state().session_id, state.session_id)
+    test.equal(restored:get_state().session_id, state.session_id)
     test.ok(common.path_equals(restored:get_cwd(), state.cwd))
     mark(restored, "new_shell_marker")
     test.ok(not printed(restored, "dead_host_marker"))
