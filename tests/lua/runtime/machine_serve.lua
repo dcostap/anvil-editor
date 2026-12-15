@@ -213,6 +213,12 @@ test.describe("Machine server", function()
     legacy.base = 3
     test.ok(call(host,"layout.set",legacy).result)
     test.equal(call(laptop,"layout.get",{project=context.project}).result.layout.groups[1].pane,assigned)
+    -- A split that the user resized has a ratio with many digits.
+    local split = {axis="x", ratio=1/3, a={file="notes.md"}, b={file="notes.md"}}
+    test.ok(call(host,"layout.set",{project=context.project,base=4,layout={groups={split},active=1}}).result,
+      "The Machine refused a resized split")
+    local ratio = call(laptop,"layout.get",{project=context.project}).result.layout.groups[1].ratio
+    test.ok(type(ratio) == "number" and math.abs(ratio - 1/3) < 1e-9, "The split ratio changed")
     host.socket:close(); laptop.socket:close()
   end)
 

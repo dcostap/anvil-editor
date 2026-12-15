@@ -32,6 +32,15 @@ test.describe("core.json", function()
     end
   end)
 
+  test.it("flags only long integers and decodes long decimals as numbers", function()
+    local decoded = json.decode(json.encode({1/3, 0.30122671512949}))
+    decoded[3] = json.decode("[123456789012345]")[1]
+    test.equal(type(decoded[1]), "number")
+    test.ok(math.abs(decoded[1] - 1/3) < 1e-13)
+    test.equal(decoded[2], 0.30122671512949)
+    test.equal(decoded[3], json.number_flag .. "123456789012345")
+  end)
+
   test.it("prettifies nested JSON with stable formatting", function()
     local formatted = json.prettify([[{"a":[1,2],"b":{}}]])
     test.equal(formatted, [[{

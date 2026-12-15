@@ -30,11 +30,12 @@ local error_message = ""
 -- Lets us explicitly add null values to table elements
 json.null = "{{json::null}}"
 
--- Treat numbers longer than 14 digits as a string by adding this to the
+-- Treat integers longer than 14 digits as a string by adding this to the
 -- beginning of the string for encoder to recognize. This prevents any data
 -- loss due to lua 5.2 not supporting big integer numbers and converting big
 -- integers to floats. The drawback is that the user should manually convert
--- these strings to a number. Numbers with less than 15 digits are not affected.
+-- these strings to a number. Shorter integers and all fractions and exponents
+-- stay numbers: a float loses nothing when it becomes a Lua number.
 json.number_flag = "{{json::num}}"
 local number_flag_len = #json.number_flag
 
@@ -320,7 +321,7 @@ local function parse_number(str, i)
   local x = next_char(str, i, delim_chars)
   local s = str:sub(i, x - 1)
   local n = nil
-  if #s > 14 then
+  if #s > 14 and not s:find("[.eE]") then
     n = json.number_flag .. s
   else
     n = tonumber(s)
