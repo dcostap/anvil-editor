@@ -334,9 +334,6 @@ local function session_record(id)
       or type(record.shell) ~= "string" or (record.status ~= "running" and record.status ~= "exited") then
     return nil, "invalid session record"
   end
-  -- The host writes the user folder as its own launch spelled it, such as C:\Projects through a
-  -- link to D:\Projects. Derive the path from the session ID, as the native revival check does.
-  record.snapshot_path = USERDIR .. "/terminal-sessions/" .. id .. ".snapshot"
   return record
 end
 
@@ -520,9 +517,9 @@ function TerminalView:start_session(options)
     -- A View whose host is this PC starts again in its work folder, not in the shell's last folder.
     native_options.cwd = not self.host and validated_terminal_directory(record.cwd) or self.launch_options.cwd
     self.launch_options.cwd = native_options.cwd
-    -- A missing screen still revives: the record keeps the interrupted command and Pi to resume.
     if transport_error == 1067 then
-      native_options.revive_from, native_options.revive_session_id = record.snapshot_path, record.session_id
+      native_options.revive_session_id = record.session_id
+      native_options.cols, native_options.rows = self.cols, self.rows
       native_options.project_path = record.project_path
       self.record_project = record.project_path
       self:restore_interrupted_command(record)
@@ -530,7 +527,7 @@ function TerminalView:start_session(options)
     end
     session, start_error = native.new(native_options)
     -- A new shell replaces a lost session that cannot revive. Retire its record, so the Sidebar stops listing it.
-    if session and not native_options.revive_from then
+    if session and not native_options.revive_session_id then
       core.log_quiet("Terminal Session %s replaced by a new shell; retire its record", record.session_id)
       M.cleanup_records(record.session_id)
     end
@@ -545,7 +542,7 @@ function TerminalView:start_session(options)
   end
   -- A View with a host runs Pi. A new shell, also one that replaces its session on this PC, starts Pi again.
   local attached = native_options.session_id or self.host_client and options.session_id
-  if self.host and not attached and not native_options.revive_from then self.start_pi = true end
+  if self.host and not attached and not native_options.revive_session_id then self.start_pi = true end
   self.session = session
   self.existing_host = native_options.session_id ~= nil or (self:shell_machine() ~= nil and options.session_id ~= nil)
   -- A revived session keeps the activity time its host recorded.
@@ -1179,7 +1176,7 @@ function TerminalView:revive_lost_host()
   options.shell = record.shell
   options.cwd = not self.host and validated_terminal_directory(record.cwd) or self.launch_options.cwd
   options.project_path, options.scrollback_lines = record.project_path, terminal_config.scrollback_lines
-  options.revive_from, options.revive_session_id = record.snapshot_path, record.session_id
+  options.revive_session_id = record.session_id
   local session, err = native.new(options)
   if not session then
     core.log_quiet("Terminal Session %s revival rejected: %s", record.session_id, tostring(err))

@@ -994,8 +994,9 @@ struct ReconnectJob {
   bool pane_attach;
   AnvilTerminalSize size;
   char id[ANVIL_TERMINAL_ID_LENGTH + 1];
-  bool connected, prepared, wait_for_exit;
-  char *userdir, *project, *shell, *cwd, *datadir, *revive_from;
+  bool connected, wait_for_exit;
+  AnvilTerminalLaunch launch;
+  char *userdir, *project, *shell, *cwd, *datadir;
   wchar_t *environment;
   size_t scrollback_lines;
   bool has_scrollback_lines;
@@ -1005,7 +1006,7 @@ static void release_reconnect(ReconnectJob *job) {
   if (!job || InterlockedDecrement(&job->references) != 0) return;
   anvil_ipc_pipe_close(&job->pipe);
   if (job->process) CloseHandle(job->process);
-  free(job->userdir); free(job->project); free(job->shell); free(job->cwd); free(job->datadir); free(job->revive_from);
+  free(job->userdir); free(job->project); free(job->shell); free(job->cwd); free(job->datadir);
   if (job->environment) HeapFree(GetProcessHeap(), 0, job->environment);
   DeleteCriticalSection(&job->lock);
   free(job);
@@ -1040,14 +1041,14 @@ static DWORD WINAPI reconnect_main(void *userdata) {
   } else connected = job->userdir
     ? anvil_terminal_host_launch(&job->pipe, &job->process, &job->host_pid, &job->shell_pid,
         &replay_bytes, job->id, job->userdir, job->project, job->shell, job->cwd, job->datadir,
-        job->revive_from, job->environment, job->prepared, &job->size,
+        job->environment, job->launch, &job->size,
         job->has_scrollback_lines ? &job->scrollback_lines : NULL, NULL, &job->client_id, &job->error)
     : anvil_terminal_host_connect(&job->pipe, job->process, job->host_pid,
         &job->shell_pid, job->id, &job->size, job->pane_attach ? job->pane : NULL, &job->client_id, &job->error);
   if (!connected && job->userdir && job->process) {
     TerminateProcess(job->process, 1);
     /* A new host can write its record before it answers. Nothing can revive its shell. */
-    if (!job->revive_from && WaitForSingleObject(job->process, 5000) == WAIT_OBJECT_0)
+    if (job->launch != ANVIL_HOST_REVIVE && WaitForSingleObject(job->process, 5000) == WAIT_OBJECT_0)
       anvil_terminal_host_discard(job->userdir, job->id);
   }
   if (connected && job->pane[0] && !job->pane_attach) {
@@ -1138,30 +1139,26 @@ static wchar_t *terminal_launch_environment(void) {
   return block;
 }
 
-static bool start_launch(TerminalSession *session, const char *id, const char *path,
+static bool start_launch(TerminalSession *session, const char *id,
                          const char *userdir, const char *project, const char *shell,
                          const char *cwd, const char *datadir) {
-  if (path) {
-    if (!anvil_terminal_id_valid(id)) return false;
-    char expected[32768]; snprintf(expected, sizeof(expected), "%s/terminal-sessions/%s.snapshot", userdir, id);
-    if (strcmp(expected, path)) return false;
-  }
+  if (id && !anvil_terminal_id_valid(id)) return false;
   ReconnectJob *job = calloc(1, sizeof(*job));
   if (!job) return false;
   InitializeCriticalSection(&job->lock); job->references = 2;
   job->userdir = _strdup(userdir); job->project = _strdup(project);
   job->shell = _strdup(shell ? shell : ""); job->cwd = _strdup(cwd ? cwd : "");
-  job->datadir = _strdup(datadir); job->revive_from = path ? _strdup(path) : NULL;
+  job->datadir = _strdup(datadir);
+  job->launch = id ? ANVIL_HOST_REVIVE : session->prepared ? ANVIL_HOST_PREPARED : ANVIL_HOST_NEW;
   job->environment = terminal_launch_environment();
-  job->prepared = session->prepared;
   job->size = (AnvilTerminalSize){ session->cols, session->rows, session->cell_width, session->cell_height };
   job->scrollback_lines = session->scrollback_lines; job->has_scrollback_lines = session->has_scrollback_lines;
   if (id) { memcpy(job->id, id, sizeof(job->id)); memcpy(session->id, id, sizeof(session->id)); }
-  HANDLE thread = job->userdir && job->project && job->shell && job->cwd && job->datadir && job->environment && (!path || job->revive_from)
+  HANDLE thread = job->userdir && job->project && job->shell && job->cwd && job->datadir && job->environment
     ? CreateThread(NULL, 0, reconnect_main, job, 0, NULL) : NULL;
   if (!thread) { job->references = 1; release_reconnect(job); return false; }
   CloseHandle(thread); session->reconnect = job;
-  session->revived = path != NULL;
+  session->revived = id != NULL;
   session->initial_restore = session->transport_released = true;
   session->reconnect_started = GetTickCount64(); session->reconnect_delay = 250;
   return true;
@@ -1172,7 +1169,7 @@ static bool cancel_reconnect(TerminalSession *session, uint16_t type) {
   if (!job) return false;
   EnterCriticalSection(&job->lock);
   /* A new shell that no view accepted must not survive as an unnamed session. */
-  if (job->userdir && !job->revive_from) type = ANVIL_TERMINAL_CLOSE;
+  if (job->userdir && job->launch != ANVIL_HOST_REVIVE) type = ANVIL_TERMINAL_CLOSE;
   bool owns_command = !job->done;
   if (owns_command) {
     /* An unaccepted restore does not own another client's shell. */
@@ -1592,8 +1589,6 @@ static int f_terminal_new(lua_State *L) {
   const char *project = lua_isstring(L, -1) ? lua_tostring(L, -1) : "";
   lua_getfield(L, 1, "session_id");
   const char *id = lua_isstring(L, -1) ? lua_tostring(L, -1) : NULL;
-  lua_getfield(L, 1, "revive_from");
-  const char *revive_from = lua_isstring(L, -1) ? lua_tostring(L, -1) : NULL;
   lua_getfield(L, 1, "revive_session_id");
   const char *revive_id = lua_isstring(L, -1) ? lua_tostring(L, -1) : NULL;
   lua_getfield(L, 1, "remote");
@@ -1612,11 +1607,6 @@ static int f_terminal_new(lua_State *L) {
     session->preserve_grid = !has_size;
     started = true;
     session->transport_released = true;
-  } else if (revive_from) {
-    lua_getglobal(L, "DATADIR");
-    const char *datadir = luaL_checkstring(L, -1);
-    started = start_launch(session, revive_id, revive_from, userdir ? userdir : ".", project, shell, cwd, datadir);
-    if (!started) error = ERROR_INVALID_DATA;
   } else if (id) {
     lua_getfield(L, 1, "host_pid");
     lua_Integer pid = lua_isnumber(L, -1) ? lua_tointeger(L, -1) : 0;
@@ -1648,9 +1638,9 @@ static int f_terminal_new(lua_State *L) {
     lua_getglobal(L, "DATADIR");
     const char *datadir = luaL_checkstring(L, -1);
     lua_getfield(L, 1, "prepared");
-    session->prepared = lua_toboolean(L, -1); lua_pop(L, 1);
-    started = start_launch(session, NULL, NULL, userdir ? userdir : ".", project, shell, cwd, datadir);
-    if (!started) error = ERROR_NOT_ENOUGH_MEMORY;
+    session->prepared = !revive_id && lua_toboolean(L, -1); lua_pop(L, 1);
+    started = start_launch(session, revive_id, userdir ? userdir : ".", project, shell, cwd, datadir);
+    if (!started) error = revive_id ? ERROR_INVALID_DATA : ERROR_NOT_ENOUGH_MEMORY;
   }
   lua_settop(L, 2);
   if (!started) {
@@ -1677,7 +1667,7 @@ static int f_terminal_new(lua_State *L) {
     lua_pushliteral(L, "Could not initialize libghostty-vt");
     return 2;
   }
-  if (id && !revive_from) {
+  if (id) {
     session->transport_released = true;
     session->reconnect_started = GetTickCount64();
     session->reconnect_delay = 250;
@@ -2327,7 +2317,7 @@ static int f_terminal_activate(lua_State *L) {
   TerminalSession *session = check_session(L, 1);
   /* The launch job owns an immutable environment until the UI accepts its result. */
   bool starting = session->state == TERMINAL_STATE_RECONNECTING && session->reconnect &&
-    session->reconnect->userdir && session->reconnect->prepared;
+    session->reconnect->launch == ANVIL_HOST_PREPARED;
   const wchar_t *environment = starting ? session->reconnect->environment : session->prepared_environment;
   wchar_t *current = terminal_launch_environment();
   bool same_environment = current && environment;

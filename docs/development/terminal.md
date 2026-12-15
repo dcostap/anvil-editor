@@ -213,7 +213,7 @@ Run `ui/machine_terminal.lua` after changes.
 
 ## Revival and Windows shutdown
 
-A Project keeps at most 32 saved screens and removes the oldest. A revival without a saved screen starts on a blank screen. It keeps its session, interrupted command and Pi resume. Only an invalid record makes a new shell replace the session.
+Anvil revives a Terminal Session by ID. The host reads the recovery record first. It restores the screen only if the saved screen is valid and belongs to that Project and session. Otherwise it starts with a blank screen and keeps the session ID, interrupted command and Pi conversation. Each Project keeps at most 32 saved screens and removes the oldest.
 
 A revived Terminal Session types the interrupted command at its new prompt. It does not press Enter. The PowerShell integration sends the submitted line as `cmdline_url` in the OSC 133 C mark.
 

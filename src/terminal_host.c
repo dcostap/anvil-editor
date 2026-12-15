@@ -1366,14 +1366,36 @@ static void set_agent_environment(TerminalHost *host, const char *datadir) {
   free(report); free(path);
 }
 
+/* A saved screen is optional. Only adopt its grid after the whole screen is ready. */
+static void restore_screen(TerminalHost *host, const size_t *lines) {
+  GhosttyTerminal model = NULL;
+  DWORD error;
+  if (!anvil_terminal_snapshot_load(host->snapshot_path, host->project, host->id, &model, &error)) {
+    host_log(host, "revival: no usable disk screen; start blank (error=%lu)", (unsigned long)error);
+    return;
+  }
+  uint16_t cols = 0, rows = 0;
+  ghostty_terminal_get(model, GHOSTTY_TERMINAL_DATA_COLS, &cols);
+  ghostty_terminal_get(model, GHOSTTY_TERMINAL_DATA_ROWS, &rows);
+  if (!cols || !rows || cols > 32767 || rows > 32767 ||
+      !anvil_terminal_model_options(model, lines) || !prepare_revival(model, rows)) {
+    ghostty_terminal_free(model);
+    host_log(host, "revival: cannot prepare disk screen; start blank");
+    return;
+  }
+  host->model = model;
+  host->size.cols = cols; host->size.rows = rows;
+  host_log(host, "revival: restored disk screen; start new shell");
+}
+
 int anvil_terminal_host_main(int argc, char **argv) {
-  if ((argc != 14 && argc != 15 && argc != 16) || !anvil_terminal_id_valid(argv[2]) || strlen(argv[4]) > 32000 ||
-      (argc == 15 && strcmp(argv[14], "--prepared")) ||
-      (argc == 16 && strcmp(argv[14], "--revive-from"))) return 1;
+  if ((argc != 14 && argc != 15) || !anvil_terminal_id_valid(argv[2]) || strlen(argv[4]) > 32000) return 1;
+  bool revive = argc == 15 && !strcmp(argv[14], "--revive");
+  if (argc == 15 && !revive && strcmp(argv[14], "--prepared")) return 1;
   char expected_pipe[128]; snprintf(expected_pipe, sizeof(expected_pipe), "\\\\.\\pipe\\anvil-terminal-%s", argv[2]);
   if (strcmp(argv[3], expected_pipe) != 0) return 1;
   TerminalHost host = { .busy = true, .id = argv[2], .pipe_name = argv[3], .shell = argv[5],
-    .cwd = argv[6], .project = argv[12], .activity = (int64_t)time(NULL), .prepared = argc == 15 };
+    .cwd = argv[6], .project = argv[12], .activity = (int64_t)time(NULL), .prepared = argc == 15 && !revive };
   InitializeCriticalSection(&host.lock); InitializeCriticalSection(&host.input_lock);
   InitializeConditionVariable(&host.ready); InitializeConditionVariable(&host.space);
   host.controller = host.editor_client = -1;
@@ -1409,10 +1431,10 @@ int anvil_terminal_host_main(int argc, char **argv) {
   BOOL in_job = FALSE;
   if (IsProcessInJob(GetCurrentProcess(), NULL, &in_job) && in_job)
     host_log(&host, "breakaway unavailable: host remains in parent job");
-  AnvilTerminalSize size = { (uint16_t)atoi(argv[7]), (uint16_t)atoi(argv[8]),
+  host.size = (AnvilTerminalSize){ (uint16_t)atoi(argv[7]), (uint16_t)atoi(argv[8]),
     (uint32_t)strtoul(argv[9], NULL, 10), (uint32_t)strtoul(argv[10], NULL, 10) };
-  host.size = size;
   size_t lines = (size_t)strtoull(argv[11], NULL, 10);
+  const size_t *scrollback = strcmp(argv[11], "-1") == 0 ? NULL : &lines;
   DWORD error = 0, exit_code = 1;
   HANDLE revival_lock = NULL;
   bool ever_running = false;
@@ -1424,7 +1446,7 @@ int anvil_terminal_host_main(int argc, char **argv) {
   OVERLAPPED accept = {0}; bool accepting = false, connected = false;
   accept.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
   if (!host.listen || !accept.hEvent) goto cleanup;
-  if (argc == 16) {
+  if (revive) {
     revival_lock = registry_lock(host.id);
     if (!revival_lock || registry_host_live(&host)) { error = ERROR_PIPE_BUSY; goto cleanup; }
     char *record = read_text(host.record_path, 1024 * 1024);
@@ -1441,25 +1463,11 @@ int anvil_terminal_host_main(int argc, char **argv) {
     }
     host.recovery.held = host.recovery.starting = true;
     host.recovery.session_generation = anvil_session_end_generation();
-    /* The path is derived from the validated session ID, never from a record's arbitrary path. */
-    if (strcmp(argv[15], host.snapshot_path)) goto cleanup;
-    if (!anvil_terminal_snapshot_load(host.snapshot_path, host.project, host.id, &host.model, &error)) {
-      /* Snapshot eviction can remove an old screen. The record still holds the command and Pi to resume. */
-      if (error != ERROR_FILE_NOT_FOUND || !anvil_terminal_model_new(&host.model, size.cols, size.rows,
-            size.cell_width, size.cell_height, strcmp(argv[11], "-1") == 0 ? NULL : &lines, &terminal_allocator))
-        goto cleanup;
-      host_log(&host, "revival: no disk screen; start new shell on a blank screen");
-    }
-    uint16_t cols = 0, rows = 0;
-    ghostty_terminal_get(host.model, GHOSTTY_TERMINAL_DATA_COLS, &cols);
-    ghostty_terminal_get(host.model, GHOSTTY_TERMINAL_DATA_ROWS, &rows);
-    if (!cols || !rows) goto cleanup;
-    size.cols = cols; size.rows = rows; host.size = size;
-    if (!anvil_terminal_model_options(host.model, strcmp(argv[11], "-1") == 0 ? NULL : &lines)) goto cleanup;
-    if (!prepare_revival(host.model, rows)) { error = ERROR_INVALID_DATA; goto cleanup; }
-    host_log(&host, "revival: restored disk screen; start new shell");
-  } else if (!anvil_terminal_model_new(&host.model, size.cols, size.rows, size.cell_width,
-        size.cell_height, strcmp(argv[11], "-1") == 0 ? NULL : &lines, &terminal_allocator)) goto cleanup;
+    restore_screen(&host, scrollback);
+  }
+  AnvilTerminalSize size = host.size;
+  if (!host.model && !anvil_terminal_model_new(&host.model, size.cols, size.rows, size.cell_width,
+        size.cell_height, scrollback, &terminal_allocator)) goto cleanup;
   host_log(&host, "screen resize: keep scrollback outside the live ConPTY grid");
   /* A revived shell starts at the restored screen size, which client resizes compare against. */
   host.pty.cols = size.cols; host.pty.rows = size.rows;
@@ -1930,13 +1938,16 @@ bool anvil_terminal_host_launch(AnvilIPCPipe *pipe, HANDLE *process,
                                 char id[ANVIL_TERMINAL_ID_LENGTH + 1],
                                 const char *userdir, const char *project, const char *shell, const char *cwd,
                                 const char *datadir,
-                                const char *revive_from, const wchar_t *environment, bool prepared,
+                                const wchar_t *environment, AnvilTerminalLaunch launch,
                                 AnvilTerminalSize *size, const size_t *scrollback_lines,
                                 const AnvilTerminalClientInfo *client, uint32_t *client_id, DWORD *error) {
   uint8_t random[16]; char name[128];
-  bool random_ok = revive_from ? anvil_terminal_id_valid(id) : random_bytes(random, sizeof(random));
-  if (!random_ok) { *error = ERROR_GEN_FAILURE; return false; }
-  if (!revive_from) for (size_t i = 0; i < sizeof(random); i++) snprintf(id + i * 2, 3, "%02x", random[i]);
+  if (launch == ANVIL_HOST_REVIVE) {
+    if (!anvil_terminal_id_valid(id)) { *error = ERROR_INVALID_DATA; return false; }
+  } else {
+    if (!random_bytes(random, sizeof(random))) { *error = ERROR_GEN_FAILURE; return false; }
+    for (size_t i = 0; i < sizeof(random); i++) snprintf(id + i * 2, 3, "%02x", random[i]);
+  }
   snprintf(name, sizeof(name), "\\\\.\\pipe\\anvil-terminal-%s", id);
   wchar_t exe[32768]; DWORD exe_len = GetModuleFileNameW(NULL, exe, 32768);
   if (!exe_len || exe_len * 2 + 3 >= 32768) { *error = ERROR_FILENAME_EXCED_RANGE; return false; }
@@ -1946,12 +1957,12 @@ bool anvil_terminal_host_launch(AnvilIPCPipe *pipe, HANDLE *process,
   if (scrollback_lines) snprintf(lines, sizeof(lines), "%zu", *scrollback_lines); else strcpy(lines, "-1");
   const char *args[] = { "--terminal-session", id, name, userdir, shell ? shell : "",
     cwd ? cwd : "", cols, rows, cw, ch, lines, project ? project : "", datadir,
-    prepared ? "--prepared" : "--revive-from", revive_from };
+    launch == ANVIL_HOST_REVIVE ? "--revive" : "--prepared" };
   wchar_t *command = calloc(32768, sizeof(wchar_t));
   if (!command) { *error = ERROR_NOT_ENOUGH_MEMORY; return false; }
   size_t n = quote_arg(command, exe);
   bool valid = true;
-  size_t arg_count = sizeof(args) / sizeof(args[0]) - (revive_from ? 0 : prepared ? 1 : 2);
+  size_t arg_count = sizeof(args) / sizeof(args[0]) - (launch == ANVIL_HOST_NEW);
   for (size_t i = 0; i < arg_count; i++) {
     wchar_t *arg = wide_string(args[i]);
     if (!arg || n + wcslen(arg) * 2 + 4 >= 32768) { free(arg); valid = false; break; }
@@ -1972,7 +1983,7 @@ bool anvil_terminal_host_launch(AnvilIPCPipe *pipe, HANDLE *process,
   if (!created) return false;
   CloseHandle(info.hThread); *process = info.hProcess; *host_pid = info.dwProcessId;
   *replay_bytes = 0;
-  if (revive_from) { size->cols = 0; size->rows = 0; }
+  if (launch == ANVIL_HOST_REVIVE) { size->cols = 0; size->rows = 0; }
   return host_connect(pipe, *process, *host_pid, shell_pid, id, size, client, NULL, true, client_id, LAUNCH_TIMEOUT_MS, error);
 }
 

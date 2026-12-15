@@ -2,6 +2,10 @@
 #define ANVIL_TERMINAL_HOST_H
 #ifdef _WIN32
 #include "terminal_protocol.h"
+typedef enum {
+  ANVIL_HOST_NEW, ANVIL_HOST_PREPARED, ANVIL_HOST_REVIVE
+} AnvilTerminalLaunch;
+
 int anvil_terminal_host_main(int argc, char **argv);
 bool anvil_terminal_host_launch(AnvilIPCPipe *pipe, HANDLE *process,
                                 DWORD *host_pid, DWORD *shell_pid,
@@ -10,7 +14,7 @@ bool anvil_terminal_host_launch(AnvilIPCPipe *pipe, HANDLE *process,
                                 const char *userdir, const char *project,
                                 const char *shell, const char *cwd,
                                 const char *datadir,
-                                const char *revive_from, const wchar_t *environment, bool prepared,
+                                const wchar_t *environment, AnvilTerminalLaunch launch,
                                 AnvilTerminalSize *size, const size_t *scrollback_lines,
                                 const AnvilTerminalClientInfo *client, uint32_t *client_id, DWORD *error);
 /* Deletes the record, screen and agent report of a session whose host has ended. */
