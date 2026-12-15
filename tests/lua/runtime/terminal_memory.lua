@@ -30,15 +30,33 @@ test.describe("Terminal memory ownership", function()
       session:close()
       test.fail("Terminal Session did not connect")
     end
-    local function lose_client()
-      local session = connect {
-        cwd = context.root, shell = "cmd.exe /d /q", cols = 80, rows = 8,
+    -- Keep a strong reference until lua_close, as a Project does on a fatal error.
+    local channel = thread.get_channel(context.root)
+    local owner = assert(thread.create("terminal-owner", function(root)
+      local session = assert(require("terminal_native").new {
+        cwd = root, shell = "cmd.exe /d /q", cols = 80, rows = 8,
         cell_width = 8, cell_height = 16,
-      }
-      return session:stats().session_id
-    end
-    local id = lose_client()
-    -- Closing a Lua state after a fatal error runs these same finalizers.
+      })
+      local deadline = system.get_time() + 30
+      repeat
+        local _, status = session:update()
+        if status.kind == "running" then
+          _G.client = session
+          local stats = session:stats()
+          thread.get_channel(root):push { id = stats.session_id, pid = stats.shell_pid }
+          return 0
+        end
+        if status.kind == "failed" or status.kind == "exited" then break end
+        system.sleep(0.01)
+      until system.get_time() >= deadline
+      session:close()
+      return 1
+    end, context.root))
+    test.equal(owner:wait(), 0)
+    local original = channel:first()
+    channel:clear()
+    local id = original.id
+    owner = nil
     collectgarbage("forcecollect")
     collectgarbage("forcecollect")
     native.finish_close_commands()
@@ -57,6 +75,7 @@ test.describe("Terminal memory ownership", function()
     }
     context.sessions[1] = restored
     test.equal(restored:stats().session_id, id)
+    test.equal(restored:stats().shell_pid, original.pid)
   end)
 
   test.it("reports local and prepared queue capacity, and releases it on close", function(context)
