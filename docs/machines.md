@@ -445,7 +445,7 @@ The Companion lives in `android/` in this repo. A protocol change then touches t
 
 - `android/` is a Gradle project. Its CMake build, through the NDK, compiles the shared C files from `src/` and `subprojects/`. It copies no files.
 - The Meson subprojects download at configure time. A script runs `meson subprojects download` before the Android build. Check that this also applies the wrap patches, such as `tree-sitter-markdown-scanner-state-bounds.patch`.
-- Meson does not read `android/`. The release workflow runs only for version tags, so Android changes start no desktop build.
+- Meson does not read `android/`. The release workflow runs only when started by hand for a version tag, so Android changes start no desktop build.
 - Android build outputs go in `.gitignore`.
 - Stored protocol fixtures are shared by the desktop tests and the Companion tests.
 - Add an Android section to `AGENTS.md` when `android/` exists.

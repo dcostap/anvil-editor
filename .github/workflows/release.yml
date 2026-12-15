@@ -1,9 +1,6 @@
 name: Release Anvil
 
 on:
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
     inputs:
       tag:
@@ -25,7 +22,7 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+          ref: ${{ inputs.tag }}
 
       - name: Set up MSYS2
         uses: msys2/setup-msys2@v2
@@ -52,7 +49,7 @@ jobs:
 
       - name: Check release version
         env:
-          RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+          RELEASE_TAG: ${{ inputs.tag }}
         run: |
           version=$(meson introspect build-windows-x86_64-standalone --projectinfo | python -c 'import json, sys; print(json.load(sys.stdin)["version"])')
           if [ "$RELEASE_TAG" != "v$version" ]; then
@@ -69,7 +66,7 @@ jobs:
       - name: Build Companion APK
         shell: pwsh
         env:
-          RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+          RELEASE_TAG: ${{ inputs.tag }}
         run: |
           & "$env:ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager.bat" 'platforms;android-37.0' 'ndk;30.0.16248370' 'cmake;4.1.2' 'build-tools;36.0.0'
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -92,7 +89,7 @@ jobs:
       - name: Add binaries to release
         uses: softprops/action-gh-release@v2.2.2
         with:
-          tag_name: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+          tag_name: ${{ inputs.tag }}
           fail_on_unmatched_files: true
           files: |
             dist/anvil.exe
