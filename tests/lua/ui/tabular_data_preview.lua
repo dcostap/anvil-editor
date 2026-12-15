@@ -1,6 +1,7 @@
 local core = require "core"
 local BufferRegistry = require "core.buffer_registry"
 local command = require "core.command"
+local menu = require "core.context_menu"
 local Editor = require "core.editor"
 local panes = require "core.panes"
 local Preview = require "plugins.tabular_data_preview"
@@ -27,6 +28,7 @@ end
 test.describe("Tabular Data Preview", function()
   local saved
   local path
+  local root
   local extra_path
   local editor
   local previews
@@ -50,12 +52,15 @@ test.describe("Tabular Data Preview", function()
     previews = {}
     extra_path = nil
     local suffix = system.get_process_id() .. "-" .. math.floor(system.get_time() * 1000000)
-    path = USERDIR .. PATHSEP .. "tabular-preview-" .. suffix .. ".csv"
+    root = USERDIR .. PATHSEP .. "tabular-preview-" .. suffix
+    test.ok(require("core.common").mkdirp(root))
+    path = root .. PATHSEP .. "people.csv"
     write_file(path, "Name,Age,Note\nAda,37,first\nBob,40,second\n")
     editor = core.open_file(path)
   end)
 
   test.after_each(function()
+    menu.close()
     for _, view in ipairs(previews) do view:on_close() end
     panes.reset_for_tests()
     core.buffers = saved.buffers
@@ -67,14 +72,124 @@ test.describe("Tabular Data Preview", function()
     renderer.draw_text = saved.renderer_draw_text
     renderer.set_clip_rect = saved.renderer_set_clip_rect
     system.set_clipboard(saved.clipboard or "")
-    os.remove(path)
-    if extra_path then os.remove(extra_path) end
+    test.ok(test.remove_tree(root))
   end)
 
   local function remember(view)
     previews[#previews + 1] = view
     return view
   end
+
+  test.it("opens a file link directly as a table and keeps line links in the Editor", function()
+    local links = require "core.file_link_menu"
+    local target = root .. PATHSEP .. "Vehicles.TSV"
+    write_file(target, "ID\tName\n1\tBus\n")
+    test.ok(menu.open(10, 10, links.items(target)))
+    test.equal(menu.labels()[3], "Open as Table")
+    test.ok(menu.choose("Open as Table"))
+    local view = remember(panes.active().current_view)
+    test.ok(view:is(Preview))
+    test.ok(wait_ready(view))
+    test.equal(view:cell_value(1, 2), "Bus")
+    test.equal(panes.back(), editor)
+    test.ok(menu.open(10, 10, links.items(path, { target_line = 2 })))
+    test.equal(menu.labels()[3], "Open at line 2 in Anvil")
+  end)
+
+  test.it("honors the file opener's Pane placement with and without a current Pane", function()
+    panes.reset_for_tests()
+    local first = remember(test.not_nil(core.open_file(path, { as_table = true })))
+    test.equal(panes.active().current_view, first)
+    local second = remember(test.not_nil(core.open_file(path, { as_table = true, placement = "new" })))
+    test.not_equal(first, second)
+    test.equal(second.buffer, first.buffer)
+    test.equal(panes.count(), 2)
+  end)
+
+  test.it("opens the live Buffer from its Editor menu and finds a sorted multiline record in the source", function()
+    editor.buffer:insert(3, #editor.buffer.lines[3], '\nZoe,20,"two\nlines"')
+    test.ok(menu.open(10, 10, editor:context_menu()))
+    test.ok(menu.choose("Open as Table"))
+    local view = remember(panes.active().current_view)
+    test.ok(wait_ready(view))
+    view:cycle_sort(2)
+    view:select_cell(1, 3)
+    test.ok(command.perform("tabular_data:show_source"))
+    test.equal(core.active_view, editor)
+    test.equal(editor:get_selection_state().selections[1], 4)
+  end)
+
+  test.it("sorts numeric text exactly, keeps blanks last and summarizes the visible selection", function()
+    write_file(path, "Value,Group\n10,A\n2,A\n,B\n9007199254740993,B\n9007199254740992,B\n")
+    editor.buffer:reload()
+    command.perform("tabular_data:open_preview")
+    local view = remember(panes.active().current_view)
+    test.ok(wait_ready(view))
+    view:cycle_sort(1)
+    test.equal(view:cell_value(1, 1), "2")
+    test.equal(view:cell_value(3, 1), "9007199254740992")
+    test.equal(view:cell_value(5, 1), "")
+    view:cycle_sort(1)
+    test.equal(view:cell_value(5, 1), "")
+    view:toggle_filter_value(2, "A")
+    test.equal((view:footer_summary()), "2 of 5 rows · 2 columns")
+    view:select_span("columns", 1)
+    test.equal((view:footer_summary()), "2 cells · Sum 12 · Avg 6 · Min 2 · Max 10")
+    test.ok(command.perform("tabular_data:view_as_json"))
+    test.equal(core.active_view.buffer:get_text(1, 1, math.huge, math.huge),
+      '[\n  {"Value": "10", "Group": "A"},\n  {"Value": "2", "Group": "A"}\n]\n')
+  end)
+
+  test.it("changes the separator and first row without editing the file and restores both", function()
+    write_file(path, '001;"a;b"\n002;two\n')
+    editor.buffer:reload()
+    command.perform("tabular_data:open_preview")
+    local view = remember(panes.active().current_view)
+    test.ok(wait_ready(view))
+    test.ok(command.perform("tabular_data:set_delimiter", ";"))
+    test.ok(command.perform("tabular_data:toggle_header"))
+    test.ok(wait_ready(view))
+    test.same(view.model.headers, { "Column 1", "Column 2" })
+    test.equal(view:cell_value(1, 2), "a;b")
+    local copy = remember(test.not_nil(Preview.from_state(view:get_state())))
+    test.ok(wait_ready(copy))
+    test.equal(copy:cell_value(1, 1), "001")
+    test.equal(copy:cell_value(2, 2), "two")
+    test.not_ok(editor.buffer:is_dirty())
+  end)
+
+  test.it("keeps the active row above the footer when moving to the last row", function()
+    command.perform("tabular_data:open_preview")
+    local view = remember(panes.active().current_view)
+    test.ok(wait_ready(view))
+    view.size.y = view:header_height() + view:row_height() + view:footer_height()
+    command.perform("tabular_data:move_to_end")
+    view.scroll.y = view.scroll.to.y
+    local _, y, _, h = view:cell_screen_rect(2, 1)
+    test.ok(y + h <= view.position.y + view.size.y - view:footer_height())
+  end)
+
+  test.it("filters by the selected value and clears an empty result from the footer", function()
+    command.perform("tabular_data:open_preview")
+    local view = remember(panes.active().current_view)
+    test.ok(wait_ready(view))
+    view.size.x, view.size.y = 760, 400
+    view:cycle_sort(2)
+    view:select_cell(2, 1)
+    test.ok(menu.open(10, 10, view:cell_menu_items()))
+    test.ok(menu.choose("Filter by This Value"))
+    test.equal(view:row_count(), 1)
+    test.equal(view:cell_value(1, 1), "Bob")
+    view:toggle_filter_value(2, "37")
+    test.equal(view:row_count(), 0)
+    for _, button in ipairs(view:footer_buttons()) do
+      if button.label == "Reset" then
+        test.ok(view:on_mouse_pressed("left", button.x + button.w / 2, button.y + button.h / 2, 1))
+      end
+    end
+    test.equal(view:row_count(), 2)
+    test.is_nil(view.sort)
+  end)
 
   test.it("registers both commands as View openers", function()
     for _, name in ipairs {

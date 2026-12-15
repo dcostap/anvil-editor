@@ -2226,6 +2226,7 @@ end
 ---Opens the given file path in its appropriate View in the Root Panel.
 ---A binary file opens a dialog that asks how to open it, and the result is false.
 ---`opts.as_text` opens a binary file as text without the dialog.
+---`opts.as_table` opens a delimited file in Tabular Data Preview instead of the Editor.
 ---@param filename string Path to the file to open
 ---@param opts? table
 ---@return core.view|false|nil
@@ -2265,7 +2266,12 @@ function core.open_file(filename, opts)
     file_open_fail("binary")
     return false
   end
-  local result = table.pack(core.root_panel:open_file(filename, opts))
+  local result
+  if opts and opts.as_table and not opts.as_text then
+    result = table.pack(require("plugins.tabular_data_preview").open_file(filename, opts))
+  else
+    result = table.pack(core.root_panel:open_file(filename, opts))
+  end
   local view = result[1]
   file_open_stage_end(total_stage)
   if view then file_open_attach_view(view) else file_open_fail("no_view") end

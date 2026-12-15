@@ -1,4 +1,5 @@
 local parser = {}
+local aggregate = require "plugins.tabular_data_preview.aggregate"
 
 local DELIMITERS = {
   csv = ",",
@@ -154,17 +155,28 @@ function parser.parse(lines, delimiter, options)
     }
   end
 
-  local header_record = table.remove(records, 1)
-  local headers = header_record.cells
+  local header_record = options.header ~= false and table.remove(records, 1) or {}
+  local headers = header_record.cells or {}
   for column = #headers + 1, max_columns do
     headers[column] = "Column " .. column
   end
-  for _, row in ipairs(records) do
+  local kinds = {}
+  for index, row in ipairs(records) do
+    for column, value in ipairs(row.cells) do
+      if kinds[column] ~= "text" and value ~= "" then
+        kinds[column] = aggregate.number(value) and "number" or "text"
+      end
+    end
     for column = #row.cells + 1, max_columns do row.cells[column] = false end
+    if yield_fn and index % 4096 == 0 then
+      yield_fn(processed)
+      if cancelled() then return nil, "cancelled" end
+    end
   end
 
   return {
     headers = headers,
+    column_kinds = kinds,
     rows = records,
     column_count = max_columns,
     warning = warning,

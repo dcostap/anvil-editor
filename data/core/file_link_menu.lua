@@ -63,7 +63,8 @@ function file_link_menu.items(path, opts)
     return items
   end
   local ext = (path:match("%.([^./\\]+)$") or ""):lower()
-  local text = opts.text or opts.target_line or require("core.syntax").find(path)
+  local tabular = command.is_valid("tabular_data:open_file", path)
+  local text = opts.text or opts.target_line or tabular or require("core.syntax").find(path)
   for _, kind in ipairs(config.plugins.file_types and config.plugins.file_types.types or {}) do
     for _, extension in ipairs(kind.extensions) do
       if extension:lower() == ext then text = true end
@@ -79,6 +80,9 @@ function file_link_menu.items(path, opts)
   local external = not system_link.can_run_program(path)
   local external_first = not opts.target_line and (ext == "html" or ext == "htm")
   if external and external_first then default_app() end
+  if tabular and not opts.target_line and not opts.text then
+    add("Open as Table", "table", "tabular_data:open_file")
+  end
   if text or image then
     add(opts.target_line and ("Open at line %d in Anvil"):format(opts.target_line) or "Open in Anvil",
       "open_file", open.command, open.args)

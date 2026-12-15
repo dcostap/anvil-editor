@@ -439,14 +439,14 @@ test.describe("SQL Queries", function()
     test.ok(command.perform("sql_server:run_selection"))
     local result = editor.buffer.sql_results:current()
     panes.focus(panes.pane_for_view(result))
-    test.ok(command.perform("sql_server:view_as_csv"))
+    test.ok(command.perform("tabular_data:view_as_csv"))
     local csv = core.active_view
     test.not_equal(csv, result)
     test.not_ok(csv.buffer.read_only)
     test.equal(csv.buffer:get_text(1, 1, math.huge, math.huge),
       'id,note,id\n1,"say ""hi"", ok",x\n2,,""\n3,"two\nlines\0","\t"\n')
     panes.focus(panes.pane_for_view(result))
-    test.ok(command.perform("sql_server:view_as_json"))
+    test.ok(command.perform("tabular_data:view_as_json"))
     test.equal(core.active_view.buffer:get_text(1, 1, math.huge, math.huge), table.concat({
       "[",
       '  {"id": "1", "note": "say \\"hi\\", ok", "id (2)": "x"},',
@@ -457,7 +457,7 @@ test.describe("SQL Queries", function()
     test.equal(core.active_view.buffer.syntax.name, "JSON")
     repeat result:cycle_sort(1) until result:cell_value(1, 1) == "3"
     panes.focus(panes.pane_for_view(result))
-    test.ok(command.perform("sql_server:view_as_csv"))
+    test.ok(command.perform("tabular_data:view_as_csv"))
     test.equal(core.active_view.buffer.lines[2], '3,"two\n')
   end)
 
@@ -483,7 +483,7 @@ test.describe("SQL Queries", function()
     local function view(row, column)
       panes.focus(panes.pane_for_view(result))
       result:select_cell(row, column, false)
-      return command.perform("sql_server:view_cell")
+      return command.perform("tabular_data:view_cell")
     end
     test.ok(view(1, 1))
     test.equal(core.active_view.buffer:get_text(1, 1, math.huge, math.huge), ' {"a": [1, 2]}')
@@ -799,7 +799,7 @@ test.describe("SQL Queries", function()
       "SELECT *\nFROM [sales].[customers]\nWHERE ([id] = N'1')\n   OR ([id] = N'2' AND [doc] = N'short');\n")
     test.equal(warnings[3], cut .. " The SELECT leaves it out.")
     panes.focus(panes.pane_for_view(result))
-    test.ok(command.perform("sql_server:view_as_csv"))
+    test.ok(command.perform("tabular_data:view_as_csv"))
     test.equal(warnings[4], "Anvil has only the first 32,768 characters of some values.")
     core.warn = context.original_warn
   end)

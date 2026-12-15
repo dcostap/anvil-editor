@@ -1,5 +1,4 @@
--- The aggregates of selected result cells, like DbVisualizer's Aggregates
--- Viewer: the cell count, the NULL count and, when each other cell is a
+-- The aggregates of selected cells: the cell count, missing values and, when each other cell is a
 -- number, its sum, average, minimum and maximum. Decimal text sums exactly
 -- while the sum fits in 15 digits; a larger sum or float text shows "≈".
 local M = {}
@@ -22,22 +21,32 @@ local function decimal_text(value, scale)
   return (value < 0 and digits ~= "0") and "-" .. digits or digits
 end
 
----@param cells (string|false)[] Cell values; false is NULL
+-- Keep the same definition of a number for column alignment, sorting and totals.
+function M.number(text)
+  local value = tonumber(text)
+  if not value then return end
+  if text:find("^%s*[+-]?[%d.]+%s*$") then return value, true end
+  if text:find("^%s*[+-]?[%d.]+[eE][+-]?%d+%s*$") then return value, false end
+end
+
+---@param cells (string|false)[] Cell values; false is missing
 ---@return string
-function M.summary(cells)
-  local count, nulls, numbers = #cells, 0, 0
+function M.summary(cells, missing_label)
+  local count, nulls, empty, numbers = #cells, 0, 0, 0
   local sum, scale, exact, float_sum = 0, 0, true, 0
   local min, max, min_text, max_text
   for i = 1, count do
     local cell = cells[i]
     if cell == false then
       nulls = nulls + 1
+    elseif cell == "" and not missing_label then
+      empty = empty + 1
     else
       -- Character columns can pad numbers with spaces.
       local text = cell
       if (text:byte(1) or 33) <= 32 or (text:byte(-1) or 33) <= 32 then text = text:match("^%s*(.-)%s*$") end
-      local value = tonumber(text)
-      if value and text:find("^[-+]?%d*%.?%d*$") then
+      local value, decimal = M.number(text)
+      if decimal then
         local dot = text:find(".", 1, true)
         local digits, places = #text, dot and #text - dot or 0
         if dot then digits = digits - 1 end
@@ -51,10 +60,8 @@ function M.summary(cells)
         local scaled = value * 10 ^ scale
         sum = sum + (scaled < 0 and math.ceil(scaled - 0.5) or math.floor(scaled + 0.5))
         if digits > 15 or scale > 15 or math.abs(sum) >= EXACT_LIMIT then exact = false end
-      elseif value and text:find("^[-+]?%d*%.?%d*[eE][-+]?%d+$") and text:find("%d[eE]") then
+      elseif value then
         exact = false
-      else
-        value = nil
       end
       if value then
         numbers = numbers + 1
@@ -65,8 +72,9 @@ function M.summary(cells)
     end
   end
   local parts = { string.format("%d %s", count, count == 1 and "cell" or "cells") }
-  if nulls > 0 then parts[#parts + 1] = string.format("%d NULL", nulls) end
-  if numbers > 0 and numbers == count - nulls then
+  if nulls > 0 then parts[#parts + 1] = string.format("%d %s", nulls, missing_label or "missing") end
+  if empty > 0 then parts[#parts + 1] = string.format("%d empty", empty) end
+  if numbers > 0 and numbers == count - nulls - empty then
     local average = float_sum / numbers
     if exact then
       parts[#parts + 1] = "Sum " .. decimal_text(sum, scale)

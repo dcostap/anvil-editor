@@ -1,5 +1,4 @@
--- Text forms of a SQL Result: the rows that its table View shows, in the View's
--- order. Values stay the exact text that the server sent. NULL is `false`.
+-- Export source values in display order. SQL edits are proposals, not changes to the result.
 local M = {}
 
 local function csv_value(value)
@@ -18,19 +17,14 @@ local function json_string(value)
   end) .. '"'
 end
 
-local function rows(view)
-  local list = {}
-  for i = 1, view:row_count() do list[i] = view:source_row(i).cells end
-  return list
-end
-
 -- RFC 4180 quoting. An empty field is NULL; an empty string is "". Lines end
 -- with "\n", as other Buffer text does; a save writes the Buffer's line ends.
 function M.csv(view)
   local model, lines, fields = view.model, {}, {}
   for i = 1, model.column_count do fields[i] = csv_value(model.headers[i] or "") end
   lines[1] = table.concat(fields, ",")
-  for _, cells in ipairs(rows(view)) do
+  for row = 1, view:row_count() do
+    local cells = view:source_row(row).cells
     for i = 1, model.column_count do fields[i] = csv_value(cells[i]) end
     lines[#lines + 1] = table.concat(fields, ",")
   end
@@ -49,7 +43,8 @@ function M.json(view)
     keys[i] = json_string(key) .. ": "
   end
   local lines, fields = {}, {}
-  for _, cells in ipairs(rows(view)) do
+  for row = 1, view:row_count() do
+    local cells = view:source_row(row).cells
     for i = 1, model.column_count do
       fields[i] = keys[i] .. (cells[i] == false and "null" or json_string(cells[i]))
     end
@@ -57,6 +52,19 @@ function M.json(view)
   end
   if #lines == 0 then return "[]\n" end
   return "[\n" .. table.concat(lines, ",\n") .. "\n]\n"
+end
+
+-- A normal Untitled Editor, so the text can be edited, searched and saved.
+function M.open_text(text, mode)
+  local buffer = require("core").open_buffer()
+  require("plugins.untitled_tabs").tag_buffer(buffer)
+  if mode then buffer:set_language_mode(mode, { reason = "Table text" }) end
+  buffer:insert(1, 1, text)
+  buffer:clear_undo_redo()
+  buffer:set_selection(1, 1)
+  local editor = require("core.editor")(buffer)
+  require("core.panes").place(function() return editor end, { placement = "new", focus = true })
+  return editor
 end
 
 return M

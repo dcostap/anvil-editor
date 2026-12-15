@@ -1,5 +1,19 @@
 # Text editing and Markdown
 
+## Tabular Data Preview
+
+Select **Open as Table** on a local file link, a File Tree entry or in the Editor's Context Menu. The Editor also offers **Open Table to the Right**. Both Views use the same Buffer. The table shows unsaved edits but does not change the Buffer. **Source** opens the Editor at the active record's first line, even after sorting or filtering.
+
+The extension sets the separator: `.csv` uses a comma, `.tsv` a tab, `.psv` a pipe and `.ssv` a semicolon. Select the separator in the footer to change it or use the first row as data. The Workspace keeps both choices. A change to the format resets column widths, sorting and filters.
+
+Click a column name to sort. A column of numbers sorts by value and aligns at the right. Empty and missing values stay at the end of a numeric column. Right-click a cell for **Filter by This Value**. Use **Reset** in the footer to remove sorting and filters, even when no rows match.
+
+Select several cells to see their count and numeric totals. Double-click a cell to open its full text. **CSV** and **JSON** open the displayed rows in a new Untitled Editor, in display order. CSV includes column names. JSON keeps values as strings and uses `null` for missing fields.
+
+[SQL results](../sql-server.md#explain-plan) use the same table, footer, selection totals and exports. SQL supplies column types and NULL values. Double-click edits a SQL cell. Use **View Cell** to open its full text.
+
+Run `runtime/tabular_data_parser.lua`, `runtime/sql_aggregate.lua`, `ui/tabular_data_preview.lua`, `ui/filetree_context_menu.lua` and `ui/sql_server.lua` after changes. Check the `tabular-data-preview` and `sql-results` render scenarios.
+
 ## Heading Outline
 
 Markdown Live Preview lists the headings left of the reading lane when the free space can hold the list. It reads the tree-sitter outline, the same list as Current Buffer Symbol Search. The top heading level and two levels below it show.

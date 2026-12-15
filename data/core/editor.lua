@@ -274,7 +274,15 @@ end
 ---Selected text gets formatting. A caret gets paragraph styles and things to insert.
 function Editor:context_menu(x, y)
   local live = require "core.markdown.live_render"
-  if not live.is_markdown_buffer(self.buffer) then return self:add_file_commit_items(Editor.super.context_menu(self, x, y)) end
+  if not live.is_markdown_buffer(self.buffer) then
+    local items = Editor.super.context_menu(self, x, y)
+    if items and require("core.command").is_valid("tabular_data:open_preview") then
+      table.insert(items, 1, "-")
+      table.insert(items, 1, { label = "Open Table to the Right", icon = icons.split_right, command = "tabular_data:open_preview_to_the_side" })
+      table.insert(items, 1, { label = "Open as Table", icon = icons.table, command = "tabular_data:open_preview" })
+    end
+    return self:add_file_commit_items(items)
+  end
   if x and y and not self:point_is_on_text(x, y) then return nil end
   -- As in Obsidian, the image's menu keeps the caret, so the image does not
   -- show its source.

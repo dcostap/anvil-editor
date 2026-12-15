@@ -3655,8 +3655,11 @@ function FileTreeView:context_menu(x, y)
     if not selected then self.buffer:set_selection(line, 1, line, #line_text(self.buffer.lines[line])) end
   end
   local icons = require("core.context_menu").icons
+  local entry = self:selected_existing_entry()
   return self:add_file_commit_items({
     { label = "Open", icon = icons.open, command = "filetree:open_selected" },
+    { label = "Open as Table", icon = icons.table, command = "tabular_data:open_file",
+      args = { entry and entry.type == "file" and entry.original_abs or nil } },
     { label = "Open to the Right", icon = icons.split_right, command = "filetree:open_selected_right" },
     { label = "Open with OS Default App", icon = icons.open, command = "editor:open_file_in_associated_program" },
     "-",

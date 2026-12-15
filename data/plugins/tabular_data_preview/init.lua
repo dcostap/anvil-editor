@@ -11,6 +11,10 @@ local ui = require "core.ui"
 local View = require "core.view"
 local view_icons = require "core.view_icons"
 local parser = require "plugins.tabular_data_preview.parser"
+local footer = require "plugins.tabular_data_preview.footer"
+local export = require "plugins.tabular_data_preview.export"
+
+local separators = { [","] = "Comma", [";"] = "Semicolon", ["\t"] = "Tab", ["|"] = "Pipe" }
 
 local Preview = View:extend()
 Preview.context = "workspace"
@@ -149,7 +153,9 @@ end
 
 local function display_text(value, missing_label)
   if value == false then return missing_label or "" end
-  return tostring(value or ""):gsub("\r\n", " ↵ "):gsub("[\r\n]", " ↵ ")
+  value = tostring(value or "")
+  if not value:find("[\r\n]") then return value end
+  return value:gsub("\r\n", " ↵ "):gsub("[\r\n]", " ↵ ")
 end
 
 function Preview:__tostring()
@@ -181,6 +187,8 @@ function Preview:new(buffer, saved_state, snapshot)
   self.hover_target = nil
   self.parse_thread_key = {}
   self.saved_state = saved_state
+  self.header = not saved_state or saved_state.header ~= false
+  if saved_state and separators[saved_state.delimiter] then self.delimiter = saved_state.delimiter end
   self.listener_id = "tabular-data-preview:" .. tostring(self):gsub("%s+", "-")
 
   if saved_state and saved_state.scroll then
@@ -246,13 +254,14 @@ function Preview:schedule_parse(delay, reason)
 
   core.add_thread(function()
     if delay and delay > 0 then coroutine.yield(delay) end
+    while self.buffer:is_loading() and generation == self.parse_generation do coroutine.yield(0.05) end
     if self.closed or generation ~= self.parse_generation then return end
 
     local path = path_for_buffer(self.buffer)
-    local delimiter = parser.delimiter_for_path(path)
-    if not delimiter then
+    local delimiter = self.delimiter or parser.delimiter_for_path(path)
+    if not delimiter or self.buffer.load_error then
       self.parse_status = "error"
-      self.parse_error = "Unsupported tabular data extension"
+      self.parse_error = self.buffer.load_error or "Unsupported tabular data extension"
       core.redraw = true
       return
     end
@@ -261,6 +270,7 @@ function Preview:schedule_parse(delay, reason)
     local lines = self:snapshot_lines()
     local started = system.get_time()
     local result, err = parser.parse(lines, delimiter, {
+      header = self.header,
       should_cancel = function()
         return self.closed
           or generation ~= self.parse_generation
@@ -336,7 +346,7 @@ function Preview:fit_width(column)
   for _, value in ipairs(longest) do
     width = math.max(width, font:get_width((display_text(value, missing))) + padding)
   end
-  return common.round(math.max(self:min_column_width(), math.min(max_width, width)))
+  return math.ceil(math.max(self:min_column_width(), math.min(max_width, width)))
 end
 
 -- Fits one column, or all columns without `column`.
@@ -475,6 +485,7 @@ function Preview:rebuild_display_rows(reason)
       local b_value = rows[b_index].cells[column]
       if a_value == false and b_value ~= false then return false end
       if b_value == false and a_value ~= false then return true end
+      if kind == "number" and (a_value == "") ~= (b_value == "") then return b_value == "" end
       local comparison = compare_values(a_value, b_value, kind)
       if comparison == 0 then return a_index < b_index end
       if descending then return comparison > 0 end
@@ -483,6 +494,7 @@ function Preview:rebuild_display_rows(reason)
   end
 
   self.display_rows = display_rows
+  self.aggregate_cache, self.summary_cache = nil, nil
   self:clear_selection()
   self:clamp_scroll_position()
   core.redraw = true
@@ -544,7 +556,7 @@ end
 function Preview:ensure_cell_visible(row, column)
   if not self.model then return end
   local row_height = self:row_height()
-  local body_height = math.max(0, self.size.y - self:header_height())
+  local body_height = self:body_height()
   local row_top = (row - 1) * row_height
   local row_bottom = row_top + row_height
   if row_top < self.scroll.to.y then
@@ -596,7 +608,7 @@ function Preview:select_column() return self.selection_focus and self:select_spa
 
 -- The number of rows that one page moves.
 function Preview:page_rows()
-  return math.max(1, math.floor((self.size.y - self:header_height()) / self:row_height()) - 1)
+  return math.max(1, math.floor(self:body_height() / self:row_height()) - 1)
 end
 
 -- Moves the active cell to a place that `target(focus)` gives, such as an edge.
@@ -789,6 +801,9 @@ end
 -- The cell menu. Subclasses add their own items.
 function Preview:cell_menu_items()
   return {
+    { label = "Show Source", command = "tabular_data:show_source" },
+    { label = "View Cell", command = "tabular_data:view_cell" },
+    "-",
     { label = "Copy", command = "tabular_data:copy_selection" },
     { label = "Copy with Column Names", command = "tabular_data:copy_with_headers" },
     { label = "Copy As", items = {
@@ -800,7 +815,11 @@ function Preview:cell_menu_items()
     { label = "Select Column", command = "tabular_data:select_column" },
     { label = "Select All", command = "tabular_data:select_all" },
     "-",
+    { label = "Filter by This Value", command = "tabular_data:filter_by_value" },
     { label = "Reset Sorting and Filters", command = "tabular_data:reset_view" },
+    "-",
+    { label = "View as CSV", command = "tabular_data:view_as_csv" },
+    { label = "View as JSON", command = "tabular_data:view_as_json" },
   }
 end
 
@@ -889,6 +908,8 @@ function Preview:get_state()
   if not path then return nil end
   return {
     filename = path,
+    delimiter = self.delimiter,
+    header = self.header,
     scroll = { x = self.scroll.x, y = self.scroll.y },
     column_widths = copy_array(self.column_widths),
     sort = self.sort and { column = self.sort.column, direction = self.sort.direction } or nil,
@@ -900,7 +921,7 @@ function Preview.from_state(state)
   if type(state) ~= "table" or not parser.is_supported(state.filename) then return nil end
   local info = system.get_file_info(state.filename)
   if not info or info.type ~= "file" then return nil end
-  local ok, buffer = pcall(core.open_buffer, state.filename)
+  local ok, buffer = pcall(core.open_buffer, state.filename, { background = true })
   if not ok or not buffer then return nil end
   return Preview(buffer, state)
 end
@@ -948,14 +969,30 @@ function Preview:header_height()
   return self:row_height() + scaled(4)
 end
 
+function Preview:footer_height()
+  return self:row_height() + scaled(6)
+end
+
+function Preview:body_height()
+  return math.max(0, self.size.y - self:header_height() - self:footer_height())
+end
+
 function Preview:source_column_width()
-  local max_line = math.max(1, #(self.buffer and self.buffer.lines or {}))
-  local range = tostring(max_line) .. "–" .. tostring(max_line)
-  return math.max(scaled(SOURCE_COLUMN_MIN_WIDTH), style.code_font:get_width(range) + scaled(CELL_PADDING * 2))
+  local max_line = self.buffer and #self.buffer.lines or self.model and #self.model.rows or 0
+  local font = style.code_font
+  local cache = self.source_width
+  if cache and cache.lines == max_line and cache.font == font and cache.size == font:get_size() and cache.scale == SCALE then
+    return cache.width
+  end
+  local label = tostring(max_line)
+  if self.buffer then label = label .. "–" .. label end
+  local width = math.max(scaled(SOURCE_COLUMN_MIN_WIDTH), font:get_width(label) + scaled(CELL_PADDING * 2))
+  self.source_width = { lines = max_line, font = font, size = font:get_size(), scale = SCALE, width = width }
+  return width
 end
 
 function Preview:get_scrollable_size()
-  local content = self:header_height() + self:row_count() * self:row_height()
+  local content = self:header_height() + self:row_count() * self:row_height() + self:footer_height()
   return math.max(self.size.y, content)
 end
 
@@ -1000,9 +1037,9 @@ function Preview:visible_row_range()
   local count = self:row_count()
   if count == 0 then return 1, 0 end
   local row_height = self:row_height()
-  local body_height = math.max(0, self.size.y - self:header_height())
-  local first = math.max(1, math.floor(self.scroll.y / row_height))
-  local last = math.min(count, math.ceil((self.scroll.y + body_height) / row_height) + 1)
+  local body_height = self:body_height()
+  local first = math.max(1, math.floor(self.scroll.y / row_height) + 1)
+  local last = math.min(count, math.ceil((self.scroll.y + body_height) / row_height))
   return first, last
 end
 
@@ -1027,8 +1064,12 @@ function Preview:cell_screen_rect(display_row, column)
 end
 
 function Preview:hit_test(x, y)
+  local bottom = self.position.y + self.size.y
+  if y >= bottom - self:footer_height() and y < bottom then
+    return { kind = "footer", button = footer.button_at(self, x, y) }
+  end
   if x < self.position.x or x >= self.position.x + self.size.x
-      or y < self.position.y or y >= self.position.y + self.size.y then
+      or y < self.position.y or y >= bottom then
     return { kind = "none" }
   end
   local source_width = self:source_column_width()
@@ -1099,6 +1140,10 @@ function Preview:on_mouse_pressed(button, x, y, clicks)
   if Preview.super.on_mouse_pressed(self, button, x, y, clicks) then return true end
   if self:scrollbar_overlaps_point(x, y) then return false end
   local target = self:hit_test(x, y)
+  if target.kind == "footer" then
+    if target.button and button == "left" then return self:press_footer_button(target.button) end
+    return true
+  end
   if button == "right" then
     local items
     if target.kind == "cell" then
@@ -1136,6 +1181,10 @@ function Preview:on_mouse_pressed(button, x, y, clicks)
   elseif target.kind == "header" then
     return self:cycle_sort(target.column)
   elseif target.kind == "cell" then
+    if (clicks or 1) >= 2 then
+      self:select_cell(target.display_row, target.column)
+      return self:activate_cell()
+    end
     self:select_cell(
       target.display_row, target.column,
       keymap.modkeys["shift"] and self.selection_anchor ~= nil
@@ -1177,9 +1226,11 @@ function Preview:on_mouse_moved(x, y, dx, dy)
   local target = self:hit_test(x, y)
   local previous = self.hover_target
   self.hover_target = target
+  local hover = target.button and target.button.id
+  if hover ~= self.footer_hover then self.footer_hover = hover; core.redraw = true end
   if target.kind == "column_divider" then
     self.cursor = "sizeh"
-  elseif target.kind == "header" or target.kind == "header_filter" then
+  elseif target.kind == "header" or target.kind == "header_filter" or hover then
     self.cursor = "hand"
   else
     self.cursor = "arrow"
@@ -1208,6 +1259,7 @@ function Preview:on_mouse_left()
   Preview.super.on_mouse_left(self)
   if not self.column_drag then
     self.hover_target = nil
+    self.footer_hover = nil
     self.cursor = "arrow"
     core.redraw = true
   end
@@ -1234,17 +1286,30 @@ function Preview:draw_body()
   local body_x = self.position.x + source_width
   local body_y = self.position.y + header_height
   local body_width = math.max(0, self.size.x - source_width)
-  local body_height = math.max(0, self.size.y - header_height)
+  local body_height = self:body_height()
   local first_row, last_row = self:visible_row_range()
+  if first_row > last_row then return end
   local first_column, last_column = self:visible_column_range()
   local kinds = self.model.column_kinds or NO_KINDS
+  local r1, c1, r2, c2 = self:selection_bounds()
+  local padding, inset = scaled(CELL_PADDING), scaled(CELL_PADDING * 2)
+  local text_offset = (row_height - font:get_height()) / 2
+  local grid_y = body_y + (first_row - 1) * row_height - self.scroll.y
+  local grid_height = (last_row - first_row + 1) * row_height
 
+  -- The line numbers and cells share the same row backgrounds and horizontal rules.
+  core.push_clip_rect(self.position.x, body_y, self.size.x, body_height)
   for display_row = first_row, last_row do
     local y = body_y + (display_row - 1) * row_height - self.scroll.y
     if display_row % 2 == 0 then
       renderer.draw_rect(self.position.x, y, self.size.x, row_height, style.background2)
     end
+    common.draw_text(font, style.dim, self:source_line_label(display_row), "right",
+      self.position.x + padding, y, source_width - inset, row_height)
+    renderer.draw_rect(self.position.x, y + row_height - 1, self.size.x, 1, style.divider)
   end
+  renderer.draw_rect(body_x - 1, grid_y, 1, grid_height, style.divider)
+  core.pop_clip_rect()
 
   core.push_clip_rect(body_x, body_y, body_width, body_height)
   for display_row = first_row, last_row do
@@ -1252,62 +1317,51 @@ function Preview:draw_body()
     for column = first_column, last_column do
       local x = body_x + self.column_offsets[column] - self.scroll.x
       local width = self.column_widths[column]
-      local selected = self:cell_is_selected(display_row, column)
+      local selected = r1 and display_row >= r1 and display_row <= r2 and column >= c1 and column <= c2
       local hovered = self.hover_target and self.hover_target.kind == "cell"
         and self.hover_target.display_row == display_row
         and self.hover_target.column == column
       local background, color, mark, struck = self:cell_style(display_row, column)
       if selected then
-        renderer.draw_rect(x, y, width, row_height, style.selection)
+        renderer.draw_rect(x, y, width, row_height - 1, style.selection)
       elseif hovered then
-        renderer.draw_rect(x, y, width, row_height, style.line_highlight)
+        renderer.draw_rect(x, y, width, row_height - 1, style.line_highlight)
       end
-      if background then renderer.draw_rect(x, y, width, row_height, background) end
+      if background then renderer.draw_rect(x, y, width, row_height - 1, background) end
       -- A missing value, such as NULL, is dim, so it differs from its label
       -- as text. Numbers that fit align at the right, so their digits line
       -- up. A value that does not fit shows its start and "…".
       local value = self:cell_value(display_row, column)
-      local inner = width - scaled(CELL_PADDING * 2)
+      local inner = width - inset
       if inner > 0 then
         local text = display_text(value, self.model.missing_label)
         local shown, shown_width = fitted_text(font, text, inner)
-        local text_x = x + scaled(CELL_PADDING)
+        local text_x = x + padding
         if kinds[column] == "number" and value ~= false and shown == text then
           text_x = text_x + inner - shown_width
         end
-        renderer.draw_text(font, shown, text_x, common.round(y + (row_height - font:get_height()) / 2),
+        renderer.draw_text(font, shown, text_x, common.round(y + text_offset),
           color or (value == false and style.dim or style.text))
         if struck then
           renderer.draw_rect(text_x, common.round(y + row_height / 2), shown_width, math.max(1, scaled(1)), color or style.text)
         end
       end
-      if mark then renderer.draw_rect(x, y, math.max(1, scaled(3)), row_height, mark) end
-      renderer.draw_rect(x + width - 1, y, 1, row_height, style.divider)
-      if self.selection_focus and self.selection_focus.row == display_row
-          and self.selection_focus.column == column then
-        local thickness = math.max(1, scaled(2))
-        renderer.draw_rect(x, y, width, thickness, style.accent)
-        renderer.draw_rect(x, y + row_height - thickness, width, thickness, style.accent)
-        renderer.draw_rect(x, y, thickness, row_height, style.accent)
-        renderer.draw_rect(x + width - thickness, y, thickness, row_height, style.accent)
-      end
+      if mark then renderer.draw_rect(x, y, math.max(1, scaled(3)), row_height - 1, mark) end
     end
-    renderer.draw_rect(body_x, y + row_height - 1, body_width, 1, style.divider)
   end
-  core.pop_clip_rect()
-
-  core.push_clip_rect(self.position.x, body_y, source_width, body_height)
-  for display_row = first_row, last_row do
-    local y = body_y + (display_row - 1) * row_height - self.scroll.y
-    local background = display_row % 2 == 0 and style.background2 or style.background
-    renderer.draw_rect(self.position.x, y, source_width, row_height, background)
-    draw_text_clipped(
-      font, style.dim, self:source_line_label(display_row),
-      self.position.x + scaled(CELL_PADDING), y,
-      source_width - scaled(CELL_PADDING * 2), row_height, "right"
-    )
-    renderer.draw_rect(self.position.x + source_width - 1, y, 1, row_height, style.divider)
-    renderer.draw_rect(self.position.x, y + row_height - 1, source_width, 1, style.divider)
+  for column = first_column, last_column do
+    local x = body_x + self.column_offsets[column + 1] - self.scroll.x
+    renderer.draw_rect(x - 1, grid_y, 1, grid_height, style.divider)
+  end
+  local focus = self.selection_focus
+  if focus and focus.row >= first_row and focus.row <= last_row
+      and focus.column >= first_column and focus.column <= last_column then
+    local x, y, w, h = self:cell_screen_rect(focus.row, focus.column)
+    local thickness = math.max(1, scaled(2))
+    renderer.draw_rect(x, y, w, thickness, style.accent)
+    renderer.draw_rect(x, y + h - thickness, w, thickness, style.accent)
+    renderer.draw_rect(x, y, thickness, h, style.accent)
+    renderer.draw_rect(x + w - thickness, y, thickness, h, style.accent)
   end
   core.pop_clip_rect()
 end
@@ -1356,7 +1410,7 @@ function Preview:draw_header()
 
   renderer.draw_rect(self.position.x, self.position.y, source_width, height, style.background2)
   draw_text_clipped(
-    font, style.dim, "Row", self.position.x + scaled(CELL_PADDING), self.position.y,
+    font, style.dim, self.buffer and "Line" or "Row", self.position.x + scaled(CELL_PADDING), self.position.y,
     source_width - scaled(CELL_PADDING * 2), height, "right"
   )
   renderer.draw_rect(self.position.x + source_width - 1, self.position.y, 1, height, style.divider)
@@ -1391,21 +1445,89 @@ function Preview:draw_status()
   if text then
     common.draw_text(
       font, color, text, "center",
-      self.position.x, self.position.y, self.size.x, self.size.y
+      self.position.x, self.position.y, self.size.x, self.size.y - self:footer_height()
     )
   end
-  if self.parse_warning and self.parse_status == "ready" then
-    local height = self:row_height()
-    renderer.draw_rect(
-      self.position.x, self.position.y + self.size.y - height,
-      self.size.x, height, style.background2
-    )
-    draw_text_clipped(
-      font, style.warn or style.text, self.parse_warning,
-      self.position.x + scaled(CELL_PADDING), self.position.y + self.size.y - height,
-      self.size.x - scaled(CELL_PADDING * 2), height
-    )
+end
+
+function Preview:footer_summary()
+  if self.parse_warning then return self.parse_warning, style.warn end
+  return footer.summary(self)
+end
+
+Preview.footer_buttons = footer.buttons
+
+function Preview:add_footer_buttons(buttons)
+  if self.sort or next(self.filters) then footer.add(buttons, "reset", "Reset") end
+  if self.buffer then
+    local delimiter = self.delimiter or parser.delimiter_for_path(path_for_buffer(self.buffer))
+    footer.add(buttons, "format", separators[delimiter] or "Separator")
+    footer.add(buttons, "source", "Source")
   end
+  if self.model and self.model.column_count > 0 then
+    footer.add(buttons, "csv", "CSV")
+    footer.add(buttons, "json", "JSON")
+  end
+end
+
+function Preview:press_footer_button(b)
+  if b.id == "reset" then return self:reset_view() end
+  if b.id == "source" then return self:show_source() end
+  if b.id == "format" then
+    local items = {}
+    for _, delimiter in ipairs { ",", ";", "\t", "|" } do
+      items[#items + 1] = { label = separators[delimiter], command = "tabular_data:set_delimiter", args = { delimiter } }
+    end
+    items[#items + 1] = "-"
+    items[#items + 1] = { label = self.header and "Use First Row as Data" or "Use First Row as Headers",
+      command = "tabular_data:toggle_header" }
+    return require("core.context_menu").open(b.x, b.y, items, {})
+  end
+  return self:export(b.id)
+end
+
+function Preview:set_format(delimiter, header)
+  if delimiter == self.delimiter and header == self.header then return end
+  self.delimiter, self.header = delimiter, header
+  -- Different fields invalidate column widths, sorting and filters.
+  self.model, self.saved_state, self.sort = nil, nil, nil
+  self.filters, self.column_widths, self.display_rows = {}, {}, {}
+  self:clear_selection()
+  self:schedule_parse(0, "format")
+end
+
+function Preview:focus_cell()
+  local focus = self.selection_focus
+  local row = focus and self:source_row(focus.row)
+  if row then return row, focus.column, focus.row end
+end
+
+function Preview:show_source()
+  local row = self.parse_status == "ready" and self:focus_cell()
+  return core.root_panel:open_buffer(self.buffer, {
+    pane = panes.pane_for_view(self), focus = true, line = row and row.source_line1 or nil,
+  })
+end
+
+function Preview:view_cell()
+  local row, column, display_row = self:focus_cell()
+  if not row then return false end
+  local value = self:cell_value(display_row, column)
+  if value == false then
+    core.warn("The value is %s.", self.model.missing_label or "missing")
+    return false
+  end
+  local first = value:match("^%s*(.)")
+  export.open_text(value, (first == "{" or first == "[") and "json" or first == "<" and "xml" or nil)
+  return true
+end
+
+function Preview:activate_cell()
+  return self:view_cell()
+end
+
+function Preview:export(mode)
+  return export.open_text(export[mode](self), mode)
 end
 
 function Preview:draw()
@@ -1413,6 +1535,7 @@ function Preview:draw()
   self:draw_body()
   self:draw_header()
   self:draw_status()
+  footer.draw(self)
   self:draw_scrollbar()
 end
 
@@ -1424,7 +1547,7 @@ local function command_source_editor()
     view = pane and pane.current_view or nil
   end
   local path = view and view.buffer and path_for_buffer(view.buffer)
-  if view and path and parser.is_supported(path) then return true, view end
+  if view and view:extends(Editor) and parser.is_supported(path) then return true, view end
   return false
 end
 
@@ -1436,22 +1559,27 @@ local function matching_preview(pane, buffer)
   end
 end
 
-local function open_current(editor)
-  local pane = panes.pane_for_view(editor) or panes.active()
-  if not pane then return nil end
-  local existing = matching_preview(pane, editor.buffer)
-  if existing then
-    panes.present(existing, { pane = pane, focus = true })
+local function open_preview(buffer, opts)
+  local pane = panes.find(opts.pane or panes.active())
+  local existing = pane and (not opts.placement or opts.placement == "current") and matching_preview(pane, buffer)
+  if existing and pane.current_view:can_open_view(existing) then
+    panes.present(existing, { pane = pane, focus = opts.focus })
     core.log_quiet("Tabular Data Preview: reused current-Pane Preview")
     return existing
   end
-  return panes.place(function() return Preview(editor.buffer) end, {
-    pane = pane,
-    placement = "current",
-    focus = true,
-    reason = "tabular-data-preview",
-  })
+  return panes.place(function() return Preview(buffer) end, opts)
 end
+
+function Preview.open_file(path, opts)
+  if not parser.is_supported(path) then return nil end
+  local buffer = core.open_buffer(path, { background = true })
+  if not (buffer and buffer.abs_filename) then return nil end
+  return open_preview(buffer, opts)
+end
+
+command.add(parser.is_supported, {
+  ["tabular_data:open_file"] = function(path) return core.open_file(path, { as_table = true }) end,
+})
 
 local function open_to_side(editor)
   local source_pane = panes.pane_for_view(editor) or panes.active()
@@ -1466,7 +1594,7 @@ local function open_to_side(editor)
       end
     end
   end
-  return panes.place(function() return Preview(editor.buffer) end, {
+  return open_preview(editor.buffer, {
     pane = source_pane,
     placement = "split",
     direction = "right",
@@ -1476,7 +1604,9 @@ local function open_to_side(editor)
 end
 
 command.add(command_source_editor, {
-  ["tabular_data:open_preview"] = command.palette(open_current, {
+  ["tabular_data:open_preview"] = command.palette(function(editor)
+    return open_preview(editor.buffer, { pane = panes.pane_for_view(editor), focus = true, reason = "tabular-data-preview" })
+  end, {
     keywords = { "csv", "tsv", "psv", "ssv", "table", "data" },
     opens_view = true,
   }),
@@ -1484,6 +1614,51 @@ command.add(command_source_editor, {
     keywords = { "csv", "tsv", "psv", "ssv", "table", "split", "side" },
     opens_view = true,
   }),
+})
+
+-- Filters use the source values. Do not offer a filter on an uncommitted SQL edit.
+command.add(function()
+  local view = core.active_view
+  if not (view and view:extends(Preview)) then return false end
+  local r1, c1, r2, c2 = view:selection_bounds()
+  if not r1 or r1 ~= r2 or c1 ~= c2 then return false end
+  local value = view:cell_value(r1, c1)
+  return value == view:source_row(r1).cells[c1], view, c1, value
+end, {
+  ["tabular_data:filter_by_value"] = function(view, column, value)
+    view.filters[column] = { [value] = true }
+    view:rebuild_display_rows("filter-by-value")
+  end,
+})
+
+command.add(function(delimiter)
+  local view = core.active_view
+  return view and view:is(Preview) and separators[delimiter] ~= nil, view, delimiter
+end, {
+  ["tabular_data:set_delimiter"] = function(view, delimiter) view:set_format(delimiter, view.header) end,
+})
+
+command.add(function()
+  local view = core.active_view
+  return view and view:is(Preview), view
+end, {
+  ["tabular_data:toggle_header"] = function(view) view:set_format(view.delimiter, not view.header) end,
+  ["tabular_data:show_source"] = function(view) return view:show_source() end,
+})
+
+command.add(function()
+  local view = core.active_view
+  return view and view:extends(Preview) and view:focus_cell() ~= nil, view
+end, {
+  ["tabular_data:view_cell"] = function(view) return view:view_cell() end,
+})
+
+command.add(function()
+  local view = core.active_view
+  return view and view:extends(Preview) and view.model and view.model.column_count > 0, view
+end, {
+  ["tabular_data:view_as_csv"] = function(view) return view:export("csv") end,
+  ["tabular_data:view_as_json"] = function(view) return view:export("json") end,
 })
 
 command.add(Preview, {

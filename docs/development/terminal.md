@@ -36,6 +36,8 @@ A link shows the hand cursor, the hover background and its target, as in the Ter
 
 In both Views, clicking a local file link shows its actions. `core.file_link_menu` builds them, and Markdown links to files use the same menu. Text files with a recognized type or target line offer **Open in Anvil**. For HTML, the default app comes first unless the link specifies a line. Windows supplies the app name for the file extension. **Choose an app…** opens the Windows app chooser if no name is available. Known executable and script types have no external open action. **Show in OS File Explorer** selects the file in its folder.
 
+Links to CSV, TSV, PSV and SSV files offer [Open as Table](editing.md#tabular-data-preview) first. Links to a line or heading keep their text destination.
+
 A local folder link offers **Open in Anvil File Tree** and **Open in OS File Explorer**. Both show the folder contents. A supported local image still opens directly in the Image Overlay. Right-click its file link for the other actions. In a live Terminal, right-click still copies an existing selection first. Web links, Machine paths, and keyboard navigation retain their direct actions.
 
 Remote POI Navigation uses only the file locations. Run `ui/terminal.lua` and `runtime/terminal_native.lua` after changes.
