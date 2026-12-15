@@ -34,8 +34,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 
-// Follows the Followed Sessions while the app is in the background. Each one has an ongoing notification with what home
-// shows for it, and an alert when Pi finishes, fails or asks, once that outcome held for `SETTLE_GRACE`. The first
+// Follows the Followed Sessions while the app is in the background. Each one has one ongoing notification with what home
+// shows for it. When Pi finishes, fails or asks, and that outcome held for `SETTLE_GRACE`, the notification becomes an
+// alert with Pi's answer, error or question, until the user sees the session or a new run starts. The first
 // session's notification is the service's own. The service runs while any session is followed. For each Project with a
 // Followed Session, it waits for changes of the Project's session list (`terminal.list` with `wait`).
 class FollowService : Service() {
@@ -44,8 +45,9 @@ class FollowService : Service() {
     private lateinit var manager: NotificationManagerCompat
     private lateinit var wake: PowerManager.WakeLock
     private var running = false
-    // By Follow key: the last listed Terminal, the settle of its outcome, its timer and its shown notification.
+    // By Follow key: the last listed Terminal, the settle of its outcome, its timer, its alert and its shown notification.
     private val sessions = HashMap<String, Terminal>()
+    private val alerts = HashMap<String, Alert>()
     private val settles = HashMap<String, Settle>()
     private val timers = HashMap<String, Job>()
     private val shown = HashMap<String, String>()
@@ -110,7 +112,7 @@ class FollowService : Service() {
         }
         val keys = follows.map { it.key }.toSet()
         for (key in settles.keys - keys) {
-            settles.remove(key); sessions.remove(key); timers.remove(key)?.cancel()
+            settles.remove(key); sessions.remove(key); alerts.remove(key); timers.remove(key)?.cancel()
             if (shown.remove(key) != null && key != primary) manager.cancel(key, ROW)
         }
         for (follow in follows) if (follow.key !in settles) settles[follow.key] = Settle(follow.told)
@@ -169,9 +171,9 @@ class FollowService : Service() {
         val settle = settles[key] ?: return
         val follow = swarm.follows.firstOrNull { it.key == key } ?: return
         val outcome = terminal.outcome()
-        if (terminal.working) manager.cancel(key, ALERT)
-        if (swarm.foreground && swarm.viewing == key) {
-            manager.cancel(key, ALERT)
+        val viewing = swarm.foreground && swarm.viewing == key
+        if ((terminal.working || viewing) && alerts.remove(key) != null) render()
+        if (viewing) {
             settle.seen(outcome)
         } else settle.update(SystemClock.elapsedRealtime(), outcome)?.let { alert(follow, terminal, it) }
         if (settle.told != follow.told) swarm.told(key, settle.told)
@@ -195,26 +197,15 @@ class FollowService : Service() {
             wake.acquire(15_000)
             try { withTimeoutOrNull(8000) { lastAnswer(link, follow) } } finally { if (timers.isEmpty() && wake.isHeld) wake.release() }
         } else null
-        // A new run started while the answer loaded.
-        if (sessions[follow.key]?.working == true) return@launch
-        val text = when (outcome.state) {
+        // A new run started, the user opened the session, or the session stopped being followed while the answer loaded.
+        if (sessions[follow.key]?.working != false || follow.key !in settles || (swarm.foreground && swarm.viewing == follow.key))
+            return@launch
+        alerts[follow.key] = Alert(when (outcome.state) {
             "blocked" -> if (terminal.agentMessage.isBlank()) "Needs you" else "Needs you: ${terminal.agentMessage}"
             "error" -> if (terminal.agentMessage.isBlank()) "Error" else "Error: ${terminal.agentMessage}"
             else -> answer ?: "Done"
-        }
-        val notification = NotificationCompat.Builder(this@FollowService, ALERTS)
-            .setSmallIcon(R.drawable.agent_pi)
-            .setContentTitle(terminal.displayTitle)
-            .setContentText(text)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
-            .setSubText(projectName(follow.project))
-            .setLargeIcon(mark(terminal))
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setCategory(NotificationCompat.CATEGORY_STATUS)
-            .setAutoCancel(true)
-            .setContentIntent(open(follow))
-            .build()
-        post(follow.key, ALERT, notification)
+        })
+        render()
     }
 
     private suspend fun lastAnswer(link: MachineLink, follow: Follow): String? = try {
@@ -250,11 +241,12 @@ class FollowService : Service() {
             }
             for (follow in follows) {
                 val notification = row(follow)
-                val content = notification.extras.let { "${it.get(Notification.EXTRA_TITLE)}|${it.get(Notification.EXTRA_TEXT)}|" +
+                val content = notification.extras.let { "${notification.channelId}|${it.get(Notification.EXTRA_TITLE)}|${it.get(Notification.EXTRA_TEXT)}|" +
                     "${it.get(Notification.EXTRA_SUB_TEXT)}|${notification.`when`}|${it.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER)}|${sessions[follow.key]?.agentModel}" }
                 if (shown[follow.key] == content) continue
                 shown[follow.key] = content
                 if (follow.key == first.key) promote(notification) else post(follow.key, ROW, notification)
+                alerts[follow.key]?.told = true
             }
         }
     }
@@ -265,10 +257,11 @@ class FollowService : Service() {
     }
 
     // The session's line on home: its title, its step or status and its time, with the Project, or why the Machine
-    // does not answer.
+    // does not answer. With an alert, its text replaces the status, and its first post alerts the user.
     private fun row(follow: Follow): Notification {
         val terminal = sessions[follow.key]
-        val status = terminal?.status()?.first.orEmpty()
+        val alert = alerts[follow.key]
+        val status = alert?.text ?: terminal?.status()?.first.orEmpty()
         val link = swarm.links.firstOrNull { it.record.machine == follow.machine }
         val place = when (val state = link?.state) {
             LinkState.Online, null -> projectName(follow.project)
@@ -276,7 +269,7 @@ class FollowService : Service() {
             is LinkState.Offline -> state.reason ?: "Can’t reach ${link?.record?.name}"
         }
         val since = terminal?.let { if (it.agentSince > 0) it.agentSince else it.activity } ?: 0
-        return NotificationCompat.Builder(this, SESSIONS)
+        return NotificationCompat.Builder(this, if (alert != null) ALERTS else SESSIONS)
             .setSmallIcon(R.drawable.agent_pi)
             .setContentTitle(terminal?.displayTitle ?: follow.title)
             .setContentText(status)
@@ -287,8 +280,10 @@ class FollowService : Service() {
             .setWhen(since * 1000)
             .setUsesChronometer(terminal?.working == true && since > 0)
             .setOngoing(true)
-            .setOnlyAlertOnce(true)
-            .setSilent(true)
+            .setOnlyAlertOnce(alert?.told != false)
+            .setSilent(alert == null)
+            .setPriority(if (alert != null) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_LOW)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setContentIntent(open(follow))
             .setDeleteIntent(PendingIntent.getBroadcast(this, 0,
@@ -320,7 +315,6 @@ class FollowService : Service() {
         private const val ALERTS = "alerts"
         private const val SERVICE = 1
         private const val ROW = 2
-        private const val ALERT = 3
 
         fun channels(context: Context) {
             val manager = NotificationManagerCompat.from(context)
@@ -340,6 +334,9 @@ class FollowService : Service() {
         }
     }
 }
+
+// Pi's answer, error or question for a session's notification. `told` is true once the notification alerted.
+private class Alert(val text: String, var told: Boolean = false)
 
 fun Follow.uri(): Uri = Uri.Builder().scheme("anvil").authority("follow").appendPath(machine).appendPath(project)
     .appendPath(terminal).build()

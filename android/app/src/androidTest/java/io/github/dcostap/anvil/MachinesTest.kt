@@ -1333,13 +1333,20 @@ class MachinesTest {
             Thread.sleep(9000)
             assertEquals(listOf("Plant roses: bash: water"), shown())
             reply(last, list(4, "done", now))
+            val after = request("terminal.list")
+            // The session's own notification becomes the alert: there is no second one.
             rule.waitUntil(30_000) { "Plant roses: The roses are planted." in shown() }
-            org.junit.Assert.assertTrue(shown().toString(), "Plant roses: Done" in shown())
+            assertEquals(listOf("Plant roses: The roses are planted."), shown())
+            assertEquals("alerts", notifications.activeNotifications.single().notification.channelId)
+            // A new run turns it back into the quiet line.
+            reply(after, list(5, "working", now, "bash: rake"))
+            rule.waitUntil(10_000) { shown() == listOf("Plant roses: bash: rake") }
+            assertEquals("sessions", notifications.activeNotifications.single().notification.channelId)
         } finally {
             rule.onNodeWithText("π - Plant roses").performTouchInput { longClick() }
             rule.onNodeWithText("Stop notifying").performClick()
         }
-        rule.waitUntil(10_000) { "Plant roses: Done" !in shown() }
+        rule.waitUntil(10_000) { shown().none { it.startsWith("Plant roses") } }
         notifications.cancelAll()
     }
 
