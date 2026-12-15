@@ -95,7 +95,10 @@ module.exports = function (pi) {
   // The work that each source waits for, while no run is active.
   const waiting = new Map();
   let running = false;
-  const waitingStep = () => waiting.size ? `Waiting for ${[...waiting.values()].join(", ")}` : null;
+  // A compaction runs inside a run, as an automatic one does, or alone, as /compact does.
+  let compacting = false;
+  const waitingStep = () => compacting ? "Compacting"
+    : waiting.size ? `Waiting for ${[...waiting.values()].join(", ")}` : null;
   if (pi.events && typeof pi.events.on === "function") pi.events.on("anvil:agent-waiting", (event) => {
     try {
       if (stopped || !event || typeof event.source !== "string") return;
@@ -107,10 +110,17 @@ module.exports = function (pi) {
   on("agent_start", () => { running = true; });
   on("turn_start", () => { running = true; });
   on("agent_end", () => { running = false; tools.clear(); report(waitingStep()); });
+  on("session_before_compact", () => { compacting = true; report("Compacting"); });
+  const compacted = () => {
+    compacting = false;
+    report(running ? newestTool() || "Waiting for the model" : waitingStep());
+  };
+  on("session_compact", compacted);
+  on("session_compact_failed", compacted);
   // Work that continues after the session ends, such as a session move, keeps its step until the next session.
   on("session_shutdown", () => {
     process.stdin.off("resume", writeModel);
-    tools.clear(); if (!waiting.size) report(null); reportModel(null);
+    tools.clear(); compacting = false; if (!waiting.size) report(null); reportModel(null);
     stopped = true;
   });
 };

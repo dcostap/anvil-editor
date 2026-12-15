@@ -137,4 +137,16 @@ test("the Pi step names work that starts the next turn", (t) => {
   assert.deepEqual(steps, ["Waiting for the session move", null], "The next session kept the old step");
   events.emit("anvil:agent-waiting", { source: "move-session", waiting: null });
   assert.equal(steps.length, 2, "The ended session still reports");
+
+  // A compaction is work: /compact while Pi is idle, and an automatic compaction inside a run.
+  steps.length = 0;
+  fire("session_before_compact", { reason: "manual" });
+  fire("session_compact", { reason: "manual" });
+  assert.deepEqual(steps, ["Compacting", null], "/compact did not show as work");
+  steps.length = 0;
+  fire("agent_start");
+  fire("session_before_compact", { reason: "threshold" });
+  fire("session_compact_failed", { reason: "threshold", errorMessage: "failed" });
+  assert.deepEqual(steps, ["Compacting", "Waiting for the model"], "The run lost its step after the compaction");
+  fire("agent_end");
 });
