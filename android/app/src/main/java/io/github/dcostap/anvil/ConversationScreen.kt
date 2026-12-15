@@ -32,6 +32,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -523,6 +524,9 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
                     } else "Dismiss" to { actionError = null })
             }
             Composer(field, link.attachments(terminal.id), commands, connecting = connecting,
+                transcribing = link.transcribing, cancelTranscription = link::cancelTranscription,
+                transcribe = if (online && link.level == "full" && "audio.transcribe" in link.features)
+                    { file -> actionError = null; link.transcribe(Swarm.of(context), terminal.id, file) { actionError = it } } else null,
                 working = working, stopping = stopping, canStop = link.level == "full" && online,
                 canAttach = "files.put_temp" in link.features || link.features.isEmpty(), setup = setup, choose = { afterKeyboard { choosing = true } },
                 context = piContext, openContext = { afterKeyboard { contextOpen = true } },
@@ -704,6 +708,7 @@ private fun Frost(behind: GraphicsLayer, modifier: Modifier) {
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun Composer(field: TextFieldState, attachments: List<Attachment>, commands: List<PiCommand>, connecting: Boolean, working: Boolean,
+    transcribing: String?, transcribe: ((Attachment) -> Unit)?, cancelTranscription: () -> Unit,
     stopping: Boolean, canStop: Boolean, canAttach: Boolean, setup: PiSetup?, choose: () -> Unit, context: PiContext?,
     openContext: () -> Unit, paste: (List<Uri>) -> Unit, camera: () -> Unit, photos: () -> Unit, files: () -> Unit, open: (Attachment) -> Unit, remove: (Attachment) -> Unit,
     pick: (PiCommand) -> Unit, send: () -> Unit, stop: () -> Unit) {
@@ -732,9 +737,15 @@ private fun Composer(field: TextFieldState, attachments: List<Attachment>, comma
                 }
             }
         }
-        if (attachments.isNotEmpty()) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+        val other = attachments.filterNot { it.audio }
+        if (other.isNotEmpty()) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
             .padding(start = 12.dp, end = 12.dp, top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            for (file in attachments) key(file.id) { AttachmentTile(file, { open(file) }) { remove(file) } }
+            for (file in other) key(file.id) { AttachmentTile(file, { open(file) }) { remove(file) } }
+        }
+        if (other.size < attachments.size) Column(Modifier.heightIn(max = 148.dp).verticalScroll(rememberScrollState())) {
+            for (file in attachments) if (file.audio) key(file.id) {
+                AudioAttachment(file, transcribing, transcribe, cancelTranscription) { remove(file) }
+            }
         }
         TextField(field, Modifier.fillMaxWidth().contentReceiver { content ->
                 if (!canAttach || !content.hasMediaType(MediaType.Image)) return@contentReceiver content
@@ -747,10 +758,11 @@ private fun Composer(field: TextFieldState, attachments: List<Attachment>, comma
                 disabledContainerColor = Color.Transparent, focusedIndicatorColor = Color.Transparent,
                 unfocusedIndicatorColor = Color.Transparent, disabledIndicatorColor = Color.Transparent))
         Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (canAttach || commands.isNotEmpty()) AttachMenu(canAttach, camera, photos, files, commands, pick)
+            if (canAttach || commands.isNotEmpty()) AttachMenu(canAttach, camera, photos, files, { paste(listOf(it)) }, commands, pick)
             Box(Modifier.weight(1f)) { setup?.let { ModelChip(it, open = choose) } }
             context?.let { ContextMeter(it, Modifier.padding(end = 4.dp), open = openContext) }
-            val active = canSend || stops
+            RecordButton()
+            val active = (canSend && attachments.none { it.id == transcribing }) || stops
             val fill by animateColorAsState(if (active) colors.primary else colors.onSurface.copy(alpha = 0.08f), tween(160), label = "fill")
             val ink by animateColorAsState(if (active) colors.onPrimary else colors.onSurface.copy(alpha = 0.38f), tween(160), label = "ink")
             Box(Modifier.size(40.dp).clip(CircleShape).background(fill)
@@ -802,11 +814,13 @@ fun FileChip(name: String, modifier: Modifier = Modifier) {
 // commands, each with its description. The menu does not take focus, so the keyboard stays open and the draft keeps
 // its cursor. A tap outside the menu closes it and also reaches what is under it.
 @Composable
-private fun AttachMenu(canAttach: Boolean, camera: () -> Unit, photos: () -> Unit, files: () -> Unit, commands: List<PiCommand>,
+private fun AttachMenu(canAttach: Boolean, camera: () -> Unit, photos: () -> Unit, files: () -> Unit, recording: (Uri) -> Unit, commands: List<PiCommand>,
     pick: (PiCommand) -> Unit) {
     val colors = MaterialTheme.colorScheme
     var open by remember { mutableStateOf(false) }
     var listing by remember { mutableStateOf(false) }
+    var picker by remember { mutableStateOf(false) }
+    if (picker) RecordingsSheet({ picker = false }, recording)
     val close = { open = false; listing = false }
     // Back reaches the activity, because the menu does not take focus.
     BackHandler(open, close)
@@ -828,6 +842,11 @@ private fun AttachMenu(canAttach: Boolean, camera: () -> Unit, photos: () -> Uni
                     Triple("Photos", R.drawable.ic_image, photos), Triple("Files", R.drawable.ic_file, files))) {
                     DropdownMenuItem({ Text(label) }, { close(); act() }, Modifier.widthIn(min = 180.dp),
                         leadingIcon = { Icon(painterResource(icon), null, Modifier.size(22.dp)) })
+                }
+                if (canAttach) {
+                    DropdownMenuItem({ Text("Recordings") }, { close(); picker = true },
+                        leadingIcon = { Icon(painterResource(R.drawable.ic_mic), null, Modifier.size(22.dp)) })
+                    RecentRecording { close(); recording(it) }
                 }
                 if (commands.isNotEmpty()) DropdownMenuItem({ Text("Commands") }, { listing = true }, Modifier.widthIn(min = 180.dp),
                     leadingIcon = { Icon(painterResource(R.drawable.ic_slash), null, Modifier.size(22.dp)) })
@@ -873,7 +892,7 @@ private fun Footer(block: Prose) {
 // Returns the text without those lines, and the file names.
 private fun splitAttachments(text: String): Pair<String, List<String>> {
     val names = mutableListOf<String>()
-    val kept = text.lines().filter { line -> PASTE.find(line.trim())?.let { names += it.groupValues[1] } == null }
+    val kept = text.lines().filter { line -> attachmentName(line.trim())?.let { names += it } == null }
     return kept.joinToString("\n").trim() to names
 }
 

@@ -69,9 +69,13 @@ import kotlin.math.roundToInt
 
 // A file that goes with a message. The Machine keeps a copy in its temporary folder (`files.put_temp`), and the
 // message names its path, as a pasted file does in a desktop Terminal on a Machine. Images are scaled first.
+private val audioFormats = setOf("wav", "mp3", "m4a", "ogg", "webm")
+fun String.isAudioFile() = substringAfterLast('.', "").lowercase() in audioFormats
+
 class Attachment(val id: String, val name: String, val mime: String, val readBytes: () -> ByteArray) {
     constructor(id: String, name: String, mime: String, bytes: ByteArray) : this(id, name, mime, { bytes })
     val image: Boolean get() = mime.startsWith("image/")
+    val audio: Boolean get() = name.isAudioFile() && !mime.startsWith("video/")
 }
 
 // The Machine takes files up to 16 MiB. A photo shrinks to this long side, which models read well.

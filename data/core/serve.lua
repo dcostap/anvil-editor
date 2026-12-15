@@ -55,7 +55,7 @@ local FULL_CONTROL = {["projects.add"] = true, ["files.transfer"] = true, ["layo
   ["pi.image"] = true, ["pi.compact"] = true, ["sharing.set"] = true, ["external.register"] = true, ["external.post"] = true, ["chat.read"] = true,
   ["chat.recipients"] = true, ["chat.send"] = true, ["chat.reply"] = true, ["ports.open"] = true, ["ports.read"] = true,
   ["ports.write"] = true, ["ports.close"] = true, ["work.set"] = true, ["exec.start"] = true, ["exec.read"] = true,
-  ["exec.cancel"] = true}
+  ["exec.cancel"] = true, ["audio.attach"] = true, ["audio.transcribe"] = true, ["audio.cancel"] = true}
 -- Tailscale Serve and other forwarders need a port that stays the same across restarts.
 local DEFAULT_PORT, OWNER_CHECK_SECONDS = 7690, 1
 if PLATFORM == "Windows" then
@@ -1016,6 +1016,11 @@ local function start(listed)
     dialed = function(machine_id) return reverse ~= nil and reverse.dialed(machine_id) end}
   for _, module in ipairs(SERVICES) do
     for name, method in pairs(require(module).new(service_context)) do services[name] = method end
+  end
+  for name, method in pairs(require("core.serve_audio").new {
+    features = FEATURES, reply = reply, fail = fail, put_temp = put_temp, on_close = service_context.on_close,
+  }) do
+    FEATURES[#FEATURES + 1], services[name] = name, method
   end
   reverse = require("core.serve_reverse").new({server = server, reply = reply, fail = fail, log = log,
     find_device = find_device, save_devices = save_devices, add_client = add_reverse_client,

@@ -215,6 +215,48 @@ class MachineLink(
         staged[terminal] = attachments(terminal) + attachment
     }
 
+    var transcribing by mutableStateOf<String?>(null)
+        private set
+    private var transcriptionToken: String? = null
+
+    fun cancelTranscription() {
+        val token = transcriptionToken ?: return
+        transcriptionToken = null
+        if ("audio.cancel" in features) scope.launch {
+            try { request("audio.cancel", JSONObject().put("token", token)) }
+            catch (_: MachineError) { /* A disconnect also cancels the worker. */ }
+        }
+    }
+
+    // Keep the job with the draft, not the current screen. Never submit the result to Pi.
+    fun transcribe(swarm: Swarm, terminal: String, file: Attachment, failed: (String) -> Unit) {
+        if (transcribing != null) return
+        val token = UUID.randomUUID().toString()
+        transcriptionToken = token
+        transcribing = file.id
+        scope.launch {
+            swarm.hold(this@MachineLink)
+            try {
+                val bytes = withContext(Dispatchers.IO) { file.readBytes() }
+                if (transcriptionToken == null) return@launch
+                val text = call("audio.transcribe", JSONObject().put("token", token), bytes).bytes.decodeToString().trim()
+                if (transcriptionToken == null) return@launch
+                if (text.isEmpty()) throw AttachmentError("No speech detected")
+                if (attachments(terminal).none { it.id == file.id }) return@launch
+                transcriptionToken = null
+                edit(terminal, listOf(draft(terminal), text).filter { it.isNotBlank() }.joinToString("\n\n"))
+                replace(terminal, file.id, null)
+                if (!swarm.foreground) flushDrafts()
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { if (transcriptionToken != null) failed(e.message ?: "Cannot transcribe the recording") }
+            finally {
+                transcriptionToken = null
+                transcribing = null
+                swarm.release(this@MachineLink)
+            }
+        }
+    }
+
     // Puts messages that did not reach Pi back in the composer, before the draft, with their attachments.
     private fun giveBack(terminal: String, text: String, files: List<Attachment>) {
         if (text.isNotEmpty()) edit(terminal, listOf(text, draft(terminal)).filter { it.isNotEmpty() }.joinToString("\n\n"))
@@ -236,6 +278,7 @@ class MachineLink(
 
     // Puts `attachment` in place of the attachment with its ID, such as after an edit, or removes it without one.
     fun replace(terminal: String, id: String, attachment: Attachment?) {
+        if (transcribing == id) cancelTranscription()
         val next = attachments(terminal).mapNotNull { if (it.id == id) attachment else it }
         if (next.isEmpty()) staged.remove(terminal) else staged[terminal] = next
     }
@@ -350,6 +393,24 @@ class MachineLink(
         }
     }
 
+    private suspend fun upload(file: Attachment): String {
+        val bytes = withContext(Dispatchers.IO) { file.readBytes() }
+        val audio = file.audio && "audio.input" in features
+        if (audio && bytes.size > 15 * 1024 * 1024) throw MachineError("too_large", "Audio must not exceed 15 MiB")
+        val params = JSONObject().put("name", file.name)
+        if (audio && "audio.attach" in features && file.name.endsWith(".m4a", true)) {
+            try {
+                val path = call("audio.attach", params, bytes).result.getString("path")
+                return "@\"$path\""
+            } catch (e: MachineError) {
+                // Pi can use the original M4A. Never retry a lost reply or an access error.
+                if (e.code != "busy" && e.code != "audio_failed") throw e
+            }
+        }
+        val path = call("files.put_temp", params, bytes).result.getString("path")
+        return if (audio) "@\"$path\"" else path
+    }
+
     // Returns false when the message waits again, because the Machine is not connected.
     private suspend fun deliver(key: Pair<String, String>, id: String): Boolean {
         update(key, id) { it.copy(state = Delivery.Sending) }
@@ -357,9 +418,8 @@ class MachineLink(
             // Each attachment goes to the Machine's temporary folder first, once.
             for (file in outbox(key).firstOrNull { it.id == id }?.attachments.orEmpty()) {
                 if (outbox(key).firstOrNull { it.id == id }?.paths?.containsKey(file.id) != false) continue
-                val bytes = withContext(Dispatchers.IO) { file.readBytes() }
-                val path = call("files.put_temp", JSONObject().put("name", file.name), bytes).result.getString("path")
-                update(key, id) { it.copy(paths = it.paths + (file.id to path)) }
+                val ref = upload(file)
+                update(key, id) { it.copy(paths = it.paths + (file.id to ref)) }
             }
             val message = outbox(key).firstOrNull { it.id == id } ?: return true
             update(key, id) { it.copy(posted = true) }
@@ -734,7 +794,7 @@ class Swarm private constructor(private val context: Context) {
         links.forEach { it.check() }
     }
 
-    // The Machines whose files another app reads now (`MachineFiles`), with the count of open files.
+    // Keep links open for file readers and audio transcriptions, even when no screen shows.
     private val holds = HashMap<MachineLink, Int>()
 
     fun hold(link: MachineLink) = scope.launch { holds[link] = (holds[link] ?: 0) + 1; connect() }

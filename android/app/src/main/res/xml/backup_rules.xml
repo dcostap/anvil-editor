@@ -2,10 +2,12 @@
 <!-- Android 12 and later. The device tokens use a Keystore key that a backup does not carry. Draft attachments can be large. -->
 <data-extraction-rules>
     <cloud-backup>
+        <exclude domain="file" path="recordings/" />
         <exclude domain="file" path="machines.json" />
         <exclude domain="file" path="drafts/" />
     </cloud-backup>
     <device-transfer>
+        <exclude domain="file" path="recordings/" />
         <exclude domain="file" path="machines.json" />
         <exclude domain="file" path="drafts/" />
     </device-transfer>

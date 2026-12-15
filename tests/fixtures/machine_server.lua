@@ -10,12 +10,12 @@ function M.discovery_path(user)
 end
 
 -- Starts the server process and does not wait. Tests take any free port, not the default port.
-function M.spawn(user, args)
+function M.spawn(user, args, env)
   local command = { EXEFILE, "serve", "--port", "0" }
   for _, arg in ipairs(args) do command[#command + 1] = arg end
   return assert(start_process(command, {
     stdin = process.REDIRECT_DISCARD, stdout = process.REDIRECT_DISCARD, stderr = process.REDIRECT_DISCARD,
-    env = { ANVIL_USERDIR = user },
+    env = require("core.common").merge(env or {}, { ANVIL_USERDIR = user }),
   }))
 end
 
@@ -37,11 +37,11 @@ end
 
 -- Returns the server process and its discovery record. The test process is the server's owner,
 -- so the server ends when a test crashes.
-function M.start(user, args)
+function M.start(user, args, env)
   os.remove(M.discovery_path(user))
   local command = { "--owner", tostring(system.get_process_id()) }
   for _, arg in ipairs(args) do command[#command + 1] = arg end
-  local server = M.spawn(user, command)
+  local server = M.spawn(user, command, env)
   return server, M.wait_discovery(user, server)
 end
 

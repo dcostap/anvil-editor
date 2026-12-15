@@ -94,11 +94,23 @@ fun String.withoutImageMarks(): String = lines().filterNot(::isImageMark).joinTo
 
 // A file that this phone or a desktop paste sent: its path in the Machine's paste folder (`files.put_temp`), on its
 // own line. The value is the file name.
-val PASTE = Regex("""^"?(?:[A-Za-z]:)?[\\/].*[\\/]anvil-pastes[\\/][^\\/]+[\\/]([^\\/"]+)"?$""")
+val PASTE = Regex("""^@?"?(?:[A-Za-z]:)?[\\/].*[\\/]anvil-pastes[\\/][^\\/]+[\\/]([^\\/"]+)"?$""")
+private val AUDIO_LABEL = Regex("""^\[Audio: ([^\\/]+) #[a-f0-9]{12}]$""")
+private val MISSING_AUDIO = Regex("""^\[Audio unavailable: ([^\\/]+)]$""")
+fun attachmentName(line: String) = (PASTE.matchEntire(line) ?: AUDIO_LABEL.matchEntire(line))?.groupValues?.get(1)
 
 // A message as the transcript can show it. Pi turns a pasted image path into an image, which shows as "[image]".
 fun comparable(text: String): String = text.replace("\r\n", "\n").lines()
-    .filterNot { isImageMark(it) || PASTE.matches(it.trim()) }.joinToString("\n").replace(Regex("\n{3,}"), "\n\n").trim()
+    .mapNotNull { line ->
+        // Leave an unavailable recording visible as a warning, but match its outbox entry.
+        val name = attachmentName(line.trim()) ?: MISSING_AUDIO.matchEntire(line.trim())?.groupValues?.get(1)
+        when {
+            isImageMark(line) -> null
+            name == null -> line
+            name.isAudioFile() -> name
+            else -> null
+        }
+    }.joinToString("\n").replace(Regex("\n{3,}"), "\n\n").trim()
 
 // Pi's summary of earlier turns as Markdown. Pi lists the files that the turns read and changed in `<read-files>` and
 // `<modified-files>`; they show as lists. Other tags, such as the `<previous-summary>` around an older summary, go.

@@ -129,6 +129,39 @@ test.describe("Machine server", function()
     client.socket:close()
   end)
 
+  test.it("offers only installed audio methods and refuses an empty recording", function(context)
+    local client = connect(context.discovery)
+    local hello = call(client, "hello", {protocol = 1, token = context.discovery.token})
+    local features = {}
+    for _, name in ipairs(hello.result.features) do features[name] = true end
+    for _, name in ipairs({"audio.attach", "audio.transcribe"}) do
+      test.equal(call(client, name, {}).error.code, features[name] and "invalid_request" or "unknown_method")
+    end
+    test.equal(features["audio.cancel"], features["audio.transcribe"])
+    client.socket:close()
+  end)
+
+  test.it("offers Pi audio input independently of the Machine's encoder", function(context)
+    local agent = context.root .. PATHSEP .. "agent"
+    local extension = agent .. PATHSEP .. "extensions" .. PATHSEP .. "audio-input"
+    test.ok(common.mkdirp(extension))
+    local function features()
+      stop_server(context)
+      context.server, context.discovery = machine_server.start(context.user, {context.project}, {PI_CODING_AGENT_DIR = agent, PATH = agent})
+      local client = connect(context.discovery)
+      local hello = call(client, "hello", {protocol = 1, token = context.discovery.token})
+      local listed = {}
+      for _, name in ipairs(hello.result.features) do listed[name] = true end
+      client.socket:close()
+      return listed
+    end
+    test.ok(not features()["audio.input"])
+    write_file(extension .. PATHSEP .. "index.ts", "")
+    local listed = features()
+    test.ok(listed["audio.input"])
+    test.ok(not listed["audio.attach"] and not listed["audio.transcribe"])
+  end)
+
   test.it("reads a Project file after hello with the server's token", function(context)
     local client = connect(context.discovery)
     local hello = call(client, "hello", {protocol = 1, token = context.discovery.token})
@@ -343,6 +376,9 @@ test.describe("Machine server", function()
     local reply = call(client, "files.read", {path = path})
     test.equal(call(client, "files.write", {path = path, base = reply.result.version}).error.code, "forbidden")
     test.equal(call(client, "files.delete", {paths = {path}}).error.code, "forbidden")
+    test.equal(call(client, "audio.transcribe", {}, "audio").error.code, "forbidden")
+    test.equal(call(client, "audio.cancel", {}).error.code, "forbidden")
+    test.equal(call(client, "audio.attach", {}, "audio").error.code, "forbidden")
     test.equal(call(client,"layout.set",{project=context.project,base=0,layout={groups={},active=0}}).error.code,"forbidden")
     test.equal(call(client, "pairing.start", {level = "view"}).error.code, "forbidden")
     client.socket:close()

@@ -563,6 +563,192 @@ class MachinesTest {
         rule.onNode(hasSetTextAction()).assert(hasText("Water the roses\n\nPlant tulips"))
     }
 
+    private fun allowRecording() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        instrumentation.uiAutomation.grantRuntimePermission(context.packageName, android.Manifest.permission.RECORD_AUDIO)
+        if (android.os.Build.VERSION.SDK_INT >= 33)
+            instrumentation.uiAutomation.grantRuntimePermission(context.packageName, android.Manifest.permission.POST_NOTIFICATIONS)
+    }
+
+    @Test
+    fun keepsRecordedAudioWhenTheServiceStopsUnexpectedly() {
+        allowRecording()
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val folder = context.recordings()
+        val previous = folder.listFiles().orEmpty().toSet()
+        try {
+            rule.onNodeWithContentDescription("Record audio").performClick()
+            rule.waitUntil(20000) { (RecordingService.take?.elapsed ?: 0) > 2500 }
+            context.stopService(android.content.Intent(context, RecordingService::class.java))
+            rule.waitUntil(20000) { RecordingService.take == null }
+            val saved = folder.listFiles().orEmpty().filter { it !in previous && it.extension == "m4a" && it.length() > 0 }
+            assertEquals(1, saved.size)
+            val media = android.media.MediaMetadataRetriever()
+            try {
+                media.setDataSource(saved.single().path)
+                assertEquals("yes", media.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO))
+            } finally { media.release() }
+        } finally { folder.listFiles().orEmpty().filterNot { it in previous }.forEach { it.delete() } }
+    }
+
+    @Test
+    fun recordsOfflineAndPlaysTheSavedNotificationInsideAnvil() {
+        allowRecording()
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val folder = context.recordings()
+        val previous = folder.listFiles().orEmpty().toSet()
+        val notifications = context.getSystemService(android.app.NotificationManager::class.java)
+        fun action(title: String) = notifications.activeNotifications.flatMap { it.notification.actions.orEmpty().toList() }
+            .firstOrNull { it.title.toString() == title }
+        try {
+            rule.onNodeWithContentDescription("Record audio").performClick()
+            rule.waitUntil(20000) { rule.onAllNodesWithContentDescription("Pause recording").fetchSemanticsNodes().isNotEmpty() }
+            rule.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.CREATED)
+            rule.waitUntil(20000) { action("Stop") != null && (RecordingService.take?.elapsed ?: 0) > 2500 }
+            action("Stop")!!.actionIntent.send()
+            rule.waitUntil(20000) { action("Play") != null && action("Attach") != null }
+            rule.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
+            action("Play")!!.actionIntent.send()
+            rule.waitUntil(20000) { rule.onAllNodesWithContentDescription("Pause playback").fetchSemanticsNodes().isNotEmpty() }
+            rule.onNodeWithContentDescription("Pause playback").performClick()
+            rule.onNodeWithContentDescription("Recording actions").performClick()
+            rule.onNodeWithText("Delete").performClick()
+            rule.onNodeWithText("Delete").performClick()
+            rule.waitUntil(10000) { folder.listFiles().orEmpty().all { it in previous } }
+        } finally {
+            if (RecordingService.take != null) RecordingService.control(context, RecordingService.STOP)
+            folder.listFiles().orEmpty().filterNot { it in previous }.forEach { it.delete() }
+        }
+    }
+
+    @Test
+    fun recordsAcrossScreensAndTranscribesOnlyIntoTheDraft() = fakeMachine {
+        allowRecording()
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val folder = java.io.File(context.filesDir, "recordings")
+        val previous = folder.listFiles().orEmpty().toSet()
+        try {
+            openPi(features = "\"terminal.list\",\"files.put_temp\",\"audio.input\",\"audio.attach\",\"audio.transcribe\",\"audio.cancel\"")
+            rule.onNodeWithContentDescription("Record audio").performClick()
+            rule.waitUntil(10000) { rule.onAllNodesWithContentDescription("Pause recording").fetchSemanticsNodes().isNotEmpty() }
+            rule.onNodeWithContentDescription("Back").performClick()
+            rule.waitUntil(10000) { rule.onAllNodes(hasText("π - Plant roses")).fetchSemanticsNodes().isNotEmpty() }
+            rule.onNodeWithContentDescription("Pause recording").performClick()
+            val notifications = context.getSystemService(android.app.NotificationManager::class.java)
+            fun action(title: String) = notifications.activeNotifications.flatMap { it.notification.actions.orEmpty().toList() }
+                .firstOrNull { it.title.toString() == title }
+            rule.waitUntil(10000) { action("Resume") != null }
+            action("Resume")!!.actionIntent.send()
+            rule.waitUntil(10000) { action("Pause") != null }
+            action("Stop")!!.actionIntent.send()
+            rule.waitUntil(10000) { RecordingService.take == null && folder.listFiles().orEmpty().any { it !in previous && it.extension == "m4a" } }
+            rule.onNodeWithText("π - Plant roses").performClick()
+            rule.onNodeWithContentDescription("Attach").performClick()
+            rule.onNodeWithText("Recordings").performClick()
+            rule.waitUntil(10000) { rule.onAllNodes(hasText("Just now")).fetchSemanticsNodes().isNotEmpty() }
+            rule.onNodeWithText("Just now").performClick()
+            rule.waitUntil(10000) { rule.onAllNodesWithContentDescription("Audio actions").fetchSemanticsNodes().isNotEmpty() }
+            rule.onNodeWithContentDescription("Audio actions").performClick()
+            rule.onNodeWithText("Transcribe").performClick()
+            val first = request("audio.transcribe")
+            val token = params.getString("token")
+            rule.onNodeWithContentDescription("Cancel transcription").performClick()
+            val cancel = request("audio.cancel")
+            assertEquals(token, params.getString("token"))
+            fail(first, "cancelled", "Audio processing stopped")
+            reply(cancel, "{}")
+            rule.waitUntil(10000) { rule.onAllNodesWithContentDescription("Cancel transcription").fetchSemanticsNodes().isEmpty() }
+            rule.onNodeWithContentDescription("Audio actions").performClick()
+            rule.onNodeWithText("Transcribe").performClick()
+            fail(request("audio.transcribe"), "audio_failed", "Cannot decode audio")
+            rule.waitUntil(10000) { rule.onAllNodes(hasText("Cannot decode audio")).fetchSemanticsNodes().isNotEmpty() }
+            rule.onNodeWithContentDescription("Audio actions").performClick()
+            rule.onNodeWithText("Transcribe").performClick()
+            val job = request("audio.transcribe")
+            rule.onNode(hasSetTextAction()).performTextReplacement("Keep this")
+            reply(job, "{}", "Buenos días")
+            rule.waitUntil(10000) { rule.onAllNodes(hasText("Keep this\n\nBuenos días")).fetchSemanticsNodes().isNotEmpty() }
+            rule.onNodeWithContentDescription("Audio actions").assertDoesNotExist()
+            rule.onNodeWithContentDescription("Attach").performClick()
+            rule.onNodeWithText("Just now").performClick()
+            rule.waitUntil(10000) { rule.onAllNodesWithContentDescription("Audio actions").fetchSemanticsNodes().isNotEmpty() }
+            tapSend()
+            reply(request("audio.attach"), """{"path":"/tmp/anvil-pastes/a/voice.mp3"}""")
+            val send = request("chat.send")
+            assertEquals("Keep this\n\nBuenos días\n\n@\"/tmp/anvil-pastes/a/voice.mp3\"", params.getString("text"))
+            reply(send, "{}")
+        } finally { folder.listFiles().orEmpty().filterNot { it in previous }.forEach { it.delete() } }
+    }
+
+    @Test
+    fun keepsTheMachineUntilTheBackgroundTranscriptReachesTheDraft() = fakeMachine {
+        openPi(features = "\"terminal.list\",\"files.put_temp\",\"audio.transcribe\"")
+        val swarm = Swarm.of(InstrumentationRegistry.getInstrumentation().targetContext)
+        val link = swarm.links.first()
+        rule.runOnIdle { link.attach("t1", Attachment("voice", "note.wav", "audio/wav", byteArrayOf(1, 2))) }
+        rule.onNodeWithContentDescription("Audio actions").performClick()
+        rule.onNodeWithText("Transcribe").performClick()
+        val job = request("audio.transcribe")
+        rule.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.CREATED)
+        try {
+            rule.runOnUiThread { swarm.connect(); assertEquals(LinkState.Online, link.state) }
+            reply(job, "{}", "Still here")
+            rule.waitUntil(20000) { link.state != LinkState.Online }
+            rule.runOnUiThread { assertEquals("Still here", link.draft("t1")); assertEquals(0, link.attachments("t1").size) }
+        } finally { rule.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED) }
+    }
+
+    @Test
+    fun sendsNativeAudioWithoutAnEncoder() = fakeMachine {
+        openPi(features = "\"terminal.list\",\"files.put_temp\",\"audio.input\"")
+        val link = Swarm.of(InstrumentationRegistry.getInstrumentation().targetContext).links.first()
+        rule.runOnIdle {
+            link.edit("t1", "Listen")
+            link.attach("t1", Attachment("sound", "talk.mp3", "audio/mpeg", byteArrayOf(1, 2, 3)))
+        }
+        tapSend()
+        reply(request("files.put_temp"), """{"path":"/tmp/anvil-pastes/a/talk.mp3"}""")
+        val send = request("chat.send")
+        assertEquals("Listen\n\n@\"/tmp/anvil-pastes/a/talk.mp3\"", params.getString("text"))
+        reply(send, "{}")
+    }
+
+    @Test
+    fun sendsTheOriginalWhenConversionFailsOrIsBusy() = fakeMachine {
+        openPi(features = "\"terminal.list\",\"files.put_temp\",\"audio.input\",\"audio.attach\"")
+        val link = Swarm.of(InstrumentationRegistry.getInstrumentation().targetContext).links.first()
+        val errors = listOf("busy", "audio_failed")
+        rule.runOnIdle {
+            for (name in errors) link.attach("t1", Attachment(name, "$name.m4a", "audio/mp4", byteArrayOf(1, 2)))
+        }
+        tapSend()
+        for (error in errors) {
+            fail(request("audio.attach"), error, "Cannot convert")
+            val upload = request("files.put_temp")
+            assertEquals("$error.m4a", params.getString("name"))
+            reply(upload, """{"path":"/tmp/anvil-pastes/a/$error.m4a"}""")
+        }
+        val send = request("chat.send")
+        assertEquals(errors.joinToString("\n\n") { "@\"/tmp/anvil-pastes/a/$it.m4a\"" }, params.getString("text"))
+        reply(send, "{}")
+    }
+
+    @Test
+    fun sendsAudioAsAnOrdinaryFileWithoutThePiExtension() = fakeMachine {
+        openPi(features = "\"terminal.list\",\"files.put_temp\"")
+        val link = Swarm.of(InstrumentationRegistry.getInstrumentation().targetContext).links.first()
+        rule.runOnIdle { link.attach("t1", Attachment("sound", "talk.mp3", "audio/mpeg", byteArrayOf(1, 2, 3))) }
+        rule.onNodeWithContentDescription("Audio actions").performClick()
+        rule.onNodeWithText("Transcribe").assertDoesNotExist()
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+        tapSend()
+        reply(request("files.put_temp"), """{"path":"/tmp/anvil-pastes/a/talk.mp3"}""")
+        val send = request("chat.send")
+        assertEquals("/tmp/anvil-pastes/a/talk.mp3", params.getString("text"))
+        reply(send, "{}")
+    }
+
     // Another app shares a note and a photo. The user picks the Pi session, edits the photo and sends. Each file goes to
     // the Machine's temporary folder, and the message names their paths.
     @Test

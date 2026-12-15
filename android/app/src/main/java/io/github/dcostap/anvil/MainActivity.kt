@@ -43,6 +43,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -120,6 +121,7 @@ import androidx.lifecycle.lifecycleScope
 
 class MainActivity : ComponentActivity() {
     private lateinit var swarm: Swarm
+    private var preview by mutableStateOf<java.io.File?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -129,7 +131,14 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) receive(intent)
         setContent {
             MaterialTheme(colorScheme = if (isSystemInDarkTheme()) DarkColors else LightColors) {
-                Companion(swarm)
+                val inset = if (RecordingService.take != null) Modifier.statusBarsPadding() else Modifier
+                Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).then(inset)) {
+                    RecordingBar()
+                    Companion(swarm)
+                }
+                preview?.let { file ->
+                    RecordingsSheet({ preview = null }, { receive(Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, it)) }, preview = file)
+                }
             }
         }
     }
@@ -143,6 +152,14 @@ class MainActivity : ComponentActivity() {
     // A tap on a Followed Session's notification opens its conversation.
     internal fun receive(intent: Intent?) {
         val action = intent?.action
+        if (intent?.component?.className == "$packageName.SavedRecording") {
+            val name = intent.data?.lastPathSegment?.takeIf { it.matches(recordingName) } ?: return
+            val file = java.io.File(recordings(), name)
+            getSystemService(android.app.NotificationManager::class.java).cancel(RecordingService.SAVED)
+            if (action == Intent.ACTION_VIEW) preview = file
+            else receive(Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, audioUri(file)))
+            return
+        }
         if (action == FollowService.ACTION_OPEN) {
             val (machine, project, terminal) = intent.data?.pathSegments?.takeIf { it.size == 3 } ?: return
             swarm.opening = swarm.follows.firstOrNull { it.machine == machine && it.terminal == terminal }
@@ -323,7 +340,7 @@ private fun Companion(swarm: Swarm) {
     }
     // A change of session replaces the conversation in place, without a slide. On a wide screen, the list stays beside it.
     fun keyOf(screen: Screen): Any = if (screen is Screen.Chat) Screen.Chat::class else screen
-    BoxWithConstraints(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
         val width = constraints.maxWidth.toFloat()
         val moved = shift.value
         val below = stack.getOrNull(stack.lastIndex - 1)
@@ -379,6 +396,10 @@ private fun MachinesScreen(swarm: Swarm, folds: List<String>, toggle: (String) -
         containerColor = colors.background,
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = { Column { TopAppBar(expandedHeight = barHeight(), title = { MachineSwitcher(links, shown, { pick(it.record.machine) }, pair) }, actions = {
+            if (selected == null) {
+                RecordingsButton(swarm)
+                RecordButton()
+            }
             if (links.isNotEmpty()) IconButton(onClick = { search(if (query == null) "" else null) }) {
                 Icon(painterResource(R.drawable.ic_search), "Search")
             }
