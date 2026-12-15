@@ -74,33 +74,28 @@ return { run = function(payload, ctx)
     ctx.send { type = "result", payload = { owner = agent_owner(directory, payload.agent_session, payload.except) } }
     return
   end
-  -- A long Snooze can outlast the age limit. Keep its screen until revival, also on the first start after expiry.
-  local snoozes = {}
-  if not payload.id then
-    USERDIR = payload.userdir
-    local saved, err = require("core.storage").load("sidebar", "snoozes")
-    if err or (saved ~= nil and type(saved) ~= "table") then error("Cannot read saved Snoozes") end
-    snoozes = saved or {}
-  end
-  local entries = payload.id and { payload.id .. ".lua" } or system.list_dir(directory) or {}
+  -- End keeps a session for its Workspace indefinitely. Only Close starts the Reopen retention period.
+  local cutoff = os.time() - 30 * 24 * 60 * 60
+  local entries = payload.id and { payload.id .. ".closed" } or system.list_dir(directory) or {}
   local removed = 0
   for _, name in ipairs(entries) do
     if ctx.cancelled() then break end
-    local id = name:match("^([0-9a-f]+)%.lua$")
-    if id and #id == 32 and not snoozes[id] then
+    local id = name:match("^([0-9a-f]+)%.closed$")
+    if id and #id == 32 then
       local mutex = kernel.CreateMutexA(nil, 0, "Local\\AnvilTerminalRecord-" .. id)
       local waited = mutex ~= nil and kernel.WaitForSingleObject(mutex, 5000) or -1
       if waited == 0 or waited == 0x80 then
         -- The host uses this mutex before revival and each record replacement.
-        local path = directory .. name
-        local info = system.get_file_info(path)
-        if info and (payload.id or info.modified < os.time() - 30 * 24 * 60 * 60) then
+        local marker = directory .. name
+        local info = not payload.id and system.get_file_info(marker)
+        if payload.id or (info and info.modified < cutoff) then
+          local path = directory .. id .. ".lua"
           local record = read_record(path, id)
-          if record and dead(record) then
+          if record and dead(record) and os.remove(path) then
             os.remove(directory .. id .. ".snapshot")
             os.remove(directory .. id .. ".agent")
-            os.remove(directory .. id .. ".closed")
-            if os.remove(path) then removed = removed + 1 end
+            os.remove(marker)
+            removed = removed + 1
           end
         end
         kernel.ReleaseMutex(mutex)

@@ -5,7 +5,7 @@ local terminal = require "plugins.terminal"
 local worker_pool = require "core.worker_pool"
 
 test.describe("Terminal Session record cleanup", function()
-  test.it("removes expired dead records, keeps recent and live records, and uses owned paths", function()
+  test.it("expires only closed sessions after 30 days and keeps ended Workspace sessions", function()
     test.skip_if(PLATFORM ~= "Windows", "Windows process identities")
     local ffi = require "ffi"
     ffi.cdef [[
@@ -25,46 +25,69 @@ test.describe("Terminal Session record cleanup", function()
     end
     write(outside, "keep")
     local view = ready(terminal.open { cwd = system.getcwd(), shell = "cmd.exe /D /Q" })
-    local function saved_record()
-      local file = assert(io.open(directory .. view.session_id .. ".lua", "rb"))
-      local text = file:read("*a"); file:close()
-      return assert(load(text, "record", "t", {}))()
+    local function age(path)
+      local file = kernel.CreateFileA(path, 0x100, 7, nil, 3, 0x80, nil)
+      test.ok(file ~= ffi.cast("void *", -1))
+      local ticks = (os.time() - 31 * 86400 + 11644473600) * 10000000
+      local modified = ffi.new("CleanupFileTime[1]")
+      modified[0].low, modified[0].high = ticks % 4294967296, math.floor(ticks / 4294967296)
+      local changed = kernel.SetFileTime(file, nil, nil, modified)
+      kernel.CloseHandle(file)
+      test.ok(changed ~= 0)
     end
-    local live = saved_record()
-    local ids = { string.rep("a", 32), string.rep("b", 32), string.rep("c", 32) }
+    local function cleanup(id)
+      local pool = worker_pool.system()
+      local job = assert(terminal.cleanup_records(id))
+      local deadline = system.get_time() + 30
+      repeat pool:drain(); coroutine.yield(0.01)
+      until pool:status(job).finished_at or system.get_time() >= deadline
+      test.equal(pool:status(job).status, "complete")
+    end
+    local live = directory .. view.session_id
+    local ended = ready(terminal.TerminalView {shell = "cmd.exe /D /Q"})
+    local state, host = ended:get_state(), ended.session:stats().host_pid
+    local restored
+    local ids = { string.rep("a", 32), string.rep("b", 32) }
     local ok, err = pcall(function()
+      write(live .. ".closed", "")
+      age(live .. ".closed")
       for i, id in ipairs(ids) do
         write(directory .. id .. ".snapshot", "owned")
         write(directory .. id .. ".lua", string.format(
           "return {session_id=%q, host_pid=%d, host_creation_time=%q, snapshot_path=%q}",
-          id, i == 3 and live.host_pid or 0x7fffffff,
-          i == 3 and live.host_creation_time or "0000000000000001", outside))
-        if i ~= 2 then
-          local file = kernel.CreateFileA(directory .. id .. ".lua", 0x100, 7, nil, 3, 0x80, nil)
-          test.ok(file ~= ffi.cast("void *", -1))
-          local ticks = (os.time() - 31 * 86400 + 11644473600) * 10000000
-          local modified = ffi.new("CleanupFileTime[1]")
-          modified[0].low, modified[0].high = ticks % 4294967296, math.floor(ticks / 4294967296)
-          test.ok(kernel.SetFileTime(file, nil, nil, modified) ~= 0); kernel.CloseHandle(file)
-        end
+          id, 0x7fffffff, "0000000000000001", outside))
+        write(directory .. id .. ".closed", "")
+        age(directory .. id .. ".lua")
+        if i == 1 then age(directory .. id .. ".closed") end
       end
-      terminal.cleanup_records()
-      local deadline = system.get_time() + 5
-      repeat worker_pool.system():drain(); coroutine.yield(0.01)
-      until not system.get_file_info(directory .. ids[1] .. ".lua") or system.get_time() >= deadline
+      ended:end_session()
+      require("terminal_native").finish_close_commands()
+      local deadline = system.get_time() + 30
+      while system.process_state(host) ~= "ended" and system.get_time() < deadline do coroutine.yield(0.01) end
+      test.equal(system.process_state(host), "ended")
+      age(directory .. state.session_id .. ".lua")
+      cleanup()
+      restored = terminal.from_state(state, nil, "workspace")
+      test.equal(restored.state, "deferred", "cleanup lost an ended Workspace session")
+      test.equal(restored.session_id, state.session_id)
       test.equal(system.get_file_info(directory .. ids[1] .. ".lua"), nil, "expired dead record remained")
       test.equal(system.get_file_info(directory .. ids[1] .. ".snapshot"), nil)
-      test.ok(system.get_file_info(directory .. ids[2] .. ".lua"), "recent dead record was removed")
-      test.ok(system.get_file_info(directory .. ids[3] .. ".lua"), "live record was removed")
+      test.is_nil(system.get_file_info(directory .. ids[1] .. ".closed"))
+      test.ok(system.get_file_info(directory .. ids[2] .. ".lua"), "recently closed record was removed")
+      test.ok(system.get_file_info(live .. ".lua"), "live record was removed")
+      test.ok(system.get_file_info(live .. ".closed"))
       test.ok(system.get_file_info(outside), "record supplied an unowned deletion path")
-      terminal.cleanup_records(ids[2])
-      deadline = system.get_time() + 5
-      repeat worker_pool.system():drain(); coroutine.yield(0.01)
-      until not system.get_file_info(directory .. ids[2] .. ".lua") or system.get_time() >= deadline
+      test.ok(os.remove(directory .. ids[2] .. ".closed"))
+      cleanup(ids[2])
       test.equal(system.get_file_info(directory .. ids[2] .. ".lua"), nil, "explicit dead-session cleanup did not finish")
     end)
+    if restored then restored:on_close() end
+    ended:on_close()
+    os.remove(live .. ".closed")
     view:on_close()
-    for _, id in ipairs(ids) do os.remove(directory .. id .. ".lua"); os.remove(directory .. id .. ".snapshot") end
+    for _, id in ipairs(ids) do
+      os.remove(directory .. id .. ".lua"); os.remove(directory .. id .. ".snapshot"); os.remove(directory .. id .. ".closed")
+    end
     os.remove(outside)
     test.ok(ok, err)
   end)
