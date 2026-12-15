@@ -13,6 +13,7 @@ local View = require "core.view"
 local view_icons = require "core.view_icons"
 local panes = require "core.panes"
 local diff_model = require "plugins.diff.model"
+local worker_pool = require "core.worker_pool"
 local FragmentBuffer = require "plugins.diff.fragment_buffer"
 local UnifiedView = require "plugins.diff.unified_view"
 local diff_notes = require "plugins.diff.notes"
@@ -103,8 +104,6 @@ local element_b = nil
 local element_a_text = nil
 ---@type string?
 local element_b_text = nil
----@type integer
-local diff_updater_idx = 0
 
 local function with_textview_selection(view, fn, ...)
   if view and view.with_selection_state then
@@ -154,8 +153,6 @@ local is_fold_widget_line
 ---@field buffer_view_b core.textview
 ---@field a_changes diff.changes[]
 ---@field b_changes diff.changes[]
----@field a_gaps table<integer,table<integer,integer>>
----@field b_gaps table<integer,table<integer,integer>>
 ---@field compare_type plugins.diffview.view.type
 ---@overload fun(a:string,b:string,ct?:plugins.diffview.view.type,names?:plugins.diffview.view.string_names):plugins.diffview.view
 local DiffView = View:extend()
@@ -488,6 +485,7 @@ local function comparison_rejection(buffers)
   if total_bytes > 48 * 1024 * 1024 or total_lines > 1200000 then
     return "Content is too large for the text Diff View"
   end
+  return nil, total_bytes >= 65536 or total_lines >= 256
 end
 
 function DiffView:assign_request()
@@ -538,8 +536,6 @@ function DiffView:new(a, b, compare_type, names)
   for _, content in ipairs(self.request.contents) do
     if content.kind == "fragment" then retain_registered(content.buffer) end
   end
-  self.comparison_message = comparison_rejection(self.side_buffers)
-
   self.buffer_view_a = TextView(buffer_a, true)
   self.buffer_view_b = TextView(buffer_b, true)
   self.mouse_router = MouseRouter(self, function(owner, x, y)
@@ -571,8 +567,6 @@ function DiffView:new(a, b, compare_type, names)
 
   if not self.request._defer_assignment then self:assign_request() end
 
-  self.a_gaps = {}
-  self.b_gaps = {}
   self.a_changes = {}
   self.b_changes = {}
   self.diff_folds_a = {}
@@ -669,6 +663,7 @@ end
 
 function DiffView:swap_sides()
   if self.disposed then return false end
+  self:clear_comparison()
   self:dispose_integrations()
   self.disposed = false
   self.request.contents[1], self.request.contents[2] = self.request.contents[2], self.request.contents[1]
@@ -713,24 +708,7 @@ end
 ---Return the line counts used by the change summary in the Diff View heading.
 ---@return table|nil
 function DiffView:get_change_stats()
-  if not self.diff_model then return nil end
-  local deleted, inserted, changed = 0, 0, 0
-  for _, change in ipairs(self.a_changes or {}) do
-    if change.tag == "delete" then
-      deleted = deleted + 1
-    elseif change.tag == "modify" then
-      changed = changed + 1
-    end
-  end
-  for _, change in ipairs(self.b_changes or {}) do
-    if change.tag == "insert" then inserted = inserted + 1 end
-  end
-  return {
-    deleted = deleted,
-    inserted = inserted,
-    changed = changed,
-    total = deleted + inserted + changed,
-  }
+  return self.diff_model and self.diff_model.stats
 end
 
 ---Return the display title for one Diff View side.
@@ -743,15 +721,32 @@ function DiffView:get_side_title(index)
   return title_for_content(content or {}, title) or (index == 1 and "Left" or "Right")
 end
 
----Updates the registered differences between current side A and B.
 function DiffView:cancel_diff_update()
   if not self.updater_idx then return end
-  for _, thread in pairs(core.threads) do
-    if thread.diff_viewer == self.updater_idx then
-      thread.cr = coroutine.create(function() end)
-    end
+  if self.diff_job then
+    worker_pool.system():cancel(self.diff_job)
+    self.diff_job = nil
   end
+  core.threads[self.updater_idx] = nil
   self.updater_idx = nil
+end
+
+local function match_lines(view, a, b, mode)
+  local key, result = view.updater_idx
+  local function finish(message)
+    result = message
+    core.wake_thread(key)
+  end
+  local job, err = worker_pool.system():submit {
+    kind = "diff_lines", generation = view.diff_generation,
+    payload = { text = { table.concat(a), table.concat(b) }, mode = mode },
+    on_complete = finish, on_error = finish, on_cancelled = finish,
+  }
+  if not job then return nil, err end
+  view.diff_job = job
+  while not result do coroutine.yield(0.1) end
+  view.diff_job = nil
+  return result.payload, result.error
 end
 
 function DiffView:update_diff(scroll_source)
@@ -761,18 +756,21 @@ function DiffView:update_diff(scroll_source)
     core.log_quiet("Diff View whitespace comparison: %s", whitespace_mode)
   end
   self.diff_whitespace_mode = whitespace_mode
-  self.comparison_message = comparison_rejection(self.side_buffers)
+  local large
+  self.comparison_message, large = comparison_rejection(self.side_buffers)
+  -- The next frame can precede the new comparison. Never lay out old line
+  -- numbers against a shorter Buffer, including the hidden layout.
+  local model = self.diff_model
+  if model and (self.comparison_message or model.a_len ~= #self.side_buffers[1].lines
+      or model.b_len ~= #self.side_buffers[2].lines) then
+    self:clear_comparison()
+  end
+  if scroll_source then self.pending_first_change_reveal = false end
+  self:cancel_diff_update()
   if self.comparison_message then
     self.diff_generation = (self.diff_generation or 0) + 1
-    self:cancel_diff_update()
-    self.a_changes, self.b_changes = {}, {}
-    self.a_gaps, self.b_gaps = {}, {}
-    self.diff_model = nil
     return
   end
-
-  -- stop previous update if still running.
-  self:cancel_diff_update()
 
   local start_time = system.get_time()
   local transition_trace = self.request and self.request.user_data
@@ -780,7 +778,6 @@ function DiffView:update_diff(scroll_source)
   if transition_trace then transition_trace("diff_queued") end
   self.diff_started_at = start_time
   self.diff_loading_visible = false
-  local generation_scroll_source = scroll_source
 
   if config.plugins.diffview.log_times then
     core.log(
@@ -791,36 +788,40 @@ function DiffView:update_diff(scroll_source)
 
   self.diff_generation = (self.diff_generation or 0) + 1
   local generation = self.diff_generation
-  local idx = core.add_thread(function()
+  self.updater_idx = core.add_thread(function()
     if transition_trace then transition_trace("diff_compute_start") end
-    local computing_start = system.get_time()
-    local compute_opts = {
-      whitespace_mode = whitespace_mode,
-      should_yield = function()
-        if system.get_time() - computing_start >= 0.5 then
-          computing_start = system.get_time()
-          return true
-        end
-        return false
-      end,
-    }
-    local model = diff_model.compute(self.buffer_view_a.buffer.lines, self.buffer_view_b.buffer.lines, compute_opts)
-    local projection_started = system.get_time()
-    local projection = UnifiedView.project(model, self.unified_view.base_index, { should_yield = function()
-        if system.get_time() - projection_started >= 0.004 then
-          projection_started = system.get_time()
-          return true
-        end
-        return false
-      end })
+    local a, b = self.side_buffers[1], self.side_buffers[2]
+    local rev_a, rev_b = a.text_revision, b.text_revision
+    local tags, err
+    if large then
+      tags, err = match_lines(self, a.lines, b.lines, whitespace_mode)
+      if not tags then
+        core.log_quiet("Diff View comparison failed: %s", tostring(err))
+        self:clear_comparison()
+        self.comparison_message = "Could not compare text"
+        self.updater_idx = nil
+        core.redraw = true
+        return
+      end
+    end
+    if rev_a ~= a.text_revision or rev_b ~= b.text_revision then return self:update_diff(scroll_source) end
+    local deadline = system.get_time() + 0.004
+    local opts = { whitespace_mode = whitespace_mode, tags = tags, yield_if_needed = function()
+      if system.get_time() >= deadline then
+        coroutine.yield(0)
+        -- Time spent waiting for the next frame is not part of this slice.
+        deadline = system.get_time() + 0.004
+      end
+    end }
+    local model = diff_model.compute(a.lines, b.lines, opts)
+    local projection = UnifiedView.project(model, self.unified_view.base_index, opts)
     if transition_trace then transition_trace("diff_compute_complete") end
     if self.disposed or generation ~= self.diff_generation then return end
+    if rev_a ~= a.text_revision or rev_b ~= b.text_revision then return self:update_diff(scroll_source) end
 
     if self.diff_equal_blocks and self.diff_fold_identity_counts then self:save_diff_fold_state() end
     self.expanded_diff_folds = {}
     self.diff_model = model
-    self.a_gaps = model.a_gaps
-    self.b_gaps = model.b_gaps
     self.a_changes = model.a_changes
     self.b_changes = model.b_changes
     self.diff_equal_blocks = model.equal_blocks
@@ -831,8 +832,9 @@ function DiffView:update_diff(scroll_source)
     if transition_trace then transition_trace("diff_layout_complete") end
 
     self.updater_idx = nil
+    core.redraw = true
 
-    local scroll_view = generation_scroll_source
+    local scroll_view = scroll_source
     if scroll_view ~= self.buffer_view_a and scroll_view ~= self.buffer_view_b then
       local active_view = core.active_view
       if active_view == self.buffer_view_a or active_view == self.buffer_view_b then
@@ -850,10 +852,6 @@ function DiffView:update_diff(scroll_source)
       )
     end
   end)
-
-  core.threads[idx].diff_viewer = diff_updater_idx
-  self.updater_idx = diff_updater_idx
-  diff_updater_idx = diff_updater_idx + 1
 end
 
 ---The index of the Diff Side that holds a Diff Note.
@@ -1054,18 +1052,19 @@ local function line_for_visual_row(buffer_view, row)
   return common.clamp(line or 1, 1, #buffer_view.buffer.lines)
 end
 
-local function install_core_gap_rows_for_textview(buffer_view, gaps)
-  if not buffer_view or not buffer_view.add_visual_row_provider then return end
-  local before, any = {}, false
-  for line, gap in pairs(gaps or {}) do
-    local cumulative = math.max(0, math.floor(tonumber(gap[2]) or 0))
-    if cumulative > 0 then before[line], any = cumulative, true end
-  end
-  if any then
-    buffer_view:add_visual_row_provider("diff-gaps", { before = before }, { priority = 50 })
-  else
+local function install_core_gap_rows_for_textview(buffer_view, inserts)
+  if not next(inserts) then
     buffer_view:remove_visual_row_provider("diff-gaps")
+    return
   end
+  -- The Text View takes cumulative counts. Convert the selected boundaries
+  -- in place instead of allocating one pair of offsets for every line.
+  local total = 0
+  for line = 1, #buffer_view.buffer.lines do
+    total = total + (inserts[line] or 0)
+    if total > 0 then inserts[line] = total end
+  end
+  buffer_view:add_visual_row_provider("diff-gaps", { before = inserts }, { priority = 50 })
 end
 
 local function gap_layout_signature(buffer_view)
@@ -1184,7 +1183,6 @@ function DiffView:refresh_core_gap_rows(force)
   local signature = gap_layout_signature(self.buffer_view_a) .. "|" .. gap_layout_signature(self.buffer_view_b)
   if not force and signature == self.__diff_gap_layout_signature then return end
 
-  local a_gaps, b_gaps = {}, {}
   local a_inserts, b_inserts = {}, {}
   local a_height, b_height = 0, 0
 
@@ -1219,23 +1217,8 @@ function DiffView:refresh_core_gap_rows(force)
     end
   end
 
-  -- Measure offsets first, then place the gaps at the selected boundaries.
-  -- A boundary can precede or follow the line that triggered alignment.
-  local a_gap_total, b_gap_total = 0, 0
-  for _, pair in ipairs(alignment) do
-    if pair.a then
-      a_gap_total = a_gap_total + (a_inserts[pair.a] or 0)
-      a_gaps[pair.a] = { 0, a_gap_total }
-    end
-    if pair.b then
-      b_gap_total = b_gap_total + (b_inserts[pair.b] or 0)
-      b_gaps[pair.b] = { 0, b_gap_total }
-    end
-  end
-
-  self.a_gaps, self.b_gaps = a_gaps, b_gaps
-  install_core_gap_rows_for_textview(self.buffer_view_a, a_gaps)
-  install_core_gap_rows_for_textview(self.buffer_view_b, b_gaps)
+  install_core_gap_rows_for_textview(self.buffer_view_a, a_inserts)
+  install_core_gap_rows_for_textview(self.buffer_view_b, b_inserts)
   -- Installing providers changes fold generations, so retain the post-install
   -- signature rather than triggering another identical rebuild next frame.
   self.__diff_gap_layout_signature = gap_layout_signature(self.buffer_view_a)
@@ -1250,6 +1233,23 @@ local function clear_core_diff_folds(buffer_view)
       buffer_view:remove_fold_region(fold, "diff-rebuild")
     end
   end
+end
+
+function DiffView:clear_comparison()
+  self.diff_model, self.diff_equal_blocks, self.diff_fold_identity_counts = nil, nil, nil
+  self.a_changes, self.b_changes = {}, {}
+  self.diff_folds_a, self.diff_folds_b = {}, {}
+  self.note_rows = nil
+  for _, side in ipairs { self.buffer_view_a, self.buffer_view_b } do
+    side:remove_visual_row_provider("diff-gaps")
+    clear_core_diff_folds(side)
+    if #self.diff_notes > 0 then
+      side:invalidate_visual_rows(diff_notes.ROWS)
+      side:invalidate_visual_metrics(diff_notes.ROWS)
+    end
+  end
+  self.unified_view:refresh_folds()
+  self.unified_view:set_projection(nil)
 end
 
 local function install_core_diff_folds(buffer_view, folds, side)
@@ -2246,27 +2246,37 @@ function DiffView:draw_divider_changes()
   perf_end("diffview_divider_draw", started, scope)
 end
 
+-- Adjacent changes can occupy the same scrollbar pixels. Paint each run of
+-- one color once, without changing its opacity as the document gets larger.
+function DiffView:draw_overview(scrollbar, entries)
+  local x, y, w, h = scrollbar:get_track_rect()
+  if w <= 0 or h <= 0 then return end
+  if entries.height ~= h or entries.minimum ~= style.scrollbar_overview_min_height then
+    entries.height, entries.minimum = h, style.scrollbar_overview_min_height
+    local bands = {}
+    for _, marker in ipairs(entries) do
+      local _, top, _, height = scrollbar:get_overview_marker_rect(marker.first, marker.last)
+      top = top - y
+      local last = bands[#bands]
+      if last and last.tag == marker.tag and top <= last.bottom then
+        last.bottom = math.max(last.bottom, top + height)
+      else
+        bands[#bands + 1] = { tag = marker.tag, top = top, bottom = top + height }
+      end
+    end
+    entries.bands = bands
+  end
+  local width = math.min(w, math.max(1, common.round(5 * SCALE)))
+  for _, band in ipairs(entries.bands) do
+    renderer.draw_rect(x + w - width, y + band.top, width, band.bottom - band.top, overview_marker_color(band.tag))
+  end
+end
+
 function DiffView:draw_scrollbar()
   local started, scope = perf_begin("diffview_overview_draw")
   for _, side in ipairs { "a", "b" } do
     local view = side == "a" and self.buffer_view_a or self.buffer_view_b
-    local scrollbar = view.v_scrollbar
-    for _, marker in ipairs(overview_geometry(self, side)) do
-      local color = overview_marker_color(marker.tag)
-
-      if color then
-        local x, marker_y, w, marker_h = scrollbar:get_overview_marker_rect(
-          marker.first, marker.last
-        )
-        if x then
-          local marker_w = math.max(
-            common.round(2 * SCALE), math.min(w, common.round(5 * SCALE))
-          )
-          local marker_x = x + w - marker_w
-          renderer.draw_rect(marker_x, marker_y, marker_w, marker_h, color)
-        end
-      end
-    end
+    self:draw_overview(view.v_scrollbar, overview_geometry(self, side))
   end
 
   redraw_thumb(self.buffer_view_a.v_scrollbar)
@@ -2517,7 +2527,7 @@ function DiffView:draw()
     perf_end("diffview_draw", started, scope)
     return
   end
-  if not self.diff_model or self.pending_first_change_reveal then
+  if self.pending_first_change_reveal or (not self.diff_model and self.diff_loading_visible) then
     if self.diff_loading_visible then
       renderer.draw_text(
         style.view_text_font, "Computing differences...",

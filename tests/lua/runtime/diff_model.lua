@@ -18,6 +18,21 @@ local function highlighted_text(m, side, text)
 end
 
 test.describe("DiffModel", function()
+  test.it("keeps word changes local when a short paste replaces hundreds of long records", function()
+    local records = { "name = oldValue\n" }
+    for i = 2, 448 do
+      records[i] = i .. string.rep("\tCell(date=null, duration=null, delta=null)", 12) .. "\n"
+    end
+    local paste = { "name = newValue\n" }
+    for i = 2, 18 do paste[i] = "summary " .. i .. "\n" end
+    for _, sides in ipairs { { records, paste, "a" }, { paste, records, "b" } } do
+      local m = model.compute(sides[1], sides[2], { whitespace_mode = "trim" })
+      test.same(m:inline_ranges(sides[3], 1), { { col1 = 8, col2 = 16, tag = "modify" } })
+      test.same(m:inline_ranges(sides[3], 448), {}, "an unpaired record needs only its line highlight")
+      test.equal(m:map_line(sides[3], 448), 18)
+    end
+  end)
+
   test.it("keeps reflowed parameters free of addition and deletion emphasis", function()
     local before = {
       "void share_resources(uchar** search_map_pointer, uchar*** search_map_rows_pointer,\n",
@@ -141,8 +156,8 @@ test.describe("DiffModel", function()
   test.it("computes insert and delete hunks with line mapping", function()
     local m = model.compute(lines("aa\nbb"), lines("aa\ninserted\nbb"))
     test.equal(m:line_state("b", 2), "insert")
-    test.equal(m.b_gaps[2][2], 0)
-    test.equal(m.a_gaps[2][2], 1)
+    test.same(m.alignment[2], { tag = "insert", b = 2 })
+    test.same(m.alignment[3], { tag = "equal", a = 2, b = 3 })
     test.equal(m:map_line("a", 2), 3)
     test.equal(m:map_line("b", 3), 2)
 

@@ -148,6 +148,14 @@ In Live Preview, the leading spaces on a list continuation span the distance fro
 
 In Markdown, Tab and Shift+Tab move list items by one list level, not by the Buffer's indent size. A caret moves its item. A selection that starts at an item moves all its lines as one block, so nested items keep their shape. Tab adds four spaces. Shift+Tab moves the item to its parent item's indentation, or four spaces back when no parent item is above it in the same block of lines. The indentation is always spaces, because the semantic grammar reads a tab before a marker as indented code. Other selections use the normal indent step. `shift_markdown_list_levels` in `data/core/commands/text.lua` owns this rule. Run `ui/smart_indent.lua` and `ui/markdown_list_navigation.lua` after changes.
 
+## Diff View
+
+If an edit changes either line count, both layouts discard the old comparison before the next frame. This includes gaps, folds, Diff Note positions and change navigation. The View accepts a result only for the current comparison and Buffer revisions.
+
+A worker matches lines for large inputs. The UI builds the model and unified rows in short steps. Small change blocks compare words across line breaks. Large blocks compare words only on paired lines. Unpaired lines and very long pairs keep their line highlights.
+
+Run `ui/diffview_loading.lua`, `runtime/diff_model.lua`, `ui/diffview_gap_boundaries.lua`, `ui/diffview_unified.lua` and `ui/diffview_notes.lua` after changes. Measure `diff-scroll-large`, `diff-navigate-large` and `diff-wheel-wrapped`.
+
 ## Changes Baseline
 
 Changes Baseline checks file identity once before a pending diff, not on each key. Patch export and Revert also check any pending identity before using the baseline. Run `ui/file_changes_baseline.lua` after changes.

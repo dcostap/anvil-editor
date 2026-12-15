@@ -93,12 +93,10 @@ function UnifiedView.project(model, base, opts)
       next_base = pair[base_key] + 1
       i = i + 1
     else
-      local last = i
-      while alignment[last + 1] and alignment[last + 1].tag ~= "equal" do last = last + 1 end
       local block = { first_base = next_base }
       local other_lines, has_a, has_b = {}, false, false
-      for index = i, last do
-        local item = alignment[index]
+      while alignment[i] and alignment[i].tag ~= "equal" do
+        local item = alignment[i]
         if item[other_key] then other_lines[#other_lines + 1] = item[other_key] end
         if item[base_key] then
           block.line1 = block.line1 or item[base_key]
@@ -107,6 +105,8 @@ function UnifiedView.project(model, base, opts)
         end
         has_a = has_a or item.a ~= nil
         has_b = has_b or item.b ~= nil
+        i = i + 1
+        if opts.yield_if_needed then opts.yield_if_needed() end
       end
       block.tag = has_a and has_b and "modify" or has_a and "delete" or "insert"
       if #other_lines > 0 then
@@ -117,9 +117,8 @@ function UnifiedView.project(model, base, opts)
         block.group = group
       end
       projection.blocks[#projection.blocks + 1] = block
-      i = last + 1
     end
-    if opts.should_yield and opts.should_yield() then coroutine.yield() end
+    if opts.yield_if_needed then opts.yield_if_needed() end
   end
   return projection
 end
@@ -378,7 +377,8 @@ function UnifiedView:update()
 end
 
 function UnifiedView:set_projection(projection)
-  local focus = self:get_focus_state()
+  local focus = projection and self:get_focus_state()
+  projection = projection or empty_projection(self.base_index)
   self.projection = projection
   self.projection_generation = self.projection_generation + 1
   self.other_lines = {}
@@ -516,7 +516,10 @@ function UnifiedView:refresh_other_selection()
     local state = self:get_selection_state().selections
     for index = 1, #state, 4 do
       local line1, col1, line2, col2 = sorted_selection(state, index)
-      each_other_range(self, { line = line1, col = col1 }, { line = line2, col = col2 }, add)
+      -- A caret selects no text. Do not visit every removed group on each move.
+      if line1 ~= line2 or col1 ~= col2 then
+        each_other_range(self, { line = line1, col = col1 }, { line = line2, col = col2 }, add)
+      end
     end
   end
   if #selections == 0 then selections = { 1, 1, 1, 1 } end
@@ -850,13 +853,7 @@ end
 function UnifiedView:draw_scrollbar()
   UnifiedView.super.draw_scrollbar(self)
   local scrollbar = self.v_scrollbar
-  for _, marker in ipairs(overview_geometry(self)) do
-    local x, y, w, h = scrollbar:get_overview_marker_rect(marker.first, marker.last)
-    if x then
-      local marker_w = math.min(w, math.max(1, common.round(5 * SCALE)))
-      renderer.draw_rect(x + w - marker_w, y, marker_w, h, style["diff_overview_" .. marker.tag])
-    end
-  end
+  self.diff_view_parent:draw_overview(scrollbar, overview_geometry(self))
   scrollbar:draw_thumb()
 end
 

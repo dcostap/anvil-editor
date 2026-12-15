@@ -12,9 +12,23 @@ local function trim_line(line)
   elseif line:sub(-1) == "\n" then
     content, ending = line:sub(1, -2), "\n"
   end
-  content = content:gsub("^[ \t]+", "")
-  content = content:gsub("[ \t]+$", "")
-  return content .. ending
+  local first = content:find("[^ \t]")
+  if not first then return ending end
+  local last = content:match(".*[^ \t]()")
+  return content:sub(first, last - 1) .. ending
+end
+
+local edits = {
+  e = { tag = "equal", a = true, b = true }, m = { tag = "modify", a = true, b = true },
+  d = { tag = "delete", a = true }, i = { tag = "insert", b = true },
+}
+
+local function unpack_edits(tags)
+  local i = 0
+  return function()
+    i = i + 1
+    return edits[tags:sub(i, i)]
+  end
 end
 
 local function comparable_lines(lines, whitespace_mode)
@@ -32,6 +46,12 @@ local function comparable_lines(lines, whitespace_mode)
     return normalized
   end
   return lines
+end
+
+-- The native matcher builds all pairs before it yields its first edit.
+-- A worker can send just one byte per edit instead of copying both texts back.
+function M.line_edits(a, b, mode)
+  return diff.diff_iter(comparable_lines(a, mode), comparable_lines(b, mode))
 end
 
 local function clamp_line(line, max)
@@ -55,7 +75,7 @@ end
 function DiffModel:inline_ranges(side, line)
   local changes = side_changes(self, side)
   local change = changes and changes[line]
-  return change and change.inline_ranges or nil
+  if change then return change.inline_ranges or {} end
 end
 
 function DiffModel:inline_markers(side, line)
@@ -302,10 +322,7 @@ end
 
 ---Use word alignment so repeated letters cannot make partially replaced words
 ---look unchanged. Emphasize changed text at whole-word boundaries.
-local function inline_change(from, target, whitespace_mode)
-  if from == target then return {}, {} end
-  local from_segments, from_values = token_segments(from)
-  local target_segments, target_values = token_segments(target)
+local function inline_change(from, target, whitespace_mode, from_segments, from_values, target_segments, target_values)
   local ignore_whitespace = whitespace_mode == "ignore"
   local from_changed, target_changed
   if ignore_whitespace then
@@ -347,10 +364,18 @@ local function inline_change(from, target, whitespace_mode)
   return ranges, uncovered_markers(markers, ranges)
 end
 
+-- Cross-line token alignment handles reflow, but a paste can replace a
+-- whole document. Bound each indivisible token or character comparison.
+local MAX_INLINE_BYTES = 4096
+
 local function block_text(lines, first, last)
+  if last - first >= MAX_INLINE_BYTES then return end
   local text = {}
+  local bytes = 0
   for line = first, last do
     local value = lines[line]
+    bytes = bytes + #value + 1
+    if bytes > MAX_INLINE_BYTES then return end
     -- Keep token boundaries even when callers omit line endings.
     text[#text + 1] = value:sub(-1) == "\n" and value or value .. "\n"
   end
@@ -388,7 +413,7 @@ local function apply_block_inline(changes, lines, first, last, ranges, markers, 
       marker_index = marker_index + 1
     end
     offset = offset + length
-    if opts.should_yield and opts.should_yield() then coroutine.yield() end
+    if opts.yield_if_needed then opts.yield_if_needed() end
   end
 end
 
@@ -424,30 +449,6 @@ end
 
 function DiffModel:map_line(source_side, line)
   line = math.max(1, math.floor(tonumber(line) or 1))
-  local source_key = (source_side == "left" or source_side == "a") and "a" or "b"
-  local target_key = source_key == "a" and "b" or "a"
-  for index, pair in ipairs(self.alignment or {}) do
-    if pair[source_key] == line and pair.tag ~= "equal" then
-      if pair[target_key] then return pair[target_key] end
-      local first, last = index, index
-      while first > 1 and self.alignment[first - 1].tag ~= "equal" do first = first - 1 end
-      while last < #self.alignment and self.alignment[last + 1].tag ~= "equal" do last = last + 1 end
-      local source_lines, target_lines = {}, {}
-      for i = first, last do
-        local item = self.alignment[i]
-        if item[source_key] then source_lines[#source_lines + 1] = item[source_key] end
-        if item[target_key] then target_lines[#target_lines + 1] = item[target_key] end
-      end
-      if #target_lines > 0 then
-        for source_index, source_line in ipairs(source_lines) do
-          if source_line == line then
-            return target_lines[math.min(source_index, #target_lines)]
-          end
-        end
-      end
-      break
-    end
-  end
   if source_side == "left" or source_side == "a" then
     return self.a_to_b[line] or math.max(1, math.min(self.b_len, line))
   end
@@ -466,13 +467,9 @@ end
 function M.compute(a_lines, b_lines, opts)
   opts = opts or {}
   local whitespace_mode = opts.whitespace_mode or "none"
-  local comparable_a = comparable_lines(a_lines, whitespace_mode)
-  local comparable_b = comparable_lines(b_lines, whitespace_mode)
+  local iterator = opts.tags and unpack_edits(opts.tags) or M.line_edits(a_lines, b_lines, whitespace_mode)
   local ai, bi = 1, 1
-  local a_offset, b_offset = 0, 0
-  local a_offset_total, b_offset_total = 0, 0
   local a_len, b_len = max_line(a_lines), max_line(b_lines)
-  local a_gaps, b_gaps = {}, {}
   local a_changes, b_changes = {}, {}
   local a_to_b, b_to_a = {}, {}
   local alignment = {}
@@ -480,29 +477,50 @@ function M.compute(a_lines, b_lines, opts)
   local equal_block, seen_change = nil, false
   local change_start_a, change_start_b
 
-  local function finish_changed_side(changes, first, last, block_tag)
+  local function finish_changed_side(changes, first, last, block_tag, mapping, other_first, other_last)
     for line = first, last do
       local change = changes[line]
       change.block_tag = block_tag
-      change.inline_ranges, change.inline_markers = {}, {}
-      if opts.should_yield and opts.should_yield() then coroutine.yield() end
+      -- Unpaired lines in a mixed block follow their relative position.
+      if block_tag == "modify" and change.tag ~= "modify" then
+        mapping[line] = math.min(other_first + line - first, other_last)
+      end
+      if opts.yield_if_needed then opts.yield_if_needed() end
     end
+  end
+
+  local function highlight(a_text, b_text, a1, a2, b1, b2)
+    local as, av = token_segments(a_text)
+    local bs, bv = token_segments(b_text)
+    local a_ranges, a_markers = inline_change(b_text, a_text, whitespace_mode, bs, bv, as, av)
+    local b_ranges, b_markers = inline_change(a_text, b_text, whitespace_mode, as, av, bs, bv)
+    apply_block_inline(a_changes, a_lines, a1, a2, a_ranges, a_markers, opts)
+    apply_block_inline(b_changes, b_lines, b1, b2, b_ranges, b_markers, opts)
   end
 
   local function flush_change_block()
     if not change_start_a then return end
     -- Unchanged lines separate blocks. A block with text on both sides is mixed.
     local tag = ai > change_start_a and (bi > change_start_b and "modify" or "delete") or "insert"
-    finish_changed_side(a_changes, change_start_a, ai - 1, tag)
-    finish_changed_side(b_changes, change_start_b, bi - 1, tag)
+    finish_changed_side(a_changes, change_start_a, ai - 1, tag, a_to_b, change_start_b, bi - 1)
+    finish_changed_side(b_changes, change_start_b, bi - 1, tag, b_to_a, change_start_a, ai - 1)
     if tag == "modify" then
       -- Align tokens across the block so line breaks do not look like removed or added words.
       local a_text = block_text(a_lines, change_start_a, ai - 1)
-      local b_text = block_text(b_lines, change_start_b, bi - 1)
-      local a_ranges, a_markers = inline_change(b_text, a_text, whitespace_mode)
-      local b_ranges, b_markers = inline_change(a_text, b_text, whitespace_mode)
-      apply_block_inline(a_changes, a_lines, change_start_a, ai - 1, a_ranges, a_markers, opts)
-      apply_block_inline(b_changes, b_lines, change_start_b, bi - 1, b_ranges, b_markers, opts)
+      local b_text = a_text and block_text(b_lines, change_start_b, bi - 1)
+      if b_text and #a_text + #b_text <= MAX_INLINE_BYTES then
+        highlight(a_text, b_text, change_start_a, ai - 1, change_start_b, bi - 1)
+      else
+        -- Retain word detail for matched records. Unpaired or very long
+        -- records already have line highlights and need no token arrays.
+        for a = change_start_a, ai - 1 do
+          local b = a_to_b[a]
+          if a_changes[a].tag == "modify" and #a_lines[a] + #b_lines[b] <= MAX_INLINE_BYTES then
+            highlight(a_lines[a], b_lines[b], a, a, b, b)
+          end
+          if opts.yield_if_needed then opts.yield_if_needed() end
+        end
+      end
     end
     change_start_a, change_start_b = nil, nil
   end
@@ -515,10 +533,9 @@ function M.compute(a_lines, b_lines, opts)
     equal_block = nil
   end
 
-  for edit in diff.diff_iter(comparable_a, comparable_b) do
-    -- Compare normalized keys, but keep source columns and source text intact.
-    edit.a = edit.a and a_lines[ai] or nil
-    edit.b = edit.b and b_lines[bi] or nil
+  local equal = { tag = "equal" }
+  local stats = { changed = 0, deleted = 0, inserted = 0 }
+  for edit in iterator do
     if edit.tag == "equal" then
       flush_change_block()
     elseif not change_start_a then
@@ -530,85 +547,50 @@ function M.compute(a_lines, b_lines, opts)
       b = edit.b and bi or nil,
     }
     if edit.tag == "equal" or edit.tag == "modify" then
-      a_gaps[ai] = { a_offset, a_offset_total }
-      b_gaps[bi] = { b_offset, b_offset_total }
-
-      if edit.a and edit.b and edit.tag == "equal" then
+      if edit.tag == "equal" then
         equal_block = equal_block or { a_start = ai, b_start = bi, count = 0, has_prev_change = seen_change }
         equal_block.count = equal_block.count + 1
       else
         flush_equal_block(true)
         seen_change = true
+        stats.changed = stats.changed + 1
       end
 
-      if edit.a and edit.b then
-        a_to_b[ai] = bi
-        b_to_a[bi] = ai
-      end
-      if edit.a then
-        a_changes[#a_changes + 1] = {
-          tag = edit.tag,
-          inline_ranges = {},
-          inline_markers = {},
-        }
-        ai = ai + 1
-        a_offset = 0
-      end
-      if edit.b then
-        b_changes[#b_changes + 1] = {
-          tag = edit.tag,
-          inline_ranges = {},
-          inline_markers = {},
-        }
-        bi = bi + 1
-        b_offset = 0
-      end
+      a_to_b[ai], b_to_a[bi] = bi, ai
+      a_changes[ai] = edit.tag == "equal" and equal or { tag = edit.tag }
+      b_changes[bi] = edit.tag == "equal" and equal or { tag = edit.tag }
+      ai, bi = ai + 1, bi + 1
     elseif edit.tag == "delete" then
+      stats.deleted = stats.deleted + 1
       flush_equal_block(true)
       seen_change = true
-      if edit.a then
-        a_gaps[ai] = { a_offset, a_offset_total }
-        a_changes[#a_changes + 1] = { tag = "delete" }
-        a_to_b[ai] = clamp_line(bi, b_len)
-        ai = ai + 1
-        b_offset = b_offset + 1
-        b_offset_total = b_offset_total + 1
-      end
+      a_changes[ai] = { tag = "delete" }
+      a_to_b[ai] = clamp_line(bi, b_len)
+      ai = ai + 1
     elseif edit.tag == "insert" then
+      stats.inserted = stats.inserted + 1
       flush_equal_block(true)
       seen_change = true
-      if edit.b then
-        b_gaps[bi] = { b_offset, b_offset_total }
-        b_changes[#b_changes + 1] = { tag = "insert" }
-        b_to_a[bi] = clamp_line(ai, a_len)
-        bi = bi + 1
-        a_offset = a_offset + 1
-        a_offset_total = a_offset_total + 1
-      end
+      b_changes[bi] = { tag = "insert" }
+      b_to_a[bi] = clamp_line(ai, a_len)
+      bi = bi + 1
     end
 
-    if opts.should_yield and opts.should_yield() then coroutine.yield() end
+    if opts.yield_if_needed then opts.yield_if_needed() end
   end
 
   flush_change_block()
   flush_equal_block(false)
 
-  while ai <= a_len do
-    a_gaps[ai] = a_gaps[ai] or { a_offset, a_offset_total }
-    a_to_b[ai] = a_to_b[ai] or clamp_line(ai + b_offset_total - a_offset_total, b_len)
-    ai = ai + 1
-  end
-  while bi <= b_len do
-    b_gaps[bi] = b_gaps[bi] or { b_offset, b_offset_total }
-    b_to_a[bi] = b_to_a[bi] or clamp_line(bi + a_offset_total - b_offset_total, a_len)
-    bi = bi + 1
-  end
+  -- The empty Buffer placeholder does not take part in line matching.
+  if ai == 1 then a_to_b[1] = 1 end
+  if bi == 1 then b_to_a[1] = 1 end
 
+  stats.total = stats.changed + stats.deleted + stats.inserted
   return setmetatable({
+    stats = stats,
     a_len = a_len,
     b_len = b_len,
-    a_gaps = a_gaps,
-    b_gaps = b_gaps,
     a_changes = a_changes,
     b_changes = b_changes,
     equal_blocks = equal_blocks,
