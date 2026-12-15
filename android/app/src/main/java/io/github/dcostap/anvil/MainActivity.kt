@@ -187,10 +187,12 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         swarm.start()
+        Updates.show(this, true)
     }
 
     override fun onStop() {
         swarm.stop()
+        Updates.show(this, false)
         super.onStop()
     }
 
@@ -404,6 +406,7 @@ private fun MachinesScreen(swarm: Swarm, folds: List<String>, toggle: (String) -
                 Icon(painterResource(R.drawable.ic_search), "Search")
             }
         }, colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.background))
+            Updates.asking?.let { UpdateBanner(it, Modifier.padding(bottom = 4.dp)) }
             if (query != null) {
                 SearchField(query, { search(it) }, "Search projects and sessions", Modifier.focusRequester(finder).testTag("home search"))
                 Spacer(Modifier.height(8.dp))
@@ -663,6 +666,18 @@ private fun SharedBanner(shared: Shared, modifier: Modifier, cancel: () -> Unit)
         Text("Tap a Pi session to send $what", Modifier.weight(1f).padding(vertical = 10.dp), color = colors.onPrimaryContainer,
             fontSize = 14.sp, fontWeight = FontWeight.Medium)
         TextButton(onClick = cancel) { Text("Cancel") }
+    }
+}
+
+@Composable
+private fun UpdateBanner(version: String, modifier: Modifier) {
+    val colors = MaterialTheme.colorScheme
+    val context = LocalContext.current
+    Row(modifier.padding(horizontal = 12.dp, vertical = 6.dp).fillMaxWidth().background(colors.primaryContainer, RoundedCornerShape(16.dp))
+        .padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("Anvil $version is ready", Modifier.weight(1f).padding(vertical = 10.dp), color = colors.onPrimaryContainer,
+            fontSize = 14.sp, fontWeight = FontWeight.Medium)
+        TextButton(onClick = { Updates.confirm(context.applicationContext) }) { Text("Install") }
     }
 }
 

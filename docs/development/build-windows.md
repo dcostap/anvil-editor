@@ -96,6 +96,20 @@ This is not a health check for later crashes. Requests, progress, and logs stay 
 
 The release workflow checks out the requested tag and rejects an asset whose build version differs from that tag. Run `runtime/update_release.lua`, `ui/updater.lua`, `anvil:release-update` and `anvil:release-update-launch` after changes. Tests use private executables and a fake download, not the installed editor.
 
+### Companion updates
+
+Release builds of the Companion update themselves from the same releases. `android/app/src/main/java/io/github/dcostap/anvil/Updates.kt` holds the updater. Debug builds never check.
+
+A JobScheduler job checks the latest stable release at most once an hour. It runs every 6 hours, when the app shows, and after the app hides. A check finds an update when the release has an uploaded `anvil-companion.apk` with its GitHub SHA-256 digest and a higher version code.
+
+The job downloads the APK only on an unmetered network. On a metered network, it waits for an unmetered one. It checks the size, the digest, the package name and the version code, then keeps the APK in `noBackupFilesDir`.
+
+The APK installs through `PackageInstaller` when the app has not shown for one minute and does not record. Android ends the app for the update. `UpdateReceiver` gets `MY_PACKAGE_REPLACED`, deletes the APK and starts the Followed Sessions again.
+
+With `UPDATE_PACKAGES_WITHOUT_USER_ACTION`, Android can install a self-update without a question. Android 16 does; Android 10 and 11 cannot. The user must first allow Anvil to install unknown apps. Without that permission, the update cannot install in the background. Home then shows the version with Install. Install opens Android's question, which also offers the unknown-apps setting. A failed install skips that version. The next release tries again.
+
+The release signing key is the publisher check: Android refuses an APK with another key. To test, install a release-signed build with a version below the latest release on the `anvil-test-36` emulator. Launch it, then go to the home screen. The log tag is `AnvilUpdate`. `UpdatesTest` checks the release selection.
+
 Check the `update-dialog` render scenario after visual changes.
 
 ## App logo and icons
