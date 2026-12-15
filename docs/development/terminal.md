@@ -217,6 +217,8 @@ Run `ui/machine_terminal.lua` after changes.
 
 Anvil revives a Terminal Session by ID. The host reads the recovery record first. It restores the screen only if the saved screen is valid and belongs to that Project and session. Otherwise it starts with a blank screen and keeps the session ID, interrupted command and Pi conversation. Each Project keeps at most 32 saved screens and removes the oldest.
 
+If Anvil cannot read or verify a local session record, the Terminal View shows the error. It keeps the saved ID and Snooze. Only a confirmed host exit permits automatic revival. Use **Terminal: Restart** to start a new shell instead. Run `ui/terminal_snoozed_restore.lua` and `ui/terminal_sessions.lua` after changes.
+
 A revived Terminal Session types the interrupted command at its new prompt. It does not press Enter. The PowerShell integration sends the submitted line as `cmdline_url` in the OSC 133 C mark.
 
 The host keeps that line in the record as `interrupted_input` until the command finishes. Without the integration, the host has no submitted line, and revival types nothing. Run `ui/terminal_revival.lua` after changes.

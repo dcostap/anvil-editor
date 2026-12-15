@@ -318,9 +318,10 @@ local function session_record(id)
   local path = USERDIR .. PATHSEP .. "terminal-sessions" .. PATHSEP .. id .. ".lua"
   local text, error = terminal_native().read_session_record(id)
   if not text then
-    return nil, "Cannot read session record: " .. tostring(error), error ~= 2 and error ~= 3 and error ~= 13
+    if error == 2 or error == 3 then return nil, "Saved Terminal Session record not found" end
+    return nil, "Cannot read session record: " .. tostring(error)
   end
-  if not text or #text > 1024 * 1024 then return nil, "record exceeds the size limit" end
+  if #text > 1024 * 1024 then return nil, "record exceeds the size limit" end
   local chunk, parse_error = load(text, "@" .. path, "t", {})
   if not chunk then return nil, parse_error end
   local ok, record = pcall(chunk)
@@ -459,38 +460,35 @@ function TerminalView:start_session(options)
   native_options.cwd, native_options.shell = self.launch_options.cwd, self.launch_options.shell
   native_options.scrollback_lines = terminal_config.scrollback_lines
   native_options.project_path = self:record_project_path()
-  local record, record_error, inaccessible
+  local record, record_error
   if options.session_id and not self:shell_machine() then
-    record, record_error, inaccessible = session_record(options.session_id)
-    if inaccessible then
+    record, record_error = session_record(options.session_id)
+    -- A new shell would replace the saved identity and lose its Snooze.
+    if not record then
       self.state, self.running, self.launch_error = "failed", false, record_error
-      core.log_quiet("Terminal Session %s restore failed: %s", options.session_id, record_error)
+      core.log_quiet("Terminal Session %s restore failed: %s", tostring(options.session_id), record_error)
       return
     end
-    if record then
-      if options.snooze_until and options.snooze_until > os.time() then
-        self.restore_snooze = options.snooze_until
-      end
-      local closed_path = closed_session_path(record.session_id)
-      if system.get_file_info(closed_path) then
-        -- End runs on a worker. Reopen must not attach to the shell that it is still stopping.
-        native_options.wait_for_exit = true
-        os.remove(closed_path)
-        require("core.pane_report").set_session_closed(record.session_id, false)
-        core.log_quiet("Terminal Session %s restore waits for its ended host", record.session_id)
-      end
-      -- Only hosts that write `movable` accept a new Project. Others drop the connection.
-      self.record_project = record.movable and record.project_path or nil
-      native_options.cols, native_options.rows = nil, nil
-      native_options.session_id = record.session_id
-      native_options.pane_attach = record.pane_attach
-      if record.pane_identity then native_options.shared_id = self.shared_id end
-      native_options.host_pid = record.host_pid
-      native_options.host_creation_time = record.host_creation_time
-      native_options.pipe_name = record.pipe_name
-    else
-      core.log_quiet("Terminal Session %s record rejected: %s", tostring(options.session_id), tostring(record_error))
+    if options.snooze_until and options.snooze_until > os.time() then
+      self.restore_snooze = options.snooze_until
     end
+    local closed_path = closed_session_path(record.session_id)
+    if system.get_file_info(closed_path) then
+      -- End runs on a worker. Reopen must not attach to the shell that it is still stopping.
+      native_options.wait_for_exit = true
+      os.remove(closed_path)
+      require("core.pane_report").set_session_closed(record.session_id, false)
+      core.log_quiet("Terminal Session %s restore waits for its ended host", record.session_id)
+    end
+    -- Only hosts that write `movable` accept a new Project. Others drop the connection.
+    self.record_project = record.movable and record.project_path or nil
+    native_options.cols, native_options.rows = nil, nil
+    native_options.session_id = record.session_id
+    native_options.pane_attach = record.pane_attach
+    if record.pane_identity then native_options.shared_id = self.shared_id end
+    native_options.host_pid = record.host_pid
+    native_options.host_creation_time = record.host_creation_time
+    native_options.pipe_name = record.pipe_name
   end
   local session, pi_command_sent
   self.pane_identity = not record or record.pane_identity
@@ -504,10 +502,10 @@ function TerminalView:start_session(options)
   elseif not session then
     session, start_error, transport_error = native.new(native_options)
   end
-  -- Only a proven exit or invalid record permits replacement. Other failures prove nothing about the host.
-  if record and not session and (transport_error == 1067 or transport_error == 13) then
+  -- Only a proven host exit permits revival under the saved ID.
+  if record and not session and transport_error == 1067 then
     -- A Workspace Terminal whose host ended revives when its Pane shows, so a start does not run every saved shell.
-    if transport_error == 1067 and (self.restore_snooze or options.restore == "workspace") then
+    if self.restore_snooze or options.restore == "workspace" then
       self:defer_session(record)
       return
     end
@@ -517,20 +515,13 @@ function TerminalView:start_session(options)
     -- A View whose host is this PC starts again in its work folder, not in the shell's last folder.
     native_options.cwd = not self.host and validated_terminal_directory(record.cwd) or self.launch_options.cwd
     self.launch_options.cwd = native_options.cwd
-    if transport_error == 1067 then
-      native_options.revive_session_id = record.session_id
-      native_options.cols, native_options.rows = self.cols, self.rows
-      native_options.project_path = record.project_path
-      self.record_project = record.project_path
-      self:restore_interrupted_command(record)
-      core.log_quiet("Terminal Session %s revival requested from disk", record.session_id)
-    end
+    native_options.revive_session_id = record.session_id
+    native_options.cols, native_options.rows = self.cols, self.rows
+    native_options.project_path = record.project_path
+    self.record_project = record.project_path
+    self:restore_interrupted_command(record)
+    core.log_quiet("Terminal Session %s revival requested from disk", record.session_id)
     session, start_error = native.new(native_options)
-    -- A new shell replaces a lost session that cannot revive. Retire its record, so the Sidebar stops listing it.
-    if session and not native_options.revive_session_id then
-      core.log_quiet("Terminal Session %s replaced by a new shell; retire its record", record.session_id)
-      M.cleanup_records(record.session_id)
-    end
   end
   if not session then
     self.state = "failed"
@@ -966,8 +957,7 @@ function TerminalView:create_session()
 end
 
 -- A Project on a Machine runs its shells there (`core.machine_terminal`). Its sessions have no record on this PC.
--- A nil `id` starts a new shell in `options.cwd`. With `restore`, an `id` that the Machine no longer has does too,
--- as a local restore does.
+-- A nil `id` starts a new shell in `options.cwd`. With `restore`, an `id` that the Machine no longer has does too.
 function TerminalView:new_remote_session(options, id, restore)
   local start = (not id or restore) and {project = options.project_path, cwd = options.cwd,
     shell = options.shell or "", scrollback_lines = options.scrollback_lines} or nil

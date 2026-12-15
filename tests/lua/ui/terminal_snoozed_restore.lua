@@ -6,6 +6,27 @@ local storage = require "core.storage"
 local ready = dofile("tests/fixtures/terminal_ready.lua")
 
 test.describe("Snoozed Terminal restore", function()
+  test.it("keeps the saved identity and Snooze when the session record is missing", function()
+    test.skip_if(PLATFORM ~= "Windows", "ConPTY is Windows-specific")
+    local id = string.rep("a", 32)
+    local deadline = os.time() + 3600
+    test.ok(storage.save("sidebar", "snoozes", {[id] = deadline}))
+    local restored = terminal.from_state({session_id = id}, deadline, "workspace")
+    local pane = panes.create {factory = function() return restored end, focus = false}
+    local ok, err = pcall(function()
+      snoozed.check()
+      test.is_nil(restored.session, "a missing record started an unrelated shell")
+      test.equal(restored.state, "failed")
+      test.ok(restored.launch_error)
+      test.equal(restored:get_state().session_id, id)
+      test.ok(panes.is_snoozed(pane))
+    end)
+    storage.clear("sidebar", "snoozes")
+    snoozed.wake(pane)
+    restored:on_close()
+    if not ok then error(err, 0) end
+  end)
+
   for _, reason in ipairs {"deadline", "selection", "removal"} do
     test.it("keeps an ended shell on disk until " .. reason, function()
       test.skip_if(PLATFORM ~= "Windows", "ConPTY is Windows-specific")
