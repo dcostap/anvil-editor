@@ -4481,11 +4481,6 @@ static int f_break_transport_for_tests(lua_State *L) {
   return 0;
 }
 
-static int f_terminal_gc(lua_State *L) {
-  close_session(check_session(L, 1));
-  return 0;
-}
-
 static const luaL_Reg terminal_methods[] = {
   { "update", f_terminal_update },
   { "write", f_terminal_write },
@@ -4522,7 +4517,9 @@ static const luaL_Reg terminal_methods[] = {
   { "activate", f_terminal_activate },
   { "detach", f_terminal_detach },
   { "stop", f_terminal_stop },
-  { "__gc", f_terminal_gc },
+  /* A fatal Project error also finalizes every Client. Only an explicit
+     Close may discard an accepted shell and its recovery record. */
+  { "__gc", f_terminal_detach },
   { NULL, NULL },
 };
 

@@ -12,7 +12,51 @@ test.describe("Terminal memory ownership", function()
 
   test.after_each(function(context)
     for _, session in ipairs(context.sessions or {}) do session:close() end
+    if context.sessions then require("terminal_native").finish_close_commands() end
     if context.root then test.ok(test.remove_tree(context.root)) end
+  end)
+
+  test.it("keeps the shell and its record when Lua releases the last Client without a Close", function(context)
+    local native = require "terminal_native"
+    local function connect(options)
+      local session = assert(native.new(options))
+      local deadline = system.get_time() + 30
+      repeat
+        local _, status = session:update()
+        if status.kind == "running" then return session end
+        if status.kind == "failed" or status.kind == "exited" then break end
+        coroutine.yield(0.01)
+      until system.get_time() >= deadline
+      session:close()
+      test.fail("Terminal Session did not connect")
+    end
+    local function lose_client()
+      local session = connect {
+        cwd = context.root, shell = "cmd.exe /d /q", cols = 80, rows = 8,
+        cell_width = 8, cell_height = 16,
+      }
+      return session:stats().session_id
+    end
+    local id = lose_client()
+    -- Closing a Lua state after a fatal error runs these same finalizers.
+    collectgarbage("forcecollect")
+    collectgarbage("forcecollect")
+    native.finish_close_commands()
+    local deadline = system.get_time() + 30
+    local record
+    repeat
+      local text = native.read_session_record(id)
+      record = text and assert(load(text, "record", "t", {}))()
+      if not record or not record.attached then break end
+      coroutine.yield(0.01)
+    until system.get_time() >= deadline
+    test.ok(record and not record.attached, "losing the Client must detach, not delete the Terminal Session")
+    local restored = connect {
+      session_id = id, host_pid = record.host_pid, host_creation_time = record.host_creation_time,
+      pipe_name = record.pipe_name,
+    }
+    context.sessions[1] = restored
+    test.equal(restored:stats().session_id, id)
   end)
 
   test.it("reports local and prepared queue capacity, and releases it on close", function(context)

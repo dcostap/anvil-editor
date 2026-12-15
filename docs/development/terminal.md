@@ -136,6 +136,8 @@ Hosts that write `shared = true` in their record accept more than one Client. Ol
 
 ## Close, End and Reopen
 
+When Lua releases a Terminal Client without an explicit Close or End, it detaches. This includes Lua shutdown after a fatal Project error. The host keeps the shell, Terminal Session ID and recovery record. Unused prepared shells and new shells that no View accepted still close. Run `runtime/terminal_memory.lua`, `runtime/terminal_prepared.lua` and `ui/terminal_sessions.lua` after changes.
+
 Pane Close skips confirmation when Pi reports `idle` or `done`, even while its shell command remains busy. Window Close asks once for its live Terminal Sessions, including idle shells and idle Pi. Keep running detaches them.
 
 End all ends them but keeps their revival records. Cancel stops Window Close. An idle shell that only a Pane's Navigation History keeps does not count.
