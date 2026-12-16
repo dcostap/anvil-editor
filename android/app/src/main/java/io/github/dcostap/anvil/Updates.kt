@@ -89,7 +89,8 @@ internal object Updates {
     private fun prefs(context: Context) = context.getSharedPreferences("updates", Context.MODE_PRIVATE)
     private fun apk(context: Context) = File(context.noBackupFilesDir, "update.apk")
     private fun installed(context: Context) = context.packageManager.getPackageInfo(context.packageName, 0).longVersionCode
-    private fun idle() = !shown && (hidden == 0L || SystemClock.elapsedRealtime() - hidden >= UPDATE_IDLE) && RecordingService.take == null
+    private fun idle() = !shown && (hidden == 0L || SystemClock.elapsedRealtime() - hidden >= UPDATE_IDLE) &&
+        RecordingService.take == null && SpeechService.current == null
 
     // The version of the downloaded APK, while it is newer than the app.
     private fun ready(context: Context): String? {

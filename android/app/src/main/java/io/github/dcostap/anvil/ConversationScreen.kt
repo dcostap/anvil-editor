@@ -496,7 +496,7 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
                                     }
                                     ProseRow(block, null, images = { EntryImages(it) }, files = { FileImages(it) },
                                         links = { linksOf(it) }, open = { tapped = it })
-                                    if (block.last && !(working && block.key == unfinished)) Footer(block)
+                                    if (block.last && !(working && block.key == unfinished)) Footer(block, link, !cut)
                                 }
                             }
                         }
@@ -882,12 +882,19 @@ private fun entryTime(message: JSONObject): String? {
 
 // Time and copy under the user's messages and under the text that ends each reply.
 @Composable
-private fun Footer(block: Prose) {
+private fun Footer(block: Prose, link: MachineLink, complete: Boolean) {
     val user = block.role == "user"
     Row(Modifier.fillMaxWidth().padding(top = 2.dp), horizontalArrangement = if (user) Arrangement.End else Arrangement.Start,
         verticalAlignment = Alignment.CenterVertically) {
         val time = entryTime(block.message)
         if (!user) CopyButton(block.text)
+        if (block.role == "assistant" && complete && link.level == "full" && "audio.speak" in link.features) {
+            val context = LocalContext.current
+            IconButton(onClick = { SpeechService.read(context, link, block.text) }, modifier = Modifier.size(32.dp),
+                enabled = RecordingService.take == null && SpeechService.current == null) {
+                Icon(painterResource(R.drawable.ic_speaker), "Read aloud", Modifier.size(18.dp))
+            }
+        }
         time?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp) }
         if (user) CopyButton(block.text)
     }

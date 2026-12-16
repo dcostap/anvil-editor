@@ -233,7 +233,7 @@ private fun RowScope.Player(id: String, title: String, file: File? = null, attac
         }
     }
     val peaks = info?.second
-    val active = playing == id && RecordingService.take == null
+    val active = playing == id && RecordingService.take == null && SpeechService.current == null
     var player by remember { mutableStateOf<MediaPlayer?>(null) }
     var position by remember { mutableIntStateOf(0) }
     var duration by remember { mutableIntStateOf(0) }
@@ -259,7 +259,7 @@ private fun RowScope.Player(id: String, title: String, file: File? = null, attac
             media.release()
         }
     }
-    IconButton(onClick = { playing = if (active) null else id }, enabled = RecordingService.take == null) {
+    IconButton(onClick = { SpeechService.stop(); playing = if (active) null else id }, enabled = RecordingService.take == null) {
         Icon(painterResource(if (active) R.drawable.ic_pause else R.drawable.ic_play), if (active) "Pause playback" else "Play recording")
     }
     val fraction = position.toFloat() / duration.coerceAtLeast(1)

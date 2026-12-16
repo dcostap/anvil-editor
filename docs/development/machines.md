@@ -456,6 +456,23 @@ A clean open note checks `files.stat` every 2 seconds and reads the file again w
 
 The frames use the desktop's codec, `src/machine_frame.c`, through the JNI binding `machine_frames.c`. CMake compiles it from `src/` and copies no files. Kotlin owns the socket, the JSON and the screens.
 
+### Read aloud
+
+With Full control, tap the speaker next to Copy under a completed Pi reply. The Companion sends the text of that reply to the Machine. It removes Markdown markers, keeps link labels and skips code blocks longer than three lines or 160 characters. It does not send the conversation, tool results or a new message to Pi.
+
+The Machine sends the text to Google. Check the [Gemini API data terms](https://aistudio.google.com/docs/terms) before you use this with private replies. `audio.speak` accepts up to 64 KiB of UTF-8 bytes and makes one `gemini-3.8-flash-lite-tts` request with the Winchester English voice `en-gb-assistant-1`. The model has its own token limits. The Machine rejects incomplete audio instead of reading only part of the reply. FFmpeg converts the complete WAV to MP3 for the return trip. Stop cancels a pending job with `audio.cancel`. Google can still count a cancelled request against the project's quota.
+
+The player stays at the top across screens. Use it or Android media controls to pause, resume, seek or stop. Recording stops playback. The phone reuses audio from its private cache for up to a day. Android can remove cached files sooner.
+
+Each Windows Machine needs Node.js 18 or later and FFmpeg with `libmp3lame` on `PATH`. No Pi extension is necessary. To enable the speaker, save a Gemini API key under `USERDIR/machine` and restart Anvil. Run this in PowerShell as the user who runs Anvil. Replace `USERDIR` with the actual folder. Do not copy the encrypted file to another PC. Windows protects it for this user on this PC.
+
+```powershell
+$key = Read-Host 'Gemini API key' -AsSecureString
+$key | ConvertFrom-SecureString | Set-Content -Encoding ASCII -LiteralPath 'USERDIR\machine\gemini-tts.key'
+```
+
+Without the credential or the required programs the Machine omits `audio.speak`. Run `runtime/machine_serve.lua` and the emulator tests `MachinesTest#readsOnlyTheReplyAndReplaysItFromCache` and `MachinesTest#hidesSpeechOnMachinesWithoutIt`. These tests do not contact Google.
+
 ### Recordings
 
 Tap the microphone on home or in the composer. `RecordingService` starts only from the visible app. It needs no Machine or Pi session. The microphone service continues across screens, in the background and with the screen locked. The bar shows microphone peaks and elapsed time. The bar and notification have Pause, Resume and Stop. Allow notifications to use those controls outside Anvil.

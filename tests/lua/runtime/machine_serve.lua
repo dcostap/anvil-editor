@@ -138,6 +138,27 @@ test.describe("Machine server", function()
       test.equal(call(client, name, {}).error.code, features[name] and "invalid_request" or "unknown_method")
     end
     test.equal(features["audio.cancel"], features["audio.transcribe"])
+    test.ok(not features["audio.speak"])
+    client.socket:close()
+  end)
+
+  test.it("offers speech with a private key even without Pi and refuses empty or oversized text", function(context)
+    test.skip_if(PLATFORM ~= "Windows", "The speech credential uses Windows DPAPI")
+    stop_server(context)
+    local key = machine.protect(("test-key"):gsub(".", function(c) return c .. "\0" end))
+    write_file(context.user .. "/machine/gemini-tts.key", (key:gsub(".", function(c) return string.format("%02x", c:byte()) end)))
+    -- Stand-ins for optional programs. Invalid requests must never launch either one.
+    write_file(context.root .. "/node.exe", "")
+    write_file(context.root .. "/ffmpeg.exe", "")
+    context.server, context.discovery = machine_server.start(context.user, {context.project}, {PI_CODING_AGENT_DIR = context.root, PATH = context.root})
+    local client = connect(context.discovery)
+    local hello = call(client, "hello", {protocol = 1, token = context.discovery.token})
+    local features = {}
+    for _, name in ipairs(hello.result.features) do features[name] = true end
+    test.ok(features["audio.speak"] and features["audio.cancel"] and not features["audio.input"])
+    for _, text in ipairs({"", "  ", string.rep("a", 65537)}) do
+      test.equal(call(client, "audio.speak", {}, text).error.code, "invalid_request")
+    end
     client.socket:close()
   end)
 
@@ -383,6 +404,7 @@ test.describe("Machine server", function()
     test.equal(call(client, "files.write", {path = path, base = reply.result.version}).error.code, "forbidden")
     test.equal(call(client, "files.delete", {paths = {path}}).error.code, "forbidden")
     test.equal(call(client, "audio.transcribe", {}, "audio").error.code, "forbidden")
+    test.equal(call(client, "audio.speak", {}, "hello").error.code, "forbidden")
     test.equal(call(client, "audio.cancel", {}).error.code, "forbidden")
     test.equal(call(client, "audio.attach", {}, "audio").error.code, "forbidden")
     test.equal(call(client,"layout.set",{project=context.project,base=0,layout={groups={},active=0}}).error.code,"forbidden")

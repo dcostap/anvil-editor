@@ -222,6 +222,10 @@ class MachineLink(
     fun cancelTranscription() {
         val token = transcriptionToken ?: return
         transcriptionToken = null
+        cancelAudio(token)
+    }
+
+    fun cancelAudio(token: String) {
         if ("audio.cancel" in features) scope.launch {
             try { request("audio.cancel", JSONObject().put("token", token)) }
             catch (_: MachineError) { /* A disconnect also cancels the worker. */ }
@@ -794,7 +798,7 @@ class Swarm private constructor(private val context: Context) {
         links.forEach { it.check() }
     }
 
-    // Keep links open for file readers and audio transcriptions, even when no screen shows.
+    // Keep links open for file readers and audio jobs, even when no screen shows.
     private val holds = HashMap<MachineLink, Int>()
 
     fun hold(link: MachineLink) = scope.launch { holds[link] = (holds[link] ?: 0) + 1; connect() }

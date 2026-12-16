@@ -104,7 +104,7 @@ A JobScheduler job checks the latest stable release at most once an hour. It run
 
 The job downloads the APK only on an unmetered network. On a metered network, it waits for an unmetered one. It checks the size, the digest, the package name and the version code, then keeps the APK in `noBackupFilesDir`.
 
-The APK installs through `PackageInstaller` when the app has not shown for one minute and does not record. Android ends the app for the update. `UpdateReceiver` gets `MY_PACKAGE_REPLACED`, deletes the APK and starts the Followed Sessions again.
+The APK installs through `PackageInstaller` when the app has not shown for one minute and no recording or Read aloud session is active. Android ends the app for the update. `UpdateReceiver` gets `MY_PACKAGE_REPLACED`, deletes the APK and starts the Followed Sessions again.
 
 With `UPDATE_PACKAGES_WITHOUT_USER_ACTION`, Android can install a self-update without a question. Android 16 does; Android 10 and 11 cannot. The user must first allow Anvil to install unknown apps. Without that permission, the update cannot install in the background. Home then shows the version with Install. Install opens Android's question, which also offers the unknown-apps setting. A failed install skips that version. The next release tries again.
 

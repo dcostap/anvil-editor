@@ -131,9 +131,11 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) receive(intent)
         setContent {
             MaterialTheme(colorScheme = if (isSystemInDarkTheme()) DarkColors else LightColors) {
-                val inset = if (RecordingService.take != null) Modifier.statusBarsPadding() else Modifier
+                val inset = if (RecordingService.take != null || SpeechService.current != null || SpeechService.error != null)
+                    Modifier.statusBarsPadding() else Modifier
                 Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).then(inset)) {
                     RecordingBar()
+                    SpeechBar()
                     Companion(swarm)
                 }
                 preview?.let { file ->

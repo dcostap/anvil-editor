@@ -55,7 +55,7 @@ local FULL_CONTROL = {["projects.add"] = true, ["files.transfer"] = true, ["layo
   ["pi.image"] = true, ["pi.compact"] = true, ["sharing.set"] = true, ["external.register"] = true, ["external.post"] = true, ["chat.read"] = true,
   ["chat.recipients"] = true, ["chat.send"] = true, ["chat.reply"] = true, ["ports.open"] = true, ["ports.read"] = true,
   ["ports.write"] = true, ["ports.close"] = true, ["work.set"] = true, ["exec.start"] = true, ["exec.read"] = true,
-  ["exec.cancel"] = true, ["audio.attach"] = true, ["audio.transcribe"] = true, ["audio.cancel"] = true}
+  ["exec.cancel"] = true, ["audio.attach"] = true, ["audio.transcribe"] = true, ["audio.speak"] = true, ["audio.cancel"] = true}
 -- Tailscale Serve and other forwarders need a port that stays the same across restarts.
 local DEFAULT_PORT, OWNER_CHECK_SECONDS = 7690, 1
 if PLATFORM == "Windows" then

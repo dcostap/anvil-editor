@@ -45,7 +45,7 @@ class MachinesTest {
     private val port = arguments.getString("port")
 
     // The Machine that the app pairs with is this test's socket. The test reads each request and writes each reply.
-    private class Request(val id: Int, val method: String, val params: JSONObject)
+    private class Request(val id: Int, val method: String, val params: JSONObject, val payload: ByteArray)
 
     private inner class FakeMachine(private val socket: java.net.Socket) {
         // Replies to methods that the app repeats, such as the session list. The reader answers them at once, with the
@@ -56,6 +56,7 @@ class MachinesTest {
         val pages = java.util.concurrent.ConcurrentHashMap<String, (JSONObject) -> String>()
         private val queue = java.util.concurrent.LinkedBlockingQueue<Request>()
         var params = JSONObject()
+        var payload = ByteArray(0)
 
         init {
             Thread {
@@ -65,15 +66,15 @@ class MachinesTest {
                         assertEquals(MachineFrames.REQUEST, input.readUnsignedByte())
                         val id = input.readInt()
                         val json = ByteArray(input.readInt())
-                        val bytes = input.readInt()
-                        input.readFully(json); input.skipBytes(bytes)
+                        val bytes = ByteArray(input.readInt())
+                        input.readFully(json); input.readFully(bytes)
                         val body = JSONObject(String(json))
                         val method = body.getString("method")
                         val answer = repeated[method]
                         val params = body.optJSONObject("params") ?: JSONObject()
                         if (answer != null && queue.none { it.method == method })
                             reply(id, answer, pages[method]?.invoke(params) ?: repeatedBytes[method].orEmpty())
-                        else queue.put(Request(id, method, body.optJSONObject("params") ?: JSONObject()))
+                        else queue.put(Request(id, method, params, bytes))
                     }
                 } catch (_: java.io.IOException) {}
             }.apply { isDaemon = true }.start()
@@ -90,6 +91,7 @@ class MachinesTest {
                 }
                 assertEquals(method, next.method)
                 params = next.params
+                payload = next.payload
                 return next.id
             }
         }
@@ -561,6 +563,64 @@ class MachinesTest {
         rule.onNodeWithText("Old plan").assertDoesNotExist()
         rule.onNodeWithText("current Pi conversation", substring = true).assertDoesNotExist()
         rule.onNode(hasSetTextAction()).assert(hasText("Water the roses\n\nPlant tulips"))
+    }
+
+    @Test
+    fun readsOnlyTheReplyAndReplaysItFromCache() = fakeMachine {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val notifications = context.getSystemService(android.app.NotificationManager::class.java)
+        if (android.os.Build.VERSION.SDK_INT >= 33)
+            InstrumentationRegistry.getInstrumentation().uiAutomation.grantRuntimePermission(context.packageName, android.Manifest.permission.POST_NOTIFICATIONS)
+        val text = "**Done**. See [the report](https://example.com).\n\n```c\n" + "private code\n".repeat(60) + "```"
+        openPi("""[{"id":"a","role":"user","text":"prompt"},{"id":"b","role":"assistant","text":${JSONObject.quote(text)}}]""",
+            "\"terminal.list\",\"audio.speak\",\"audio.cancel\"")
+        fun waitFor(name: String) = rule.waitUntil(15000) { rule.onAllNodesWithContentDescription(name).fetchSemanticsNodes().isNotEmpty() }
+        fun tap(name: String) { waitFor(name); rule.onNodeWithContentDescription(name).performClick() }
+        tap("Read aloud")
+        val first = request("audio.speak")
+        assertEquals("Done. See the report.", payload.decodeToString().trim())
+        val token = params.getString("token")
+        tap("Stop reading")
+        val cancel = request("audio.cancel")
+        assertEquals(token, params.getString("token"))
+        reply(cancel, "{}")
+        fail(first, "cancelled", "Stopped")
+        tap("Read aloud")
+        fail(request("audio.speak"), "quota", "Speech quota reached")
+        rule.waitUntil(10000) { rule.onAllNodes(hasText("Speech quota reached")).fetchSemanticsNodes().isNotEmpty() }
+        tap("Read aloud")
+        val size = 16000 * 20
+        val wav = java.nio.ByteBuffer.allocate(44 + size).order(java.nio.ByteOrder.LITTLE_ENDIAN).apply {
+            put("RIFF".toByteArray()); putInt(size + 36); put("WAVEfmt ".toByteArray()); putInt(16)
+            putShort(1); putShort(1); putInt(8000); putInt(16000); putShort(2); putShort(16); put("data".toByteArray()); putInt(size)
+        }
+        val speech = request("audio.speak")
+        rule.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.CREATED)
+        reply(speech, "{}", wav.array())
+        fun session() = notifications.activeNotifications.firstNotNullOfOrNull {
+            it.notification.extras.getParcelable<android.media.session.MediaSession.Token>(android.app.Notification.EXTRA_MEDIA_SESSION)
+        }?.let { android.media.session.MediaController(context, it) }
+        rule.waitUntil(15000) { session()?.playbackState?.state == android.media.session.PlaybackState.STATE_PLAYING }
+        val controller = session()!!
+        controller.transportControls.pause()
+        rule.waitUntil(10000) { controller.playbackState?.state == android.media.session.PlaybackState.STATE_PAUSED }
+        controller.transportControls.seekTo(5000L)
+        rule.waitUntil(10000) { controller.playbackState?.position == 5000L }
+        rule.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
+        tap("Resume reading")
+        tap("Pause reading")
+        tap("Resume reading")
+        tap("Stop reading")
+        tap("Read aloud")
+        waitFor("Pause reading")
+        tap("Stop reading")
+    }
+
+    @Test
+    fun hidesSpeechOnMachinesWithoutIt() = fakeMachine {
+        openPi("""[{"id":"a","role":"assistant","text":"Done."}]""")
+        rule.waitUntil(10000) { rule.onAllNodes(hasText("Done.")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithContentDescription("Read aloud").assertDoesNotExist()
     }
 
     private fun allowRecording() {

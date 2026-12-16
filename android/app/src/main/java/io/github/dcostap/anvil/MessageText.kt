@@ -167,6 +167,25 @@ fun messageParts(text: String): List<Part> {
 
 private val BULLETS = setOf("-", "*", "+")
 
+// Only send the words in the selected reply. Keep link labels, not destinations or list markers.
+internal fun speechText(text: String): String {
+    fun plain(value: String): String {
+        val drop = BooleanArray(value.length)
+        for (span in MarkdownStyles.spans(value)) {
+            if (span.kind == MarkdownSpan.MARKER || span.kind == MarkdownSpan.LIST_MARKER) drop.fill(true, span.start, span.end)
+        }
+        return value.filterIndexed { index, _ -> !drop[index] }.trim()
+    }
+    return messageParts(text).mapNotNull { part ->
+        when (part) {
+            is Part.Text -> plain(part.text)
+            is Part.Code -> part.code.takeIf { it.length <= 160 && it.lines().size <= 3 }
+            is Part.Table -> (listOf(part.header) + part.rows).joinToString("\n") { plain(it.joinToString(", ")) }
+            Part.Rule -> null
+        }
+    }.joinToString("\n\n").trim()
+}
+
 fun renderMarkdown(text: String, colors: ColorScheme, links: List<FileLink> = emptyList(), open: (FileLink) -> Unit = {}): AnnotatedString {
     val spans = if (text.length <= 100_000) MarkdownStyles.spans(text) else emptyList()
     val drop = BooleanArray(text.length)

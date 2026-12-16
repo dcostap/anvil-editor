@@ -91,6 +91,7 @@ class RecordingService : Service() {
 
     @Suppress("DEPRECATION")
     private fun begin() {
+        SpeechService.stop()
         notifications.createNotificationChannel(NotificationChannel(CHANNEL, "Recordings", NotificationManager.IMPORTANCE_LOW))
         // Write to a unique destination. A failed stop or a later take cannot erase this one.
         val folder = recordings().apply { mkdirs() }
