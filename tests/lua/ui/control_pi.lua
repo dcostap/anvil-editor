@@ -99,15 +99,24 @@ test.describe("Pi controls Anvil", function()
       if diagnostic then diagnostic:close() end
       test.equal(result.status, "completed", detail or result.error)
       test.equal(result.result, "ANVIL_PARENT_RESULT", detail)
-      local answer
+      -- The parent ended its turn after pi_start. Only the child's reply to its initial task lets it continue to
+      -- agent_send, so the second reply also proves that the first one arrived.
+      local first, explicit
       test.ok(wait(function()
-        local transcript = call("agent_transcript", {terminal = ready.terminal, instance = ready.instance, format = "json"})
+        local transcript = call("agent_transcript", {terminal = ready.terminal, instance = ready.instance,
+          format = "json", limit = 100})
+        first, explicit = {}, nil
         for _, message in ipairs(transcript.messages) do
-          if message.custom_type == "anvil-reply" then answer = message; return true end
+          if message.custom_type == "anvil-reply" then
+            if message.text:find("ANVIL_INITIAL_ANSWER", 1, true) then first[#first + 1] = message end
+            if message.text:find("ANVIL_EXPLICIT_ANSWER", 1, true) then explicit = message end
+          end
         end
-      end, 30), "The parent did not receive the reply in its transcript")
-      test.contains(answer.text, "ANVIL_EXPLICIT_ANSWER")
-      test.ok(answer.reply_to, "The reply must name its original request")
+        return explicit
+      end, 120), "The parent did not receive both replies in its transcript")
+      test.equal(#first, 1, "The reply to the initial task must arrive once")
+      test.ok(first[1].reply_to and explicit.reply_to, "A reply must name its original request")
+      test.ok(first[1].reply_to ~= explicit.reply_to, "Each reply must name its own request")
       test.equal(panes.active(), source, "An agent took the user's focus")
       local count = 0
       for _, pane in ipairs(panes.ordered()) do if not initial[pane.id] then count = count + 1 end end

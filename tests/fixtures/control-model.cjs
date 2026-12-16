@@ -19,19 +19,22 @@ const server = http.createServer(async (req, res) => {
       throw new Error("Pi did not receive Anvil instructions");
     }
     let name, args, answer;
+    // The child answers each request with anvil_reply, then ends its turn.
+    const replied = messages.at(-1)?.role === "tool" && text(messages.at(-1).content).includes("Reply recorded");
+    const reply = (task, answer) => {
+      const request = user.match(new RegExp("Request: ([a-f0-9]+)\\s*" + task))?.[1];
+      if (!request) throw new Error("No request ID for the explicit reply to " + task);
+      name = "anvil_reply"; args = {request, text: answer};
+    };
     if (user.includes("ANVIL_EXPLICIT_ANSWER")) {
       answer = "ANVIL_PARENT_RESULT";
     } else if (user.includes("ANVIL_EXPLICIT_TASK")) {
-      if (messages.some(m => m.role === "tool" && text(m.content).includes("Reply recorded"))) {
-        answer = "ANVIL_CHILD_RESULT";
-      } else {
-        const request = user.match(/Request: ([a-f0-9]+)\s*ANVIL_EXPLICIT_TASK/)?.[1];
-        if (!request) throw new Error("No request ID for the explicit reply");
-        name = "anvil_reply"; args = {request, text: "ANVIL_EXPLICIT_ANSWER"};
-      }
+      if (replied) answer = "ANVIL_CHILD_RESULT";
+      else reply("ANVIL_EXPLICIT_TASK", "ANVIL_EXPLICIT_ANSWER");
     } else if (!user.includes("ANVIL_PARENT_TASK")) {
       if (!user.includes("ANVIL_CHILD_TASK")) throw new Error("Unknown test task: " + user.slice(-500));
-      answer = "ANVIL_CHILD_RESULT";
+      if (replied) answer = "ANVIL_CHILD_RESULT";
+      else reply("ANVIL_CHILD_TASK", "ANVIL_INITIAL_ANSWER");
     } else {
       const last = messages.filter(m => m.role === "tool").at(-1);
       const call = last && messages.flatMap(m => m.tool_calls || []).find(c => c.id === last.tool_call_id);
@@ -44,6 +47,9 @@ const server = http.createServer(async (req, res) => {
         name = "pi_start";
         args = {cwd: root, provider: "anvil-test", model: "scripted", thinking: "off", task: "ANVIL_CHILD_TASK",
           pane: data.caller_pane, placement: "split", direction: "right", request_id: "test-child"};
+      } else if (call.function.name.endsWith("pi_start") && !user.includes("ANVIL_INITIAL_ANSWER")) {
+        // The parent ends its turn. The child's explicit reply to the initial task starts the next one.
+        answer = "ANVIL_PARENT_RESULT";
       } else if (data.operation && data.status === "starting") {
         name = "operation_read"; args = {operation: data.operation};
         await new Promise(resolve => setTimeout(resolve, 250));
@@ -52,11 +58,11 @@ const server = http.createServer(async (req, res) => {
       } else if (data.terminal && data.instance && data.task && data.status !== "completed") {
         if (data.status === "failed" || data.status === "interrupted") throw new Error(JSON.stringify(data));
         name = "agent_wait"; args = {terminal: data.terminal, instance: data.instance, task: data.task, timeout_ms: 10000};
-      } else if (data.status === "completed" && data.result === "ANVIL_CHILD_RESULT") {
+      } else if (data.status === "completed" && data.result === "ANVIL_INITIAL_ANSWER") {
         // A copied agent address names only the Terminal.
-        name = "agent_transcript"; args = {terminal: data.terminal, limit: 2};
+        name = "agent_transcript"; args = {terminal: data.terminal, limit: 10};
       } else if (call.function.name.endsWith("agent_transcript")) {
-        if (!/ assistant\]\nANVIL_CHILD_RESULT/.test(data) || !/ anvil-task from [^\]]+\]\n/.test(data)) {
+        if (!/ anvil-task from [^\]]+\]\n[^]*ANVIL_CHILD_TASK/.test(data)) {
           throw new Error("Pi did not receive the child's conversation: " + data);
         }
         name = "agent_send";

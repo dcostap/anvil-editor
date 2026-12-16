@@ -41,7 +41,7 @@ The result reports `accepted` when Anvil queues the request to the Project Sideb
 
 `pi_start` requires `cwd`, `provider`, `model`, and `thinking`. It opens an independent Pi conversation in a visible Terminal Pane. It copies no conversation or model choice from the caller. The starting directory must exist.
 
-The result contains an `operation` ID. Poll `operation_read` until its status becomes `ready` or `failed`. Pi readiness includes its exact selected model and thinking level. An optional initial `task` starts only after this check.
+The result contains an `operation` ID. Poll `operation_read` until its status becomes `ready` or `failed`. Pi readiness includes its exact selected model and thinking level. An optional initial `task` starts only after this check. It works as an `agent_send` from the caller: an explicit reply reaches the calling Pi, also from another Project.
 
 Use `agent_send` to steer active work or start a turn when Pi is idle. Agent messages and replies release tool waits that support Anvil steering. For example, a foreground bash command can continue in the background. Other tools finish normally before Pi reads the message. Messages retain their source Terminal and appear as agent messages, not human messages.
 

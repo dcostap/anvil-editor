@@ -175,9 +175,14 @@ function M.new(server, live_record, open_ids)
             tostring(args.instance), current), "replaced")
         end
         local sender = "machine:" .. (client.device or "owner") .. "/" .. tostring(args.sender or "local"):sub(1, 128)
+        -- A Pi of this Machine, for example the caller of `pi_start` with a task. Its Project can differ from the
+        -- Project process that sends for it.
+        local origin_id = not client.device and args.sender or nil
+        local origin = origin_id and registered[origin_id]
         local info = args.sender_info
         if type(info) == "table" then
           info.terminal = args.sender
+          if origin then info.project = origin.control.project_key end
           info.machine = client.device and (client.name or client.device) or nil
           info.other_project = info.machine ~= nil or info.project ~= control.project_key
         end
@@ -186,6 +191,13 @@ function M.new(server, live_record, open_ids)
         local images = method == "agent_transcript" and args.images == true
         args.images = nil
         local value = control:call(method, args, sender, info)
+        -- The sending Pi gets an explicit reply, as for its own `agent_send`.
+        local peer = origin and origin.control.peers[origin_id]
+        if method == "agent_send" and peer and hub and type(value) == "table" and value.task then
+          hub:follow_reply({terminal = origin_id, instance = peer.instance, control = origin.control},
+            {terminal = value.terminal, instance = value.instance, control = control, project = control.project_key,
+              other_project = control ~= origin.control}, value.task)
+        end
         if method == "agent_transcript" then
           local query = value
           query.options.images = images or nil
