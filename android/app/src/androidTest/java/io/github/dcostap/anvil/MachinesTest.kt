@@ -1136,6 +1136,22 @@ class MachinesTest {
         rule.waitUntil(10_000) { rule.onAllNodesWithContentDescription("pasted.png").fetchSemanticsNodes().isNotEmpty() }
     }
 
+    // A tap on a photo of a message that is not in the transcript yet shows it over the whole screen.
+    @Test
+    fun opensThePhotoOfAQueuedMessage() = fakeMachine {
+        openPi(features = "\"terminal.list\",\"files.put_temp\"")
+        val link = Swarm.of(InstrumentationRegistry.getInstrumentation().targetContext).links.first()
+        val png = java.io.ByteArrayOutputStream().also { android.graphics.Bitmap.createBitmap(40, 30, android.graphics.Bitmap.Config.ARGB_8888)
+            .compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+        rule.runOnIdle { link.attach("t1", Attachment("photo", "queued.png", "image/png", png)) }
+        rule.waitUntil(10_000) { rule.onAllNodesWithContentDescription("queued.png").fetchSemanticsNodes().isNotEmpty() }
+        tapSend()
+        request("files.put_temp")
+        rule.waitUntil(10_000) { rule.onAllNodesWithContentDescription("Remove queued.png").fetchSemanticsNodes().isEmpty() }
+        rule.onNodeWithContentDescription("queued.png").performClick()
+        rule.waitUntil(10_000) { rule.onAllNodesWithContentDescription("Image").fetchSemanticsNodes().isNotEmpty() }
+    }
+
     // Projects that no desktop Window shows and that run no Terminals fold by their last activity. The search shows
     // the Projects that match, also in a folded group.
     @Test

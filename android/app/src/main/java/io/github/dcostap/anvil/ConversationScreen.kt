@@ -329,6 +329,10 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
         }
     }
     var viewing by remember { mutableStateOf<ImageBitmap?>(null) }
+    fun view(file: Attachment) = scope.launch {
+        val image = withContext(Dispatchers.IO) { try { decodeSampled(file.readBytes(), 2048) } catch (_: java.io.IOException) { null } }
+        if (image == null) actionError = "Cannot read the photo" else viewing = image
+    }
     // Pi's model and thinking level. The newest change in the transcript, from here or the desktop, reads them again.
     var setup by chat::setup
     // The draft, which the link keeps as a text field state, so the keyboard can paste images into it.
@@ -467,7 +471,7 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
                     contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 12.dp + dock)) {
                     items(outbox.asReversed(), key = { "out:" + it.id }) { message ->
                         OutgoingRow(message, working, starting = instance.isEmpty(), listMotion().then(gap), retry = { link.retry(conversation, message.id); toBottom() },
-                            takeBack = { link.takeBack(conversation, message.id) })
+                            takeBack = { link.takeBack(conversation, message.id) }, view = { view(it) })
                     }
                     if (connecting && messages.isEmpty()) item(key = "connecting") { Shimmering("Connecting to Pi", listMotion().then(gap)) }
                     else if (!loaded && readError == null) item(key = "loading") { ConversationSkeleton(listMotion().then(gap)) }
@@ -628,7 +632,8 @@ fun Notice(text: String, modifier: Modifier = Modifier, action: Pair<String, () 
 // A message that this phone sent and Pi's transcript does not show yet. It shows where it will appear, at the
 // bottom, with its delivery under it.
 @Composable
-private fun OutgoingRow(message: Outgoing, working: Boolean, starting: Boolean, modifier: Modifier, retry: () -> Unit, takeBack: () -> Unit) {
+private fun OutgoingRow(message: Outgoing, working: Boolean, starting: Boolean, modifier: Modifier, retry: () -> Unit, takeBack: () -> Unit,
+    view: (Attachment) -> Unit) {
     val colors = MaterialTheme.colorScheme
     val problem = message.state == Delivery.Failed || message.state == Delivery.Unconfirmed
     val pending = message.state == Delivery.Waiting || message.state == Delivery.Sending
@@ -640,8 +645,8 @@ private fun OutgoingRow(message: Outgoing, working: Boolean, starting: Boolean, 
             for (file in message.attachments) key(file.id) {
                 if (file.image) {
                     val thumbnail = rememberThumbnail(file)
-                    thumbnail?.let { Image(it, file.name, Modifier.size(96.dp).clip(RoundedCornerShape(16.dp)).border(1.dp, edge, RoundedCornerShape(16.dp)),
-                        contentScale = ContentScale.Crop) }
+                    thumbnail?.let { Image(it, file.name, Modifier.size(96.dp).clip(RoundedCornerShape(16.dp)).border(1.dp, edge, RoundedCornerShape(16.dp))
+                        .press(RoundedCornerShape(16.dp)) { view(file) }, contentScale = ContentScale.Crop) }
                 } else FileChip(file.name, Modifier.height(48.dp).widthIn(max = 220.dp))
             }
         }
