@@ -1014,20 +1014,22 @@ end
 
 -- The Machine has no such session, or it did not start the shell.
 function TerminalView:end_remote_session(status)
-  local err = self.remote.error
+  local err, gone = self.remote.error, self.remote.gone
   core.log_quiet("Terminal Session %s ended on its Machine: %s", tostring(self.session_id), err)
   self.session:close()
   self.session, self.remote, self.running = nil, nil, false
   core.redraw = true
-  if (status.attach_count or 0) == 0 then
+  if not gone then
     self.state, self.launch_error, self.snapshot = "failed", err, nil
     return
   end
-  -- The shell ended while this PC was away. Its View leaves its Pane, as after an exit.
+  -- The shell ended while this PC was away. A live View leaves its Pane, as after an exit. A View from the
+  -- Workspace that never attached also closes an otherwise empty Pane.
   self.state = "exited"
   local pane = panes.pane_for_view(self)
   if pane then
-    panes.close_view(pane, { view = self, force = true, keep_pane = true, focus = core.active_view == self })
+    panes.close_view(pane, { view = self, force = true, keep_pane = (status.attach_count or 0) > 0,
+      focus = core.active_view == self })
   end
 end
 

@@ -9,6 +9,13 @@ local common = require "core.common"
 local machine_terminal = {}
 local listed, watched
 local closing, revision = {}, 0
+-- The IDs of sessions that a Machine said it does not have.
+local gone = {}
+
+-- True when a Machine said that it has no Terminal Session `id`.
+function machine_terminal.gone(id)
+  return gone[id] == true
+end
 
 -- Stop offering the last View's session while its CLOSE travels to the host.
 function machine_terminal.closing(remote)
@@ -129,13 +136,15 @@ function machine_terminal.connect(client, session, id, start, workspace_restore,
           -- A closed shared Pane in this PC's old Workspace must not start a replacement shell.
           for _, method in ipairs(client.features or {}) do if method == "layout.get" then start = nil; break end end
         end
+        -- Session IDs are random, so a session that the Machine does not have never comes back.
+        if err and err.code == "not_found" and not starting then gone[remote.id] = true end
         if err and err.code == "not_found" and not starting and not attached and start then
           core.log_quiet("Remote Terminal Session %s is gone; start a new shell", remote.id)
           remote.id = nil
         elseif err and (err.code == "not_found" or (starting and not TRANSPORT[err.code])) then
           core.log_quiet("Remote Terminal Session %s ended on its Machine: %s %s", tostring(remote.id),
             tostring(err.code), tostring(err.message))
-          remote.error = err.message or "The Terminal Session has ended"
+          remote.error, remote.gone = err.message or "The Terminal Session has ended", not starting
           return
         else
           local link = not err and session:wanted_size() and session:attach_remote(result)

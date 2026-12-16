@@ -259,6 +259,46 @@ test.describe("Terminal on a Machine", function()
     assert(ok,err)
   end)
 
+  test.it("drops a gone Terminal from the Machine's layout and publishes the rest", function(context)
+    local sync = require "core.shared_layout"
+    local reply
+    local function request(method, params)
+      reply, params.project = nil, context.project
+      fs.machine:request(method, params, nil, function(err, r) reply = r or err end)
+      wait_until({}, function() return reply end, "Layout request timed out")
+      return reply
+    end
+    wait_until({},function() return fs.machine.state == "ready" end,"Machine not ready")
+    test.is_nil(fs.wait(fs.write, context.project .. PATHSEP .. "kept.txt", "kept\n", nil, nil))
+    -- The layout names a live session. The session then ends while no PC shows it.
+    local host = open(context, {})
+    wait_text(host, "ANVIL_ECHO_READY:project")
+    local gone = host.session_id
+    test.equal(request("layout.set", {base=0, layout={groups={{axis="x", ratio=0.5, a={file="kept.txt"},
+      b={terminal=gone}}}, active=2}}).revision, 1)
+    local record = assert(machine_record(context, gone))
+    host:on_close()
+    local alive = require("terminal_link").host_alive
+    wait_until({}, function() return not alive(record.host_pid, record.host_creation_time) end,
+      "The Machine kept a closed View's shell")
+    local stale = terminal.from_state({cwd=context.project, shell=ECHO_SHELL, session_id=gone}, nil, "workspace")
+    context.views[#context.views+1] = stale
+    local pane = assert(panes.create { focus = false, factory = function() return stale end })
+    wait_until(stale, function() return stale.state ~= "reconnecting" end, "The restored View did not end")
+    test.not_ok(panes.contains(pane), "A restored View of a gone session kept its Pane")
+    local restored = core.workspace_restored
+    core.workspace_restored = true
+    local ok, err = pcall(function()
+      sync.start(context.project)
+      wait_until({}, function() return request("layout.get", {}).revision == 2 end, "This PC did not publish the cleaned layout")
+      test.equal(reply.layout.groups[1].file, "kept.txt")
+      test.equal(reply.layout.active, 1)
+      test.equal(panes.count(), 1)
+    end)
+    core.workspace_restored = restored
+    assert(ok, err)
+  end)
+
   test.it("runs its shell on the Machine, and closing the View ends that shell", function(context)
     local view = open(context, {})
     wait_text(view, "ANVIL_ECHO_READY:project")
@@ -733,7 +773,11 @@ test.describe("Terminal on a Machine", function()
     local gone = string.rep("0", 32)
     local stale = terminal.from_state({cwd=context.project, shell=ECHO_SHELL, session_id=gone}, nil, "workspace")
     context.views[#context.views+1] = stale
-    wait_until(stale,function() return stale.state == "failed" end,"A cached Workspace revived a closed shared Terminal")
+    local pane = assert(panes.create { focus = false, factory = function() return stale end })
+    wait_until(stale,function() return stale.state ~= "reconnecting" end,"The restored View did not end")
+    test.not_equal(stale.state, "failed", "A restored View of a gone session stayed as a failed placeholder")
+    test.is_nil(stale.session, "A cached Workspace revived a closed shared Terminal")
+    test.not_ok(panes.contains(pane), "A restored View of a gone session kept its Pane")
     local view = terminal.from_state { cwd = context.project, shell = ECHO_SHELL, session_id = gone }
     context.views[#context.views + 1] = view
     wait_text(view, "ANVIL_ECHO_READY:project")

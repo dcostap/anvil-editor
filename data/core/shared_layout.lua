@@ -56,8 +56,36 @@ local function key(item)
   return item.file and "file:" .. common.path_compare_key(item.file) or "terminal:" .. item.terminal
 end
 
--- `keep` holds local Panes that stay open when the layout does not name them.
+-- `state` without the Terminals that the Machine said it does not have. The second value is true when it dropped one.
+local function without_gone(state)
+  local gone = require("core.machine_terminal").gone
+  local index, kept, active, dropped = 0, 0, 0, false
+  local function prune(n)
+    if n.axis then
+      local a, b = prune(n.a), prune(n.b)
+      if a and b then return {axis=n.axis, ratio=n.ratio, a=a, b=b} end
+      return a or b
+    end
+    index = index + 1
+    if n.terminal and gone(n.terminal) then dropped = true; return nil end
+    kept = kept + 1
+    if index == state.active then active = kept end
+    return n
+  end
+  local groups = {}
+  for _, g in ipairs(state.groups) do
+    local tree = prune(g)
+    if tree then groups[#groups+1] = tree end
+  end
+  if not dropped then return state, false end
+  return {groups=groups, active=active}, true
+end
+
+-- `keep` holds local Panes that stay open when the layout does not name them. On success, the second value is true
+-- when the layout named a Terminal that the Machine no longer has, so this PC must publish the result.
 function M.apply(root, state, keep)
+  local pruned
+  state, pruned = without_gone(state)
   -- Changing the active Pane does not replace groups or change any View's local navigation state.
   local current, identified = capture(root,false)
   if identified and fingerprint(current.groups) == fingerprint(state.groups) then
@@ -70,7 +98,7 @@ function M.apply(root, state, keep)
         end
       end
     end
-    return true
+    return true, pruned
   end
   local available, used, leaves, obsolete = {}, {}, {}, {}
   local by_id = {}
@@ -175,7 +203,7 @@ function M.apply(root, state, keep)
   local trees = {}
   for i,n in ipairs(state.groups) do trees[i]=tree(n) end
   panes.arrange_shared(trees,leaves[state.active] and leaves[state.active].pane,used)
-  return true
+  return true, pruned
 end
 
 function M.start(root)
@@ -232,8 +260,8 @@ function M.start(root)
             local ok,why = M.apply(root,incoming.layout,fresh)
             if ok then
               revision,baseline,blocked=incoming.revision,fingerprint(M.capture(root)),nil
-              -- An empty baseline makes the next round publish the new Panes.
-              if fresh and next(fresh) then baseline = "" end
+              -- An empty baseline makes the next round publish the new Panes or the cleaned layout.
+              if fresh and next(fresh) or why then baseline = "" end
               restored = nil
             elseif why ~= blocked then
               blocked=why
