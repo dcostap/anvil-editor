@@ -268,8 +268,11 @@ module.exports = function (pi) {
     pi.events?.emit?.(COMPACT_WITH_MODEL, probe);
     return probe.accepted === true;
   }
-  // The last failed compaction, until the next one starts: {text, time}.
-  let compactionError;
+  // A model extension can spend the whole compaction in its own session_before_compact handler before ours runs.
+  let compactRequest, compactionError;
+  const compacting = () => Boolean(compactRequest) || inspect.compacting();
+  const deferred = [];
+  const busy = () => deferred.length > 0 || compacting() || !ctx.isIdle();
   // The last usage limits that an extension reported, or undefined.
   let limits;
   pi.events?.on?.(USAGE_LIMITS, value => { limits = value && typeof value === "object" ? value : undefined; });
@@ -279,20 +282,30 @@ module.exports = function (pi) {
   // Pi's compact() stops a running turn, so the phone compacts only while Pi is idle. Without a model, Pi compacts
   // with its current model.
   function compact(provider, model, instructions) {
-    if (!ctx.isIdle()) throw new Error("Pi compacts only while idle. Try again when Pi finishes.");
+    if (busy()) throw new Error("Pi compacts only while idle. Try again when Pi finishes.");
     compactionError = undefined;
-    if (model === undefined) return ctx.compact({customInstructions: instructions || undefined, onError: compactionFailed});
-    const request = {provider, model, instructions: instructions || undefined, accepted: false,
-      done: error => { if (error) compactionFailed(error); }};
-    pi.events?.emit?.(COMPACT_WITH_MODEL, request);
-    if (!request.accepted) throw new Error("No Pi extension compacts with a chosen model");
+    const done = error => {
+      if (compactRequest !== done) return;
+      compactRequest = undefined;
+      if (error) compactionFailed(error);
+    };
+    compactRequest = done;
+    try {
+      if (model === undefined) return ctx.compact({customInstructions: instructions || undefined, onComplete: () => done(), onError: done});
+      const request = {provider, model, instructions: instructions || undefined, accepted: false, done};
+      pi.events?.emit?.(COMPACT_WITH_MODEL, request);
+      if (!request.accepted) throw new Error("No Pi extension compacts with a chosen model");
+    } catch (error) {
+      compactRequest = undefined;
+      throw error;
+    }
   }
   // Context use as in Pi's footer, for the phone's transcript reads.
   function contextStatus() {
     const usage = ctx.getContextUsage?.();
     return {tokens: usage?.tokens ?? null, window: usage?.contextWindow ?? ctx.model?.contextWindow ?? 0,
       percent: usage?.percent ?? null, auto: pi.getSettings?.()?.compaction?.enabled !== false,
-      compacting: inspect.compacting(), ...(compactionError ? {error: compactionError} : {}), ...(limits ? {limits} : {})};
+      compacting: compacting(), ...(compactionError ? {error: compactionError} : {}), ...(limits ? {limits} : {})};
   }
   // A message that names a command runs it, as in Pi's editor. Returns false for other text, such as "/etc/hosts".
   // Other commands, such as an extension's, run only in Pi's Terminal. The phone opens its own sheets for the useful ones.
@@ -304,7 +317,7 @@ module.exports = function (pi) {
     const known = (pi.getCommands?.() || []).find(command => command.name === name);
     if (known && !REMOTE_SOURCES.has(known.source)) throw new Error(`Pi runs /${name} only in its Terminal`);
     if (known) {
-      if (!ctx.isIdle()) throw new Error(`Pi runs /${name} only while idle. Send it again when Pi finishes.`);
+      if (busy()) throw new Error(`Pi runs /${name} only while idle. Send it again when Pi finishes.`);
       pi.sendUserMessage(text.trim(), {expandPromptTemplates: true});
       return true;
     }
@@ -323,6 +336,7 @@ module.exports = function (pi) {
   function save() {
     // Store changes, not a complete copy of all earlier task results on each event.
     for (const [kind, values] of [["receipt", receipts], ["task", tasks]]) for (const value of values.values()) {
+      if (value.status === "pending") continue; // An agent message still waits in this instance's queue.
       const key = kind + ":" + value.id, text = JSON.stringify(value);
       if (persisted.get(key) === text) continue;
       pi.appendEntry(ENTRY, { kind, value: JSON.parse(text) });
@@ -343,6 +357,18 @@ module.exports = function (pi) {
   const party = sender => sender && {name: sender.name, terminal: sender.terminal, instance: sender.instance,
     external: sender.external, project: sender.project, machine: sender.machine, other_project: sender.other_project};
 
+  // Pi can still be busy without a live run inside session_compact, or while another extension compacts.
+  const blocked = () => compacting() || (!ctx.isIdle() && "signal" in ctx && !ctx.signal);
+
+  // Pi queues typed input during compaction, but rejects extension prompts. A device needs a receipt now, not
+  // after a long compaction. Keep messages in arrival order and decide whether to steer only at delivery.
+  function defer(command, receipt) {
+    if (!deferred.length && !blocked()) return false;
+    if (command.action !== "human") receipt.status = "pending";
+    deferred.push({command, receipt});
+    return true;
+  }
+
   function receive(command, endpoint) {
     if (!command || typeof command.id !== "string" || command.id.length > 128) return;
     // The move has copied the old file. Leave the command in the server queue for the moved conversation.
@@ -354,23 +380,29 @@ module.exports = function (pi) {
     receipts.set(command.id, receipt);
     const from = command.sender;
     if (from && !from.external && from.terminal && from.name) names.set(from.terminal, clean(from.name));
+    dispatch(command, receipt);
+  }
+
+  function dispatch(command, receipt, queued = false) {
+    const {endpoint} = receipt;
     try {
       if (command.action === "interrupt") {
         save();
         ctx.abort();
       } else if (command.action === "human") {
-        if (command.instance !== instance || endpoint !== hostDiscovery) throw new Error("Conversation changed");
-        if (typeof command.text !== "string" || !command.text.trim() || Buffer.byteLength(command.text) > 32768) throw new Error("Invalid reply");
-        save();
-        const context = command.answer_time ? `In reply to your answer at ${new Date(command.answer_time * 1000).toISOString()}:\n\n` : "";
-        if (context || !runCommand(command.text)) {
-          const busy = !ctx.isIdle();
-          pi.sendUserMessage(withPastedImages(context + command.text, ctx.model), {deliverAs: "steer"});
-          request = command.id; // Project Chat posted this message itself.
-          // A typed steer ends a tool's wait through Pi's input event. This message does not fire it, so a tool that
-          // waits, such as a subagent wait, would hold the message until the wait ends.
-          if (busy) pi.events.emit("anvil:agent-steer", undefined);
+        if (!queued) {
+          if (command.instance !== instance || endpoint !== hostDiscovery) throw new Error("Conversation changed");
+          if (typeof command.text !== "string" || !command.text.trim() || Buffer.byteLength(command.text) > 32768) throw new Error("Invalid reply");
+          save();
+          if (!command.answer_time && runCommand(command.text)) return;
+          if (defer(command, receipt)) return;
         }
+        const context = command.answer_time ? `In reply to your answer at ${new Date(command.answer_time * 1000).toISOString()}:\n\n` : "";
+        const steering = !ctx.isIdle();
+        pi.sendUserMessage(withPastedImages(context + command.text, ctx.model), {deliverAs: "steer"});
+        request = command.id; // Project Chat posted this message itself.
+        // A typed steer ends a tool's wait through Pi's input event. This message does not fire it.
+        if (steering) pi.events.emit("anvil:agent-steer", undefined);
       } else if (command.action === "compact") {
         if (command.instance !== instance || endpoint !== hostDiscovery) throw new Error("Conversation changed");
         if (command.model !== undefined && (typeof command.model !== "string" || typeof command.provider !== "string")) {
@@ -392,6 +424,8 @@ module.exports = function (pi) {
         if (typeof command.text !== "string" || !command.text.trim() || command.text.length > 32768) {
           throw new Error("Invalid task text");
         }
+        if (!queued && defer(command, receipt)) return;
+        receipt.status = "accepted";
         const isReply = command.action === "reply", startsTurn = ctx.isIdle();
         if (!isReply && startsTurn) {
           active = {id: command.id, text: command.text, from: command.from, status: "running", created: Date.now()};
@@ -512,7 +546,7 @@ module.exports = function (pi) {
         body: JSON.stringify({ instance,
           wait: file === hostDiscovery && transcripts.size <= 1 || undefined, session: ctx.sessionManager.getSessionFile(), chat: posts?.slice(0, 16),
           model: ctx.model && { provider: ctx.model.provider, id: ctx.model.id },
-          thinking: pi.getThinkingLevel(), busy: !ctx.isIdle(), mcp: Boolean(connection),
+          thinking: pi.getThinkingLevel(), busy: busy(), mcp: Boolean(connection),
           capabilities: {transcript: true, activity: true}, activity: inspect.activity(ctx),
           transcripts: [...transcripts.values()].slice(0, 1).map(({created, ...reply}) => reply),
           capacity: LIMIT - receipts.size, receipts: changed("receipt", [...receipts.values()].filter(r => !r.endpoint || r.endpoint === file)
@@ -538,7 +572,7 @@ module.exports = function (pi) {
           if (transcripts.has(request.id) || transcripts.size >= 16) continue;
           let result, error;
           try {
-            result = inspect.transcript(ctx, request.options);
+            result = inspect.transcript(ctx, request.options, busy());
             if (request.options?.format === "json" && !request.options.overview) result.context = contextStatus();
             // Match Anvil's reply limit, including metadata and JSON escaping.
             if (Buffer.byteLength(JSON.stringify({id: request.id, result})) > 256 * 1024) {
@@ -562,6 +596,11 @@ module.exports = function (pi) {
     if (stopped || !ctx) return;
     let pause = 500;
     try {
+      // Run outside Pi's completion handlers. Give the first prompt time to start before steering it.
+      if (deferred.length && !blocked()) {
+        const {command, receipt} = deferred.shift();
+        dispatch(command, receipt, true);
+      }
       // Anvil's MCP server runs in the Machine server, so Pi registers it there. The Project process that shows this
       // Terminal also reports on it, for its Panes and for pi_start.
       try { await exchangeAt(discovery, false); } catch {}
@@ -655,6 +694,8 @@ module.exports = function (pi) {
     const move = process[moveKey];
     if (ctx && move && move.source === ctx.sessionManager.getSessionFile()) move.state.set("anvil-instance", instance);
     stopped = true;
+    compactRequest = undefined;
+    deferred.length = 0;
     usedMcp = false;
     updateFooter();
     clearTimeout(timer);

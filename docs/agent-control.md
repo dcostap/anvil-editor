@@ -99,6 +99,8 @@ User, assistant, custom messages, summaries, and model and thinking-level change
 
 The read uses the current branch's recorded history, including messages from before compaction. It does not reproduce the model's edited or compacted context. A recorded message can belong to a turn that is still active; `active_turn` reports this. The result also includes the leaf ID and session name when available.
 
+A `compaction_summary` entry includes `tokens_before` when Pi recorded the context size before compaction. A `branch_summary` describes a branch change, not a compaction.
+
 | Argument | Behavior |
 | --- | --- |
 | `instance` | Read only this conversation. Default: the Terminal's current conversation. |

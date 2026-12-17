@@ -1025,6 +1025,29 @@ class MachinesTest {
     }
 
     @Test
+    fun showsQueuedMessagesAndCompletedCompaction() = fakeMachine {
+        openPi()
+        repeatedBytes["agent_transcript"] = """{"instance":"i1","messages":[],"active_turn":true,
+            "context":{"window":400000,"compacting":true}}"""
+        rule.waitUntil(10_000) { rule.onAllNodes(hasText("Compacting")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNode(hasSetTextAction()).performTextReplacement("Continue the work")
+        tapSend()
+        reply(request("chat.send"), "{}")
+        rule.waitUntil(10_000) { rule.onAllNodes(hasText("Queued until compaction finishes")).fetchSemanticsNodes().isNotEmpty() }
+        val now = java.time.Instant.now()
+        repeatedBytes["agent_transcript"] = """{"instance":"i1","active_turn":true,"context":{"window":400000,"compacting":false},"messages":[
+            {"id":"c","role":"compaction_summary","tokens_before":362898,"text":"## Goal\nKeep the roses.\n\nWater each morning.","timestamp":"$now"},
+            {"id":"m","role":"user","text":"Continue the work","timestamp":"$now"}]}"""
+        rule.waitUntil(10_000) { rule.onAllNodes(hasText("Context compacted")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("Queued until compaction finishes").assertDoesNotExist()
+        rule.onNodeWithText("Continue the work").assertExists()
+        rule.onNodeWithText("Keep the roses.").assertExists()
+        rule.onNodeWithText("Context compacted").performClick()
+        rule.onNodeWithText("363k tokens before compaction").assertExists()
+        rule.onNodeWithText("Water each morning.", substring = true).assertExists()
+    }
+
+    @Test
     fun offersCommandsWithoutDuplicatingTheComposerControls() = fakeMachine {
         openPi(features = "\"terminal.list\",\"pi.models\",\"pi.compact\"")
         reply(request("pi.models"), phoneSetup.replace("\"id\":\"fast\"},", "\"id\":\"deep\"},"))

@@ -470,7 +470,8 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
                     verticalArrangement = Arrangement.Bottom,
                     contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 12.dp + dock)) {
                     items(outbox.asReversed(), key = { "out:" + it.id }) { message ->
-                        OutgoingRow(message, working, starting = instance.isEmpty(), listMotion().then(gap), retry = { link.retry(conversation, message.id); toBottom() },
+                        OutgoingRow(message, working, compacting = piContext?.compacting == true, starting = instance.isEmpty(),
+                            listMotion().then(gap), retry = { link.retry(conversation, message.id); toBottom() },
                             takeBack = { link.takeBack(conversation, message.id) }, view = { view(it) })
                     }
                     if (connecting && messages.isEmpty()) item(key = "connecting") { Shimmering("Connecting to Pi", listMotion().then(gap)) }
@@ -632,7 +633,7 @@ fun Notice(text: String, modifier: Modifier = Modifier, action: Pair<String, () 
 // A message that this phone sent and Pi's transcript does not show yet. It shows where it will appear, at the
 // bottom, with its delivery under it.
 @Composable
-private fun OutgoingRow(message: Outgoing, working: Boolean, starting: Boolean, modifier: Modifier, retry: () -> Unit, takeBack: () -> Unit,
+private fun OutgoingRow(message: Outgoing, working: Boolean, compacting: Boolean, starting: Boolean, modifier: Modifier, retry: () -> Unit, takeBack: () -> Unit,
     view: (Attachment) -> Unit) {
     val colors = MaterialTheme.colorScheme
     val problem = message.state == Delivery.Failed || message.state == Delivery.Unconfirmed
@@ -661,7 +662,11 @@ private fun OutgoingRow(message: Outgoing, working: Boolean, starting: Boolean, 
                     Delivery.Waiting -> Text(if (starting) "Waiting for Pi" else "Waiting for the connection", note, style = LocalTextStyle.current.copy(
                         brush = shimmer(colors.onSurfaceVariant)), fontSize = 12.sp)
                     Delivery.Sending -> Text("Sending", note, style = LocalTextStyle.current.copy(brush = shimmer(colors.onSurfaceVariant)), fontSize = 12.sp)
-                    Delivery.Sent -> Text(if (working) "Queued for Pi" else "Sent", note, color = colors.onSurfaceVariant, fontSize = 12.sp)
+                    Delivery.Sent -> Text(when {
+                        compacting -> "Queued until compaction finishes"
+                        working -> "Queued for Pi"
+                        else -> "Sent"
+                    }, note, color = colors.onSurfaceVariant, fontSize = 12.sp)
                     Delivery.Failed, Delivery.Unconfirmed -> {
                         Text(if (state == Delivery.Failed) error ?: "Not sent" else "Delivery not confirmed",
                             Modifier.weight(1f, fill = false), color = colors.error, fontSize = 12.sp, lineHeight = 16.sp,
@@ -939,21 +944,30 @@ private fun ProseRow(block: Prose, more: (suspend () -> Unit)?, images: @Composa
                 "custom" -> when (val type = message.optString("custom_type")) {
                     "anvil-task" -> "Task"; "anvil-steering" -> "Steering"; "anvil-reply" -> "Reply"; "" -> "Message"; else -> label(type)
                 } + message.optString("from").let { if (it.isEmpty()) "" else " from $it" }
-                "compaction_summary", "branch_summary" -> "Summary"
+                "compaction_summary" -> "Context compacted"
+                "branch_summary" -> "Branch summary"
                 else -> label(block.role)
             }
             val fold = rememberFold()
-            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(colors.surfaceContainer)
+            val compacted = block.role == "compaction_summary"
+            val summary = compacted || block.role == "branch_summary"
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                .background(if (compacted) colors.primary.copy(alpha = 0.08f) else colors.surfaceContainer)
                 .press { fold.toggle() }
                 .padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(title, Modifier.weight(1f), color = colors.onSurfaceVariant, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (compacted) Icon(painterResource(R.drawable.ic_check), null, Modifier.size(17.dp), tint = colors.primary)
+                    Text(title, Modifier.weight(1f), color = if (compacted) colors.primary else colors.onSurfaceVariant,
+                        fontSize = if (compacted) 14.sp else 12.5.sp, fontWeight = FontWeight.Medium)
+                    if (compacted) entryTime(message)?.let { Text(it, color = colors.onSurfaceVariant, fontSize = 12.sp) }
                     Chevron(!fold.open, Modifier.size(15.dp))
                 }
                 val small = LocalTextStyle.current.copy(fontSize = 14.sp, lineHeight = 20.sp)
-                val summary = block.role == "compaction_summary" || block.role == "branch_summary"
                 CompositionLocalProvider(LocalTextStyle provides small) {
                     Column(fold.body, verticalArrangement = Arrangement.spacedBy(6.dp)) { if (fold.shown) {
+                        if (compacted) message.optLong("tokens_before").takeIf { it > 0 }?.let {
+                            Text("${formatTokens(it)} tokens before compaction", color = colors.onSurfaceVariant, fontSize = 12.sp)
+                        }
                         val text = if (summary) summaryMarkdown(block.text) else block.text.trim()
                         SelectionContainer { MessageText(text, links = links(text), open = open) }
                         more?.let { ReadMore(it) }

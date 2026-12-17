@@ -189,6 +189,27 @@ test("interactive Pi connects, receives each task once, and reports completion o
     assert.equal(latest.receipts.find(r => r.id === "human-moving").status, "accepted");
     assert.deepEqual(userMessages, ["Check reconnect too", "Keep going"]);
     delete process[Symbol.for("pi.sessionMove")];
+
+    // Pi emits session_compact before it releases the manual compaction lock. No live run can take a steer yet.
+    ctx.signal = undefined;
+    await handlers.get("session_before_compact")({reason: "manual"}, ctx);
+    commands = [{id: "after-task", action: "send", text: "Review the changes"}, {...answer, id: "after-reply"}];
+    await until(() => latest.receipts?.some(r => r.id === "after-reply" && r.status === "pending"));
+    await handlers.get("session_compact")({reason: "manual"}, ctx);
+    commands = [{id: "after-human", action: "human", text: "Include tests", answer_time: 1, instance: oldInstance}];
+    await until(() => latest.receipts?.some(r => r.id === "after-human"));
+    assert.equal(sent.length, 8);
+    idle = true;
+    await until(() => sent.length >= 9);
+    assert.equal(sent[8].customType, "anvil-task");
+    ctx.signal = new AbortController().signal;
+    await until(() => userMessages.length >= 3);
+    assert.equal(sent[9].customType, "anvil-reply");
+    assert.deepEqual(userMessages.slice(2), ["In reply to your answer at 1970-01-01T00:00:01.000Z:\n\nInclude tests"]);
+    assert.equal(wakeups.at(-1), "after-reply");
+    await handlers.get("session_before_compact")({reason: "threshold"}, ctx);
+    commands = [{id: "old-session", action: "human", text: "Do not forward", instance: oldInstance}];
+    await until(() => latest.receipts?.some(r => r.id === "old-session"));
     await handlers.get("session_shutdown")({reason: "fork"}, ctx);
     sessionId = "fork"; // The fork can inherit the original conversation's entries.
     commands = [];
@@ -200,6 +221,7 @@ test("interactive Pi connects, receives each task once, and reports completion o
     });
     assert.equal(footerLabel, undefined, "A fork must use Anvil before it shows the name");
     assert.notEqual(latest.instance, oldInstance);
+    assert.equal(userMessages.length, 3, "A queued message cannot go to a different conversation");
   } finally {
     delete process[Symbol.for("pi.sessionMove")];
     if (handlers.has("session_shutdown")) await handlers.get("session_shutdown")({ reason: "quit" }, ctx);
@@ -316,7 +338,7 @@ test("Pi exposes paged conversation text and live parallel tools without startin
     {id: "system", type: "message", timestamp, message: {role: "system", content: "PRIVATE SYSTEM"}},
     {id: "user", type: "message", timestamp, message: {role: "user", content: "Check this"}},
     {id: "model", type: "model_change", timestamp, provider: "local", modelId: "scripted"},
-    {id: "summary", type: "compaction", timestamp, summary: "Earlier work"},
+    {id: "summary", type: "compaction", timestamp, summary: "Earlier work", tokensBefore: 362898},
     {id: "assistant", type: "message", timestamp, message: {role: "assistant", content: [
       {type: "thinking", thinking: "HIDDEN THINKING"}, {type: "text", text: "Checking"},
       {type: "toolCall", id: "call-a", name: "bash", arguments: {command: "npm test"}},
@@ -392,6 +414,7 @@ test("Pi exposes paged conversation text and live parallel tools without startin
     page = await read({before: page.next_before, limit: 10});
     assert.deepEqual(page.messages.map(m => m.id), ["user", "model", "summary", "assistant"]);
     assert.equal(page.messages[1].text, "local/scripted");
+    assert.equal(page.messages[2].tokens_before, 362898);
     assert.equal(page.messages[3].text, "Checking");
     assert.equal(page.next_before, undefined);
     const detailed = await read({before: "agent", include_tools: true, include_summaries: false});
@@ -681,6 +704,7 @@ test("Pi runs commands and compactions for the phone, and reports its context an
     assert.equal((await human("cmd-f", "/compact keep the test names")).status, "accepted");
     assert.equal(compactions.at(-1).customInstructions, "keep the test names");
     assert.equal(delivered.length, 2, "Commands that Pi refused or ran itself reach no model");
+    compactions.at(-1).onComplete();
 
     // An extension that compacts with a chosen model answers on Pi's event bus. Its errors reach the phone.
     let asked;
@@ -688,7 +712,7 @@ test("Pi runs commands and compactions for the phone, and reports its context an
       request.accepted = true;
       if (request.probe) return;
       asked = request;
-      request.done(new Error("The model is too small"));
+      if (request.model === "fast") request.done(new Error("The model is too small"));
     });
     await until(() => latest.compact_with_model === true);
     commands = [{id: "compact-a", action: "compact", instance: latest.instance, provider: "local", model: "fast"}];
@@ -723,6 +747,42 @@ test("Pi runs commands and compactions for the phone, and reports its context an
     requests = [{id: "read-c", options: {format: "json"}}];
     await until(() => replies.has("read-c"));
     assert.equal("limits" in replies.get("read-c").result.context, false);
+
+    // The chosen model can do all the work in an earlier extension's session_before_compact handler.
+    commands = [{id: "compact-slow", action: "compact", instance: latest.instance, provider: "local", model: "slow"}];
+    assert.equal((await receipt("compact-slow")).status, "accepted");
+    idle = false;
+    assert.equal((await human("during-a", "continue the work")).status, "accepted");
+    assert.equal((await human("during-b", "check the tests")).status, "accepted");
+    assert.equal(delivered.length, 2, "Pi refuses extension prompts during compaction");
+    requests = [{id: "read-during", options: {format: "json"}}];
+    await until(() => replies.has("read-during"));
+    assert.equal(replies.get("read-during").result.context.compacting, true);
+    await handlers.get("session_before_compact")({reason: "manual"}, ctx);
+    await handlers.get("session_compact")({reason: "manual"}, ctx);
+    assert.equal(delivered.length, 2, "Pi still blocks prompts inside session_compact");
+    idle = true;
+    asked.done();
+    await until(() => delivered.length >= 4);
+    assert.deepEqual(delivered.slice(2), [["continue the work", {deliverAs: "steer"}], ["check the tests", {deliverAs: "steer"}]]);
+
+    // No phone command or model extension is needed for automatic compaction. A failure also releases the queue.
+    idle = false;
+    await handlers.get("session_before_compact")({reason: "threshold"}, ctx);
+    assert.equal((await human("during-auto", "review it")).status, "accepted");
+    assert.equal(delivered.length, 4);
+    await handlers.get("session_compact_failed")({reason: "threshold", errorMessage: "Failed"}, ctx);
+    await until(() => delivered.length >= 5);
+    assert.deepEqual(delivered.slice(4), [["review it", {deliverAs: "steer"}]]);
+
+    idle = true;
+    assert.equal((await human("plain", "/compact")).status, "accepted");
+    assert.equal((await human("during-plain", "resume")).status, "accepted");
+    assert.equal(delivered.length, 5);
+    assert.equal(latest.busy, true, "Pi is busy as soon as the phone starts compaction");
+    compactions.at(-1).onError(new Error("Cancelled"));
+    await until(() => delivered.length >= 6);
+    assert.deepEqual(delivered.slice(5), [["resume", {deliverAs: "steer"}]]);
   } finally {
     await handlers.get("session_shutdown")?.({reason: "quit"}, ctx);
     await new Promise(resolve => server.close(resolve));

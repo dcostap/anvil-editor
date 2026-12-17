@@ -33,6 +33,7 @@ function conversationEntry(entry, options, toolChars, save) {
   if (entry.type === "compaction" || entry.type === "branch_summary") {
     if (options.include_summaries === false) return;
     result.role = entry.type === "compaction" ? "compaction_summary" : "branch_summary";
+    if (entry.type === "compaction" && Number.isFinite(entry.tokensBefore)) result.tokens_before = entry.tokensBefore;
     result.text = entry.summary;
   } else if (entry.type === "model_change") {
     result.role = "model";
@@ -227,7 +228,7 @@ function renderText(result) {
   return out.join("\n");
 }
 
-function readTranscript(ctx, options = {}, partial, save) {
+function readTranscript(ctx, options = {}, partial, save, busy) {
   const limit = options.limit ?? 10, budget = options.max_chars ?? 12000, toolChars = options.tool_chars ?? 400;
   if (!Number.isInteger(limit) || limit < 1 || limit > 100 || !Number.isInteger(budget) || budget < 256 || budget > 32000
       || !Number.isInteger(toolChars) || toolChars < 0 || toolChars > 32000) throw new Error("Invalid transcript limits");
@@ -241,7 +242,7 @@ function readTranscript(ctx, options = {}, partial, save) {
     query = new RegExp(String(options.query).slice(0, 512).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
   }
   const branch = ctx.sessionManager.getBranch();
-  const base = {active_turn: !ctx.isIdle(), leaf_id: ctx.sessionManager.getLeafId?.(),
+  const base = {active_turn: busy, leaf_id: ctx.sessionManager.getLeafId?.(),
     session_name: ctx.sessionManager.getSessionName?.()};
   const finish = result => options.format === "json" ? result : {text: renderText(result)};
   if (options.overview) {
@@ -355,7 +356,7 @@ module.exports = function inspection(pi, save) {
       return {phase, since, tool_count: tools.size, tools: [...tools.values()].slice(0, 32),
         tools_truncated: tools.size > 32, prompt};
     },
-    transcript: (ctx, options) => readTranscript(ctx, options, partial, save),
+    transcript: (ctx, options, busy) => readTranscript(ctx, options, partial, save, busy),
     compacting: () => compacting,
   };
 };
