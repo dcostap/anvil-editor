@@ -20,7 +20,7 @@ local function bash_path()
   end
 end
 
--- `server` gives: reply, fail, check_path and log.
+-- `server` gives: reply, fail, check_folder and log.
 function exec.new(server)
   local commands, count, sequence = {}, 0, 0
 
@@ -67,22 +67,20 @@ function exec.new(server)
     end
   end
 
-  -- `exec.start {cwd, command}` runs `command` with bash in `cwd`, a folder of one of the Projects, and gives its
+  -- `exec.start {cwd, command}` runs `command` with bash in `cwd`, any folder of this Machine, and gives its
   -- `id`. Standard error goes into the output.
   local function start(client, id, params)
     if type(params.command) ~= "string" or params.command == "" then
       return server.fail(client, id, "invalid_request", "command must be text")
     end
-    local cwd, code, message, disk_cwd = server.check_path(params.cwd)
+    local cwd, code, message = server.check_folder(params.cwd)
     if not cwd then return server.fail(client, id, code, message) end
-    local info = system.get_file_info(disk_cwd)
-    if not info or info.type ~= "dir" then return server.fail(client, id, "not_a_folder", "The folder does not exist") end
     local bash = bash_path()
     if not bash then return server.fail(client, id, "no_shell", "This Machine has no Git Bash") end
     -- Commands that another Client still reads keep running. A new command waits for room instead.
     if count >= MAX_COMMANDS then return server.fail(client, id, "busy", "This Machine runs too many commands") end
     local stream, err = process_stream.start({bash, "-c", "exec 2>&1\n" .. params.command},
-      {cwd = disk_cwd, kill_tree = true, pool = require("core.worker_pool").named("exec", {worker_count = MAX_COMMANDS})})
+      {cwd = cwd, kill_tree = true, pool = require("core.worker_pool").named("exec", {worker_count = MAX_COMMANDS})})
     if not stream then return server.fail(client, id, "exec_failed", tostring(err)) end
     sequence = sequence + 1
     local state = {id = tostring(sequence), client = client, stream = stream, output = {}, bytes = 0,

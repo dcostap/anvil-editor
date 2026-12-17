@@ -659,6 +659,25 @@ test.describe("Remote Terminal Session", function()
       "The Machine kept the unread shell")
   end)
 
+  -- A shell can go anywhere, so its start folder can be outside the Project, such as a Git worktree of it.
+  test.it("starts a Project's shell in a folder outside the Project", function(context)
+    local outside = context.project .. "-worktree"
+    test.ok(common.mkdirp(outside))
+    local function start(cwd)
+      return call(context.owner, "terminal.start", {project = context.project, cwd = cwd, shell = ECHO_SHELL,
+        scrollback_lines = 1000, cols = 60, rows = 10, cell_width = 8, cell_height = 16})
+    end
+    local err, result = start(outside)
+    test.is_nil(err)
+    local text = require("terminal_native").read_session_record(result.session_id)
+    local record = text and load(text, "=record", "t", {})()
+    test.ok(record and common.path_equals(record.project_path, context.project), "The shell left its Project")
+    test.is_nil(call(context.owner, "terminal.detach", {link = result.link}))
+    test.equal(start(outside .. PATHSEP .. "missing").code, "not_a_folder")
+    test.equal(start("relative").code, "invalid_path")
+    test.ok(test.remove_tree(outside))
+  end)
+
   test.it("does not let a View device type", function(context)
     local err, result = call(context.owner, "pairing.start", {level = "view"})
     test.is_nil(err)

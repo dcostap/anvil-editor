@@ -71,7 +71,7 @@ local function size_param(params, name, high)
   return type(value) == "number" and value % 1 == 0 and value >= 1 and value <= high
 end
 
--- `server` gives: reply, fail, project_root, machine_key, dialed, check_path, disk_path, log and on_close.
+-- `server` gives: reply, fail, project_root, machine_key, dialed, check_folder, log and on_close.
 function terminal.new(server)
   local links, sequence = {}, 0
   -- A Project of this Machine, or the key of a Project on another Machine whose sessions `client` may reach.
@@ -311,24 +311,19 @@ function terminal.new(server)
   end
 
   -- `terminal.start {project, cwd, shell, scrollback_lines, cols, rows, cell_width, cell_height}` starts a new shell
-  -- in a Project folder and attaches the Client as its Controller. The reply is the reply of `terminal.attach`.
+  -- in any folder of this Machine and attaches the Client as its Controller. The reply is the reply of `terminal.attach`.
   -- An empty `shell` starts the default shell.
   local function start(client, id, params)
     if not valid_size(client, id, params) then return end
     local root = server.project_root(params.project)
     if not root then return server.fail(client, id, "outside_project", "This Machine has no such Project") end
-    local cwd, code, message = server.check_path(params.cwd)
+    local cwd, code, message = server.check_folder(params.cwd)
     if not cwd then return server.fail(client, id, code, message) end
-    if not (common.path_equals(cwd, root) or common.path_belongs_to(cwd, root)) then
-      return server.fail(client, id, "outside_project", "The folder is not in this Project")
-    end
-    local info = system.get_file_info(server.disk_path(cwd))
-    if not info or info.type ~= "dir" then return server.fail(client, id, "not_a_folder", "The folder does not exist") end
     if type(params.shell) ~= "string" or type(params.scrollback_lines) ~= "number" then
       return server.fail(client, id, "invalid_request", "The shell and the scrollback lines are not valid")
     end
     if not room(client, id) then return end
-    local ok, link = pcall(terminal_link.launch, {project = root, cwd = server.disk_path(cwd), shell = params.shell,
+    local ok, link = pcall(terminal_link.launch, {project = root, cwd = cwd, shell = params.shell,
       scrollback_lines = math.floor(params.scrollback_lines), cols = params.cols, rows = params.rows,
       cell_width = params.cell_width, cell_height = params.cell_height, name = device_name(client.name)})
     if not ok then return server.fail(client, id, "invalid_request", tostring(link)) end

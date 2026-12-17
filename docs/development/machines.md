@@ -150,7 +150,7 @@ Run `runtime/machine_reverse.lua` after changes.
 
 `core.serve_exec` runs a command for a Pi on another Machine. All three methods need Full control:
 
-- `exec.start {cwd, command}` checks `cwd` like a file path. The folder must exist in one of the Projects. The method starts Git Bash with `exec 2>&1` before the command, so standard error goes into the output. Windows finds Git Bash only under the Program Files folders, never on the PATH, because Windows' own `bash.exe` starts WSL. The method gives an `id`. The folder is only where the command starts, not a limit: the command has the rights of this PC's user, like a Terminal.
+- `exec.start {cwd, command}` needs an absolute `cwd` that exists. It can be any folder of the Machine. The method starts Git Bash with `exec 2>&1` before the command, so standard error goes into the output. Windows finds Git Bash only under the Program Files folders, never on the PATH, because Windows' own `bash.exe` starts WSL. The method gives an `id`. The command has the rights of this PC's user, like a Terminal, so a limit on its folder would protect nothing.
 - `exec.read {id}` waits for output. The reply carries at most 1 MiB in its bytes. The last reply has `done = true`, the exit `code` and an `error`. A second waiting read gets `busy`.
 - `exec.cancel {id}` stops the command.
 
@@ -311,7 +311,7 @@ On Windows, the server has a Terminal service (`core.serve_terminal`). `terminal
 
 With `wait` and the current revision as `known`, the reply waits until the Project's list changes. A directory watch on `terminal-sessions` and `storage/sidebar` wakes the waits, so a waiting Client costs no traffic. A host that ends without a record write shows only at the next change in that folder, as in the shell's scan. The `terminal.list.wait` feature tells the Client that the server waits.
 
-`terminal.attach {id, cols, rows, cell_width, cell_height}` connects the server to the session's host as one more Client (`terminal_link.connect`). The reply gives the `link`, the `session_id`, the `shell_pid` and the host's size. `terminal.start {project, cwd, shell, scrollback_lines, cols, rows, cell_width, cell_height}` starts a new host in a Project folder and attaches the device as its Controller (`terminal_link.launch`).
+`terminal.attach {id, cols, rows, cell_width, cell_height}` connects the server to the session's host as one more Client (`terminal_link.connect`). The reply gives the `link`, the `session_id`, the `shell_pid` and the host's size. `terminal.start {project, cwd, shell, scrollback_lines, cols, rows, cell_width, cell_height}` starts a new host and attaches the device as its Controller (`terminal_link.launch`). The session belongs to `project`, but `cwd` can be any existing folder of the Machine, such as a Git worktree outside the Project. A shell can go anywhere, so a limit on its start folder would protect nothing.
 
 Only Full control devices can start a shell. Its reply is the reply of `terminal.attach`. A new shell ends when its link ends before the device reads it, for example after a lost reply.
 

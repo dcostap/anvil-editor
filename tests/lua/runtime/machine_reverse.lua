@@ -230,9 +230,8 @@ test.describe("Reverse Dial", function()
     local store = context.store .. PATHSEP .. context.project:gsub("^(%a):", "%1")
     test.not_nil(system.get_file_info(store .. PATHSEP .. "made.txt"), "The command did not run in the laptop's folder")
 
-    -- A folder outside the laptop's Projects is refused.
-    local outside = call(laptop, "exec.start", {cwd = context.root, command = "echo no"})
-    test.equal(outside and outside.code, "outside_project")
+    local missing = call(laptop, "exec.start", {cwd = context.project .. PATHSEP .. "missing", command = "echo no"})
+    test.equal(missing and missing.code, "not_a_folder")
   end)
 
   test.it("ends the link when the laptop removes the Work Permission", function(context)

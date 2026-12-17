@@ -512,6 +512,18 @@ local function check_path(path)
   return nil, "outside_project", "The path is not in a Project of this Machine"
 end
 
+-- A process start folder, which can be anywhere: a Full control device can run any command anyway.
+-- Returns the folder's disk path, or nil, an error code and a message.
+local function check_folder(path)
+  local code, message
+  path, code, message = valid_path(path)
+  if not path then return nil, code, message end
+  local disk = disk_path(path)
+  local info = system.get_file_info(disk)
+  if not info or info.type ~= "dir" then return nil, "not_a_folder", "The folder does not exist" end
+  return disk
+end
+
 -- True when a Project root is inside the path, so a change of the path changes that Project too.
 local function holds_project(path)
   local disk = resolved_disk(disk_path(path))
@@ -984,7 +996,8 @@ local function start(listed)
       log("Machine server cannot share on the local network: %s", err)
     end
   end
-  local service_context = {reply = reply, fail = fail, check_path = check_path, disk_path = disk_path,
+  local service_context = {reply = reply, fail = fail, check_path = check_path, check_folder = check_folder,
+    disk_path = disk_path,
     content_root = function(path)
       if type(path) ~= "string" then return end
       for _, root in ipairs(content_roots()) do
