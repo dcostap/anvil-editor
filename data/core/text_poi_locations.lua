@@ -31,23 +31,25 @@ local function path_from_file_uri(path)
 end
 
 -- Resolve links printed by a Machine only against that Machine. Never probe a same-named local file.
-function locations.file_info(path, wait)
+function locations.file_info(path, opts)
   if not path then return end
   local fs = package.loaded["core.fs"]
   if not fs or not fs.machine then return system.get_file_info(path) end
   if not fs.on_machine(path) then return end
+  -- File URIs use forward slashes. dirname needs the Machine path in native form.
+  path = common.normalize_path(path)
   local info = require("core.project_files").info(path)
   if info then return info end
   local parent = common.dirname(path)
   if parent and fs.on_machine(parent) then
     local folders = require "core.machine_folders"
-    if wait then folders.wait(parent); return folders.entry(path) end
-    folders.list(parent)
+    if opts and opts.wait then folders.wait(parent); return folders.entry(path) end
+    folders.list(parent, opts and opts.on_ready)
   end
 end
 
 local function existing_target(path, opts)
-  local info = locations.file_info(path, opts and opts.wait)
+  local info = locations.file_info(path, opts)
   return info and (opts and opts.dirs or info.type ~= "dir")
 end
 
@@ -90,8 +92,8 @@ local function resolved_candidate(candidate, path, kind)
   }
 end
 
-function locations.resolve_candidate(candidate, root, kind)
-  local path = locations.resolve_path(candidate and candidate.source_path, root)
+function locations.resolve_candidate(candidate, root, kind, opts)
+  local path = locations.resolve_path(candidate and candidate.source_path, root, opts)
   return path and resolved_candidate(candidate, path, kind) or nil
 end
 

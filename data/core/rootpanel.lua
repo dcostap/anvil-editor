@@ -500,14 +500,7 @@ function RootPanel:get_active_pane()
   return panes().active()
 end
 
--- Apply the destination before the Pane records the arrival place.
-local function prepare_file_destination(view, opts)
-  if not opts.line and not opts.navigate then return view end
-  local pane = panes().pane_for_view(view) or (view and view.status_bar_pane)
-  if pane and pane.current_view == view then
-    require("core.navigation_history").flush_edit(view, nil, true)
-    panes().record_location(pane)
-  end
+local function apply_file_destination(view, opts)
   view:with_selection_state(function()
     if opts.navigate then
       opts.navigate(view)
@@ -519,6 +512,24 @@ local function prepare_file_destination(view, opts)
   end)
   local selection = view:get_selection_state().selections
   core.log_quiet("Navigation History: file destination prepared at %d:%d", selection[1], selection[2])
+end
+
+-- A Machine file starts with one empty line. Apply the destination to the loaded text instead.
+local function prepare_file_destination(view, opts)
+  if not opts.line and not opts.navigate then return view end
+  local buffer = view.buffer
+  if buffer:is_loading() then
+    buffer:after_load(view, function(editor)
+      if editor.buffer == buffer and panes().pane_for_view(editor) then apply_file_destination(editor, opts) end
+    end)
+    return view
+  end
+  local pane = panes().pane_for_view(view) or view.status_bar_pane
+  if pane and pane.current_view == view then
+    require("core.navigation_history").flush_edit(view, nil, true)
+    panes().record_location(pane)
+  end
+  apply_file_destination(view, opts)
   return view
 end
 

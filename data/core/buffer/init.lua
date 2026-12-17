@@ -382,6 +382,14 @@ function Buffer:is_loading()
   return self.pending_load ~= nil
 end
 
+-- Run only the latest action for each owner, and only if this load succeeds.
+function Buffer:after_load(owner, action)
+  local request = self.pending_load
+  if not request then return action(owner) end
+  request.actions = request.actions or {}
+  request.actions[owner] = action
+end
+
 function Buffer:cancel_load()
   local request = self.pending_load
   if not request then return false end
@@ -434,6 +442,11 @@ function Buffer:load_async(filename, on_finish, opts)
     if status == "loaded" then
       core.log_quiet("Background load timings: read=%.1fms split=%.1fms publish=%.1fms total=%.1fms",
         request.read_ms, request.split_ms, request.publish_ms, request.total_ms)
+    end
+    local actions = request.actions
+    request.actions = nil
+    if actions and status == "loaded" then
+      for owner, action in pairs(actions) do core.try(action, owner) end
     end
     if on_finish then core.try(on_finish, status == "loaded", err, request) end
   end

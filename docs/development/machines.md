@@ -275,6 +275,8 @@ The Buffer tests run with the guard on. Test helpers that stand for the Machine 
 
 On a Machine, `core.open_buffer` loads each file in the background. The Machine sends the bytes, and the `buffer_read` worker decodes them from its payload. A missing file opens as a new file.
 
+When a file opens at a line or range, the Root Panel waits for the Buffer to load before it sets the selection. Only the last destination for each Editor applies. A failed or cancelled load discards the destination.
+
 `Buffer:save` sends the whole file with the version that the Buffer loaded or saved last. The Buffer stays dirty until the Machine confirms. A save during another save waits, with its file, and sends after the reply.
 
 A waiting plain Save saves the Buffer's file at its turn, which a Save As before it can change. It sends also when the text looks saved, because an encoding or line ending change does not change the text. A closed Buffer sends nothing more.

@@ -2071,6 +2071,27 @@ test.describe("Terminal View", function()
     test.same(menu.labels(), { "task.exe", "-", "Show in OS File Explorer" })
   end)
 
+  test.it("opens a line or an inclusive range from a Terminal hyperlink", function(context)
+    context.link_cwd = system.getcwd()
+    context.link_folder = USERDIR .. PATHSEP .. "terminal-line-link"
+    test.ok(common.mkdirp(context.link_folder))
+    local path = context.link_folder .. PATHSEP .. "play#1.log"
+    local file = assert(io.open(path, "wb"))
+    file:write("start\nfirst\nlast\nend\n")
+    file:close()
+    local view = terminal.open { cwd = context.link_folder, focus = true }
+    local uri = "file:///" .. path:gsub("\\", "/"):gsub("#", "%%23"):gsub(" ", "%%20")
+    view.session.hyperlink_uri = "play%231.log#L2"
+    view:hover_point_at(1, 0)
+    test.equal(view.hover_point and view.hover_point.target_line, 2)
+    view.session.hyperlink_uri = uri .. "#L2-L3"
+    view:hover_point_at(1, 0)
+    test.ok(view:activate_point_of_interest(view.hover_point))
+    context.link_buffer = core.active_view.buffer
+    test.ok(common.path_equals(context.link_buffer.abs_filename, path))
+    test.same(core.active_view:get_selection_state().selections, {2, 1, 3, 5})
+  end)
+
   test.it("opens a Markdown heading from a Terminal link and its Text Capture", function(context)
     context.link_cwd = system.getcwd()
     context.link_folder = USERDIR .. PATHSEP .. "terminal-heading-link"

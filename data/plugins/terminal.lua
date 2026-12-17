@@ -403,6 +403,13 @@ function TerminalView:new(options, wait_for_pane)
   self.find = TerminalFind(self)
   self.scrollable = true
   self.cursor = "arrow"
+  if fs.machine then
+    -- The pointer or the output can move while a folder listing loads. Check the current cell again.
+    self.link_lookup = { on_ready = function()
+      local cell = self.hover_cell
+      if self.session and cell then self:hover_point_at(cell.col, cell.row) end
+    end }
+  end
   self:refresh_cell_metrics()
   self.cols, self.rows = 80, 24
   self.color_cache = {}
@@ -1516,6 +1523,9 @@ end
 -- The text of a link's target: its URI, or its path and line.
 local function link_target_text(point)
   if point and point.heading then return point.path .. "#" .. point.heading end
+  if point and point.target_end_line then
+    return string.format("%s:%d-%d", point.path, point.target_line, point.target_end_line)
+  end
   return point and not point.image and (point.uri or (point.target_line
     and string.format("%s:%d", point.path, point.target_line) or point.path))
 end
@@ -2342,7 +2352,7 @@ local function unescape_link_path(path)
   if not path:find("[%z%c]") then return path end
 end
 
-local function local_path_from_uri(uri)
+local function local_path_from_uri(uri, opts)
   local authority, path = uri:match("^[Ff][Ii][Ll][Ee]://([^/]*)(/.*)$")
   if not path then return nil end
   path = unescape_link_path(path)
@@ -2352,7 +2362,7 @@ local function local_path_from_uri(uri)
   elseif path:match("^/[A-Za-z]:") then
     path = path:sub(2)
   end
-  local info = text_poi_locations.file_info(path)
+  local info = text_poi_locations.file_info(path, opts)
   return info and (info.type == "file" or info.type == "dir") and path or nil
 end
 
@@ -2388,18 +2398,6 @@ local function open_terminal_uri(view, uri)
   return system_link.open(uri, nil, client)
 end
 
-function TerminalView:activate_uri(uri)
-  local scheme = supported_uri_scheme(uri)
-  if scheme == "http" or scheme == "https" or scheme == "mailto" then
-    return open_terminal_uri(self, uri)
-  elseif scheme == "file" then
-    local path = local_path_from_uri(uri)
-    if not path then return false end
-    return self:activate_point_of_interest({ path = path })
-  end
-  return false
-end
-
 -- The target of an OSC 8 link: a URI to open, or a local file or folder. `cwd(view)` gives the
 -- folder for a link without a URI scheme. Only such a link reads it.
 local function hyperlink_point(view, uri, cwd)
@@ -2409,19 +2407,44 @@ local function hyperlink_point(view, uri, cwd)
   end
   if view.host then return end
   if type(uri) ~= "string" or uri == "" or #uri > 32768 or uri:find("[%z%c]") then return end
-  -- Split before decoding: %23 belongs to the file name, not the heading.
+  -- Split before decoding: %23 belongs to the file name, not the line range or heading.
   local base, fragment = uri:match("^([^#]+)#(.*)$")
-  if not base or not require("core.markdown.vault_index").is_markdown(base) then base, fragment = uri, nil end
-  local heading = fragment and unescape_link_path(fragment)
-  if fragment and not heading then return end
+  local first, last, heading
+  if fragment then
+    first, last = fragment:match("^L([1-9]%d*)%-L([1-9]%d*)$")
+    first = tonumber(first or fragment:match("^L([1-9]%d*)$"))
+    last = tonumber(last)
+    if first then
+      if first > 2147483647 or last and (last < first or last > 2147483647) then return end
+    elseif require("core.markdown.vault_index").is_markdown(base) then
+      heading = unescape_link_path(fragment)
+      if not heading then return end
+    else
+      base = uri
+    end
+  else
+    base = uri
+  end
   local path
   if scheme == "file" then
-    path = local_path_from_uri(base)
+    path = local_path_from_uri(base, view.link_lookup)
   else
     local target = unescape_link_path(base)
-    path = target and text_poi_locations.resolve_path(target, cwd(view), { dirs = true })
+    path = target and text_poi_locations.resolve_path(target, cwd(view), {
+      dirs = true, on_ready = view.link_lookup and view.link_lookup.on_ready,
+    })
   end
-  if path then return { kind = "terminal-location", path = path, heading = heading ~= "" and heading or nil } end
+  if path then
+    return { kind = "terminal-location", path = path, target_line = first, target_end_line = last,
+      heading = heading ~= "" and heading or nil }
+  end
+end
+
+function TerminalView:activate_uri(uri)
+  local scheme = supported_uri_scheme(uri)
+  if not scheme then return false end
+  if scheme ~= "file" then return open_terminal_uri(self, uri) end
+  return self:activate_point_of_interest(hyperlink_point(self, uri, self.get_cwd))
 end
 
 local PLAIN_URI_PATTERNS = {
@@ -2523,12 +2546,12 @@ function TerminalView:point_of_interest_at(col, row, explicit_only)
   if uri_point then return uri_point end
   if self.host then return nil end
   for _, candidate in ipairs(text_poi_locations.extract_candidates(data.text, 128)) do
-    local point = text_poi_locations.resolve_candidate(
-      candidate, self:get_cwd(), "terminal-location"
-    )
-    if point then
-      local hit, first_col, last_col = covers(candidate.col, candidate.col2)
-      if hit then
+    local hit, first_col, last_col = covers(candidate.col, candidate.col2)
+    if hit then
+      local point = text_poi_locations.resolve_candidate(
+        candidate, self:get_cwd(), "terminal-location", self.link_lookup
+      )
+      if point then
         point.col, point.end_col, point.row = first_col, last_col, row
         point.generation = data.generation
         return point
@@ -2540,7 +2563,7 @@ function TerminalView:point_of_interest_at(col, row, explicit_only)
     value = value:gsub("[%.,;%)]+$", "")
     local hit, first_col, last_col = covers(first, first + #value)
     if hit then
-      local info = text_poi_locations.file_info(value)
+      local info = text_poi_locations.file_info(value, self.link_lookup)
       if not info or (info.type ~= "file" and info.type ~= "dir") then return nil end
       return {
         kind = "terminal-location", path = common.normalize_path(value),
@@ -2557,7 +2580,8 @@ local function same_point(a, b)
       and a.x == b.x and a.y == b.y and a.width == b.width and a.height == b.height
   end
   return a and b and a.kind == b.kind and a.uri == b.uri and a.path == b.path
-    and a.target_line == b.target_line and a.target_col == b.target_col and a.heading == b.heading
+    and a.target_line == b.target_line and a.target_end_line == b.target_end_line
+    and a.target_col == b.target_col and a.heading == b.heading
     and a.generation == b.generation and a.col == b.col and a.row == b.row
 end
 
@@ -2645,6 +2669,8 @@ local function open_location(view, point, opts)
     focus = opts.preserve_focus ~= true,
     line = point.target_line or 1,
     col = point.target_col or 1,
+    line2 = point.target_end_line,
+    col2 = point.target_end_line and math.huge,
   })
   if editor then editor.__markdown_link_waiting = nil end
   if editor and point.heading and not fs.on_machine(point.path) then

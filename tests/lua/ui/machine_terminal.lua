@@ -616,6 +616,35 @@ test.describe("Terminal on a Machine", function()
     common.rm(common.dirname(path), true)
   end)
 
+  test.it("shows an OSC 8 file link when the Machine answers under a still pointer", function(context)
+    local image = context.project .. PATHSEP .. "fire.jpg"
+    local source = context.project .. PATHSEP .. "natives.rs"
+    test.is_nil(fs.wait(fs.write, image, "", nil, nil))
+    test.is_nil(fs.wait(fs.write, source, "a\nb\nc\nd\n", nil, nil))
+    local view = open(context, { shell = [[powershell.exe -NoLogo -NoProfile -Command "$e=[char]27; ]]
+      .. [[$root=([uri]((Get-Location).Path+'\')).AbsoluteUri; $link=$e+']8;;'; $end=$link+[char]7+' '; ]]
+      .. [[[Console]::Write($link+'https://example.test'+[char]7+'web'+$end+]]
+      .. [[$link+$root+'fire.jpg'+[char]7+'image'+$end+]]
+      .. [[$link+$root+'natives.rs#L2-L3'+[char]7+'source'+$end+'done'); [Console]::ReadLine()"]] })
+    wait_text(view, "web image source done")
+    view:hover_point_at(1, 0)
+    test.equal(view.hover_point and view.hover_point.uri, "https://example.test")
+    view:hover_point_at(5, 0)
+    test.is_nil(view.hover_point)
+    wait_until({}, function() return view.hover_point end, "The file link still needs another mouse move")
+    test.ok(common.path_equals(view.hover_point.path, image))
+    test.equal(view.cursor, "hand")
+    view:hover_point_at(11, 0)
+    test.ok(view.hover_point and common.path_equals(view.hover_point.path, source), "The line range hid the source link")
+    test.ok(view:activate_point_of_interest(view.hover_point, { placement = "new" }))
+    local editor = core.active_view
+    test.ok(common.path_equals(editor.buffer.abs_filename, source))
+    wait_until({}, function() return not editor.buffer:is_loading() end, "The Machine did not load the source")
+    test.is_nil(editor.buffer.load_error)
+    test.same(editor:get_selection_state().selections, {2, 1, 3, 2})
+    core.buffer_registry:remove(editor.buffer, true)
+  end)
+
   test.it("opens Terminal Text with links to the Machine's files", function(context)
     test.is_nil(fs.wait(fs.write, context.project .. PATHSEP .. "main.odin", "a\nb\nc\n", nil, nil))
     local view = open(context, {})
