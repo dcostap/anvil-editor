@@ -16,6 +16,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -57,16 +58,24 @@ internal fun RecordButton() {
 }
 
 @Composable
+internal fun AudioBar(content: @Composable RowScope.() -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Surface(Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(top = 4.dp), shape = CircleShape,
+        color = colors.surfaceContainer, contentColor = colors.onSurface) {
+        Row(verticalAlignment = Alignment.CenterVertically, content = content)
+    }
+}
+
+@Composable
 internal fun RecordingBar() {
     val take = RecordingService.take ?: return
     val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
     val paused = take.pausedAt != null
     val ink = if (paused) colors.onSurfaceVariant else colors.error
-    Row(Modifier.fillMaxWidth().background(colors.surface).padding(start = 16.dp, end = 6.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        Icon(painterResource(R.drawable.ic_mic), null, Modifier.size(18.dp), tint = ink)
-        Text(durationLabel(take.elapsed), Modifier.padding(horizontal = 10.dp), style = MaterialTheme.typography.labelLarge, color = ink)
+    AudioBar {
+        Icon(painterResource(R.drawable.ic_mic), null, Modifier.padding(15.dp).size(18.dp), tint = ink)
+        Text(durationLabel(take.elapsed), Modifier.padding(end = 10.dp), style = MaterialTheme.typography.labelLarge, color = ink)
         Wave(take.bars, 1f, ink, Modifier.weight(1f).height(28.dp))
         IconButton(onClick = { RecordingService.control(context, if (paused) RecordingService.RESUME else RecordingService.PAUSE) }) {
             Icon(painterResource(if (paused) R.drawable.ic_play else R.drawable.ic_pause), if (paused) "Resume recording" else "Pause recording")

@@ -18,28 +18,31 @@ import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.Build
 import android.os.PowerManager
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.*
 import org.json.JSONObject
@@ -273,32 +276,41 @@ class SpeechService : Service() {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SpeechBar() {
     SpeechService.error?.let { Notice(it, Modifier.padding(horizontal = 12.dp), "Dismiss" to { SpeechService.error = null }) }
     val reading = SpeechService.current ?: return
-    Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+    val colors = MaterialTheme.colorScheme
+    AudioBar {
         if (reading.duration == 0L) {
-            CircularProgressIndicator(Modifier.padding(12.dp).size(20.dp), strokeWidth = 2.dp)
-            Text("Preparing speech", Modifier.weight(1f))
+            CircularProgressIndicator(Modifier.padding(14.dp).size(20.dp), strokeWidth = 2.dp)
+            Text("Preparing speech", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
         } else {
             IconButton(onClick = { if (reading.playing) reading.pause() else reading.play() }) {
-                if (reading.playing) Icon(painterResource(R.drawable.ic_pause), "Pause reading")
-                else Icon(painterResource(R.drawable.ic_play), "Resume reading")
+                Icon(painterResource(if (reading.playing) R.drawable.ic_pause else R.drawable.ic_play),
+                    if (reading.playing) "Pause reading" else "Resume reading",
+                    Modifier.size(32.dp).background(colors.primary, CircleShape).padding(6.dp), tint = colors.onPrimary)
             }
             var drag by remember(reading) { mutableStateOf<Float?>(null) }
             val position = drag ?: reading.position.toFloat()
-            Text(durationLabel(position.toLong()), fontSize = 12.sp)
+            val time = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum")
+            Text(durationLabel(position.toLong()), style = time, maxLines = 1)
             Slider(position, { drag = it }, Modifier.weight(1f).padding(horizontal = 8.dp), valueRange = 0f..reading.duration.toFloat(),
-                onValueChangeFinished = { drag?.let { reading.seek(it.toLong()) }; drag = null })
-            Text(durationLabel(reading.duration), fontSize = 12.sp)
+                onValueChangeFinished = { drag?.let { reading.seek(it.toLong()) }; drag = null },
+                thumb = { Box(Modifier.padding(vertical = 4.dp).size(12.dp).background(colors.primary, CircleShape)) },
+                track = { state ->
+                    SliderDefaults.Track(state, Modifier.height(4.dp), thumbTrackGapSize = 0.dp, drawStopIndicator = null,
+                        colors = SliderDefaults.colors(inactiveTrackColor = colors.onSurface.copy(alpha = 0.2f)))
+                })
+            Text(durationLabel(reading.duration), color = colors.onSurfaceVariant, style = time, maxLines = 1)
             Box {
                 var open by remember(reading) { mutableStateOf(false) }
                 val label = speedLabel(reading.speed)
                 TextButton({ open = true }, Modifier.semantics {
                     contentDescription = "Playback speed"
                     stateDescription = label
-                }) { Text(label) }
+                }, contentPadding = PaddingValues(horizontal = 4.dp)) { Text(label, maxLines = 1) }
                 DropdownMenu(open, { open = false }) {
                     for (speed in speechSpeeds) DropdownMenuItem({ Text(speedLabel(speed)) }, {
                         open = false
@@ -307,6 +319,8 @@ internal fun SpeechBar() {
                 }
             }
         }
-        IconButton(onClick = { SpeechService.stop() }) { Icon(painterResource(R.drawable.ic_close), "Stop reading") }
+        IconButton(onClick = { SpeechService.stop() }) {
+            Icon(painterResource(R.drawable.ic_close), "Stop reading", Modifier.size(20.dp), tint = colors.onSurfaceVariant)
+        }
     }
 }
