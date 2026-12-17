@@ -607,12 +607,24 @@ class MachinesTest {
         controller.transportControls.seekTo(5000L)
         rule.waitUntil(10000) { controller.playbackState?.position == 5000L }
         rule.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
+        tap("Playback speed")
+        rule.onNodeWithText("1.5×").performClick()
+        rule.onNodeWithContentDescription("Resume reading").assertExists()
+        assertEquals(5000L, controller.playbackState?.position)
         tap("Resume reading")
+        rule.waitUntil(10000) { controller.playbackState?.playbackSpeed == 1.5f }
+        tap("Playback speed")
+        rule.onNodeWithText("0.75×").performClick()
+        rule.waitUntil(10000) { controller.playbackState?.playbackSpeed == 0.75f }
         tap("Pause reading")
         tap("Resume reading")
         tap("Stop reading")
         tap("Read aloud")
         waitFor("Pause reading")
+        rule.waitUntil(10000) { session()?.playbackState?.playbackSpeed == 0.75f }
+        session()!!.transportControls.setPlaybackSpeed(1f)
+        rule.waitUntil(10000) { session()?.playbackState?.playbackSpeed == 1f }
+        rule.onNodeWithText("1×").assertExists()
         tap("Stop reading")
     }
 

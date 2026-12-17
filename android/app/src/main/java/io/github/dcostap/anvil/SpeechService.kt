@@ -16,20 +16,28 @@ import android.media.MediaMetadata
 import android.media.MediaPlayer
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
+import android.os.Build
 import android.os.PowerManager
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -38,6 +46,9 @@ import org.json.JSONObject
 import java.io.File
 import java.security.MessageDigest
 import java.util.UUID
+
+private val speechSpeeds = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)
+private fun speedLabel(speed: Float) = speed.toString().removeSuffix(".0") + "×"
 
 // The service owns the request and playback, even when the row scrolls away or Android locks the screen.
 class SpeechService : Service() {
@@ -66,6 +77,7 @@ class SpeechService : Service() {
     private val scope = MainScope()
     private var pausedTimeout: Job? = null
     private val player = MediaPlayer()
+    private val preferences by lazy { getSharedPreferences(CHANNEL, MODE_PRIVATE) }
     private val session by lazy { MediaSession(this, CHANNEL) }
     private val audio by lazy { getSystemService(AudioManager::class.java) }
     private val attributes = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
@@ -79,6 +91,8 @@ class SpeechService : Service() {
     }
     internal var playing by mutableStateOf(false)
         private set
+    internal var speed by mutableFloatStateOf(1f)
+        private set
     internal var duration by mutableLongStateOf(0)
         private set
     internal var position by mutableLongStateOf(0)
@@ -88,6 +102,7 @@ class SpeechService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        speed = preferences.getFloat("speed", 1f)
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL, "Read aloud", NotificationManager.IMPORTANCE_LOW))
         ContextCompat.registerReceiver(this, unplugged, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY), ContextCompat.RECEIVER_NOT_EXPORTED)
@@ -96,6 +111,7 @@ class SpeechService : Service() {
             override fun onPause() = pause()
             override fun onStop() = finish()
             override fun onSeekTo(pos: Long) = seek(pos)
+            override fun onSetPlaybackSpeed(speed: Float) = changeSpeed(speed)
         })
     }
 
@@ -183,6 +199,7 @@ class SpeechService : Service() {
         if (audio.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return finish("Cannot play audio right now")
         pausedTimeout?.cancel()
         player.start()
+        if (player.playbackParams.speed != speed) player.playbackParams = player.playbackParams.setSpeed(speed)
         playing = true
         publish()
     }
@@ -204,12 +221,25 @@ class SpeechService : Service() {
         publish()
     }
 
+    internal fun changeSpeed(value: Float) {
+        if (current !== this || duration <= 0 || value !in speechSpeeds || speed == value) return
+        // Android resumes a paused player when given nonzero playback parameters.
+        if (playing) {
+            player.playbackParams = player.playbackParams.setSpeed(value)
+            position = player.currentPosition.toLong()
+        }
+        speed = value
+        preferences.edit().putFloat("speed", value).apply()
+        publish()
+    }
+
     private fun publish() {
         val ready = duration > 0
         val state = if (!ready) PlaybackState.STATE_BUFFERING else if (playing) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED
-        val actions = PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_SEEK_TO
+        var actions = PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_SEEK_TO
+        if (Build.VERSION.SDK_INT >= 31) actions = actions or PlaybackState.ACTION_SET_PLAYBACK_SPEED
         session.setPlaybackState(PlaybackState.Builder().setActions(PlaybackState.ACTION_STOP or if (ready) actions else 0L)
-            .setState(state, position, if (playing) 1f else 0f).build())
+            .setState(state, position, if (playing) speed else 0f).build())
         fun action(id: Int, name: String) = Notification.Action.Builder(android.graphics.drawable.Icon.createWithResource(this, id), name,
             PendingIntent.getService(this, ID, Intent(this, SpeechService::class.java).setAction(name.lowercase()), PendingIntent.FLAG_IMMUTABLE)).build()
         val style = Notification.MediaStyle().setMediaSession(session.sessionToken)
@@ -262,6 +292,20 @@ internal fun SpeechBar() {
             Slider(position, { drag = it }, Modifier.weight(1f).padding(horizontal = 8.dp), valueRange = 0f..reading.duration.toFloat(),
                 onValueChangeFinished = { drag?.let { reading.seek(it.toLong()) }; drag = null })
             Text(durationLabel(reading.duration), fontSize = 12.sp)
+            Box {
+                var open by remember(reading) { mutableStateOf(false) }
+                val label = speedLabel(reading.speed)
+                TextButton({ open = true }, Modifier.semantics {
+                    contentDescription = "Playback speed"
+                    stateDescription = label
+                }) { Text(label) }
+                DropdownMenu(open, { open = false }) {
+                    for (speed in speechSpeeds) DropdownMenuItem({ Text(speedLabel(speed)) }, {
+                        open = false
+                        reading.changeSpeed(speed)
+                    })
+                }
+            }
         }
         IconButton(onClick = { SpeechService.stop() }) { Icon(painterResource(R.drawable.ic_close), "Stop reading") }
     }

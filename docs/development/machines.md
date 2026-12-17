@@ -462,7 +462,7 @@ With Full control, tap the speaker next to Copy under a completed Pi reply. The 
 
 The Machine sends the text to Google. Check the [Gemini API data terms](https://aistudio.google.com/docs/terms) before you use this with private replies. `audio.speak` accepts up to 64 KiB of UTF-8 bytes and makes one `gemini-3.8-flash-lite-tts` request with the Winchester English voice `en-gb-assistant-1`. The model has its own token limits. The Machine rejects incomplete audio instead of reading only part of the reply. FFmpeg converts the complete WAV to MP3 for the return trip. Stop cancels a pending job with `audio.cancel`. Google can still count a cancelled request against the project's quota.
 
-The player stays at the top across screens. Use it or Android media controls to pause, resume, seek or stop. Recording stops playback. The phone reuses audio from its private cache for up to a day. Android can remove cached files sooner.
+The player stays at the top across screens. Use it or Android media controls to pause, resume, seek or stop. Tap the speed in the player to select 0.5× to 2×. The phone remembers the speed for later replies. A speed change does not resume paused audio or request new audio. Recording stops playback. The phone reuses audio from its private cache for up to a day. Android can remove cached files sooner.
 
 Each Windows Machine needs Node.js 18 or later and FFmpeg with `libmp3lame` on `PATH`. No Pi extension is necessary. To enable the speaker, save a Gemini API key under `USERDIR/machine` and restart Anvil. Run this in PowerShell as the user who runs Anvil. Replace `USERDIR` with the actual folder. Do not copy the encrypted file to another PC. Windows protects it for this user on this PC.
 
