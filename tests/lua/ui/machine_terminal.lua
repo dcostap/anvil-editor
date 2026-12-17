@@ -122,14 +122,16 @@ test.describe("Terminal on a Machine", function()
     return view
   end
 
+  local function layout_request(context, method, params)
+    params.project = context.project
+    local err, result = fs.wait(fs.machine.request, fs.machine, method, params, nil)
+    return result or err
+  end
+
   test.it("follows the host layout, publishes a split and keeps edits across a remote close", function(context)
     local sync = require "core.shared_layout"
     local function request(method, params)
-      params.project = context.project
-      local done, reply
-      fs.machine:request(method, params, nil, function(err, r) done, reply = true, r or err end)
-      wait_until({}, function() return done end, "Layout request timed out")
-      return reply
+      return layout_request(context,method,params)
     end
     wait_until({},function() return fs.machine.state == "ready" end,"Machine not ready")
     test.is_nil(fs.wait(fs.write, context.project .. PATHSEP .. "layout.txt", "on the host\n", nil, nil))
@@ -259,28 +261,18 @@ test.describe("Terminal on a Machine", function()
     assert(ok,err)
   end)
 
-  test.it("drops a gone Terminal from the Machine's layout and publishes the rest", function(context)
+  test.it("shows the rest of a layout and follows a session that returns under the same ID", function(context)
     local sync = require "core.shared_layout"
-    local reply
-    local function request(method, params)
-      reply, params.project = nil, context.project
-      fs.machine:request(method, params, nil, function(err, r) reply = r or err end)
-      wait_until({}, function() return reply end, "Layout request timed out")
-      return reply
-    end
     wait_until({},function() return fs.machine.state == "ready" end,"Machine not ready")
     test.is_nil(fs.wait(fs.write, context.project .. PATHSEP .. "kept.txt", "kept\n", nil, nil))
-    -- The layout names a live session. The session then ends while no PC shows it.
+    -- A closed marker makes the Machine refuse the attach and omit the session from its list.
     local host = open(context, {})
     wait_text(host, "ANVIL_ECHO_READY:project")
     local gone = host.session_id
-    test.equal(request("layout.set", {base=0, layout={groups={{axis="x", ratio=0.5, a={file="kept.txt"},
+    test.equal(layout_request(context,"layout.set", {base=0, layout={groups={{axis="x", ratio=0.5, a={file="kept.txt"},
       b={terminal=gone}}}, active=2}}).revision, 1)
-    local record = assert(machine_record(context, gone))
-    host:on_close()
-    local alive = require("terminal_link").host_alive
-    wait_until({}, function() return not alive(record.host_pid, record.host_creation_time) end,
-      "The Machine kept a closed View's shell")
+    local marker = context.user .. PATHSEP .. "terminal-sessions" .. PATHSEP .. gone .. ".closed"
+    assert(io.open(marker, "wb")):close()
     local stale = terminal.from_state({cwd=context.project, shell=ECHO_SHELL, session_id=gone}, nil, "workspace")
     context.views[#context.views+1] = stale
     local pane = assert(panes.create { focus = false, factory = function() return stale end })
@@ -290,13 +282,113 @@ test.describe("Terminal on a Machine", function()
     core.workspace_restored = true
     local ok, err = pcall(function()
       sync.start(context.project)
-      wait_until({}, function() return request("layout.get", {}).revision == 2 end, "This PC did not publish the cleaned layout")
-      test.equal(reply.layout.groups[1].file, "kept.txt")
-      test.equal(reply.layout.active, 1)
-      test.equal(panes.count(), 1)
+      wait_until({}, function() return panes.count() == 1 end, "A missing Terminal blocked the file")
+      local editor = panes.active().current_view
+      test.equal(sync.capture(context.project).groups[1].file, "kept.txt")
+      assert(os.remove(marker))
+      wait_until(host, function()
+        test.equal(layout_request(context,"layout.get", {}).revision, 1, "A failed attach rewrote the Machine's layout")
+        return panes.count() == 2
+      end, "The session returned but its Pane did not")
+      local mirror = panes.active().current_view
+      context.views[#context.views+1] = mirror
+      test.equal(mirror.session_id, gone)
+      wait_text(mirror, "ANVIL_ECHO_READY:project")
+      test.ok(panes.pane_for_view(editor))
+      test.same(sync.capture(context.project), layout_request(context,"layout.get",{}).layout)
+      mirror:detach_session()
+      wait_until(host,function() return host:close_status().clients == 1 end,"The mirror did not detach")
     end)
     core.workspace_restored = restored
     assert(ok, err)
+  end)
+
+  test.it("restores the Machine layout before opening cached Terminal Panes", function(context)
+    local sync = require "core.shared_layout"
+    local host = open(context, {})
+    wait_text(host, "ANVIL_ECHO_READY:project")
+    local session = host.session_id
+    local saved = {module="plugins.terminal", state={session_id=session, cwd=context.project}}
+    local state = {version=1, panes={{id="pane-1",view=saved}},
+      groups={{id="group-1",layout={kind="pane",pane_id="pane-1"}}}}
+    local function load(t, id)
+      local view = terminal.from_state(t.state,nil,"workspace",id)
+      if view.terminal_view then context.views[#context.views+1] = view end
+      return view
+    end
+    -- Without a shared revision the Workspace is still the fallback.
+    sync.restore(context.project, state, load)
+    local fallback = panes.active().current_view
+    test.equal(fallback.session_id, session)
+    wait_text(fallback, "ANVIL_ECHO_READY:project")
+    fallback:detach_session()
+    wait_until(host,function() return host:close_status().clients == 1 end,"The fallback did not detach")
+    panes.reset_for_tests()
+    test.is_nil(fs.wait(fs.write, context.project .. PATHSEP .. "new.txt", "new\n", nil, nil))
+    local shared = require("net").random_token():sub(1,32)
+    state.panes[1].shared_id = shared
+    local result = layout_request(context,"layout.set",{base=0, layout={groups={{pane=shared,file="new.txt"}},active=1}})
+    test.equal(result.revision,1)
+    local first = sync.restore(context.project, state, load)
+    test.equal(panes.count(), 1)
+    test.equal(sync.capture(context.project).groups[1].file,"new.txt")
+    test.equal(first.revision,1)
+    test.equal(host:close_status().clients, 1)
+    -- If the saved Terminal was current, its local history must survive the change.
+    local capture = {module="plugins.terminal", state={kind="text_capture",capture={text="local history"}}}
+    local record = state.panes[1]
+    record.history_views = {saved, capture}
+    record.history = {{view_index=2}, {view_index=1}}
+    record.history_index = 2
+    sync.restore(context.project, state, load)
+    test.equal(panes.count(),2,"A stale Terminal discarded its local history")
+    test.equal(panes.ordered()[1].current_view.terminal_capture.text,"local history")
+    test.ok(panes.validate())
+  end)
+
+  test.it("does not publish an attach failure after a successful Terminal list", function(context)
+    local sync, sessions = require "core.shared_layout", require "core.machine_terminal"
+    local host = open(context, {})
+    wait_text(host, "ANVIL_ECHO_READY:project")
+    local id = host.session_id
+    local path = context.project .. PATHSEP .. "new.txt"
+    test.is_nil(fs.wait(fs.write,path,"open\n",nil,nil))
+    local result = layout_request(context,"layout.set",{base=0,layout={groups={{terminal=id}},active=1}})
+    test.equal(result.revision,1)
+    wait_until(host,function()
+      sessions.sessions(fs.machine,context.project)
+      return sessions.listed(id)
+    end,"Missing initial listing")
+    local first = sync.restore(context.project,nil)
+    local mirror = panes.active().current_view
+    -- The attach thread cannot run until this coroutine yields.
+    local marker = context.user .. PATHSEP .. "terminal-sessions" .. PATHSEP .. id .. ".closed"
+    assert(io.open(marker,"wb")):close()
+    local restored = core.workspace_restored
+    core.workspace_restored = true
+    local ok, failure = pcall(function()
+      wait_until(mirror,function() return not panes.pane_for_view(mirror) end,"Failed mirror stayed open")
+      local fresh = panes.create {factory=function() return require("core.editor")(core.open_buffer(path)) end}
+      sync.start(context.project,first)
+      wait_until(host,function()
+        test.ok(panes.contains(fresh),"Retry closed a new local Pane")
+        local current = layout_request(context,"layout.get",{})
+        if current.revision == 1 then return false end
+        test.equal(current.layout.groups[1].file,"new.txt")
+        test.equal(current.layout.groups[2].terminal,id,"The attach failure deleted the shared Pane")
+        return true
+      end,"The new Pane did not reach the Machine")
+      assert(os.remove(marker))
+      wait_until(host,function() return panes.count() == 2 end,"The same layout did not recover")
+      test.equal(panes.active(),fresh)
+      local recovered = panes.ordered()[2].current_view
+      test.equal(recovered.session_id,id)
+      wait_text(recovered,"ANVIL_ECHO_READY:project")
+      recovered:detach_session()
+      wait_until(host,function() return host:close_status().clients == 1 end,"The mirror did not detach")
+    end)
+    core.workspace_restored = restored
+    assert(ok,failure)
   end)
 
   test.it("runs its shell on the Machine, and closing the View ends that shell", function(context)

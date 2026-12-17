@@ -9,26 +9,23 @@ local common = require "core.common"
 local machine_terminal = {}
 local listed, watched
 local closing, revision = {}, 0
--- The IDs of sessions that a Machine said it does not have.
-local gone = {}
 
--- True when a Machine said that it has no Terminal Session `id`.
-function machine_terminal.gone(id)
-  return gone[id] == true
+local function unlist(id)
+  if listed then
+    local items = {}
+    for _, item in ipairs(listed) do
+      if item.id ~= id then items[#items + 1] = item end
+    end
+    listed = items
+  end
+  core.redraw = true
 end
 
 -- Stop offering the last View's session while its CLOSE travels to the host.
 function machine_terminal.closing(remote)
   if not remote.carrying or remote.client ~= watched or remote.client.level ~= "full" then return end
   closing[remote.id] = remote
-  if listed then
-    local items = {}
-    for _, item in ipairs(listed) do
-      if item.id ~= remote.id then items[#items + 1] = item end
-    end
-    listed = items
-  end
-  core.redraw = true
+  unlist(remote.id)
 end
 
 -- Waits in this scheduler thread for the reply of one request. Returns its error, result and bytes.
@@ -132,19 +129,21 @@ function machine_terminal.connect(client, session, id, start, workspace_restore,
         else
           err = {code = "not_supported", message = "Update Anvil on the Machine to use " .. method}
         end
-        if workspace_restore and err and err.code == "not_found" then
-          -- A closed shared Pane in this PC's old Workspace must not start a replacement shell.
-          for _, method in ipairs(client.features or {}) do if method == "layout.get" then start = nil; break end end
+        local missing = not starting and err and err.code == "not_found"
+        if missing then
+          -- The host can revive this ID. Discard a stale listing, not the shared Pane.
+          if client == watched then unlist(remote.id); revision = revision + 1 end
+          if workspace_restore then
+            for _, name in ipairs(client.features or {}) do if name == "layout.get" then start = nil; break end end
+          end
         end
-        -- Session IDs are random, so a session that the Machine does not have never comes back.
-        if err and err.code == "not_found" and not starting then gone[remote.id] = true end
-        if err and err.code == "not_found" and not starting and not attached and start then
+        if missing and not attached and start then
           core.log_quiet("Remote Terminal Session %s is gone; start a new shell", remote.id)
           remote.id = nil
-        elseif err and (err.code == "not_found" or (starting and not TRANSPORT[err.code])) then
+        elseif missing or (starting and err and not TRANSPORT[err.code]) then
           core.log_quiet("Remote Terminal Session %s ended on its Machine: %s %s", tostring(remote.id),
             tostring(err.code), tostring(err.message))
-          remote.error, remote.gone = err.message or "The Terminal Session has ended", not starting
+          remote.error, remote.gone = err.message or "The Terminal Session has ended", missing
           return
         else
           local link = not err and session:wanted_size() and session:attach_remote(result)
@@ -218,23 +217,23 @@ function machine_terminal.sessions(client, project)
   watched, listed, closing = client, nil, {}
   core.add_background_thread(function()
     -- The Machine's revision of the last list, for this connection only.
-    local known, connection
+    local known, connection, listed_revision
     while watched == client and client.state ~= "closed" do
       if client.state == "ready" then
-        if connection ~= client.connections then known, connection = nil, client.connections end
+        if connection ~= client.connections or listed_revision ~= revision then known = nil end
+        connection, listed_revision = client.connections, revision
         local waits = false
         for _, method in ipairs(client.features or {}) do waits = waits or method == "terminal.list.wait" end
-        local before = revision
         local err, result = call(client, "terminal.list",
           {project = project, known = waits and known or nil, wait = waits and known ~= nil or nil})
-        -- A list from before a close finished is old. The next list does not wait.
-        known = not err and before == revision and tonumber(result.revision) or nil
+        -- A close or a refused attach invalidates the list, including between two requests.
+        known = not err and tonumber(result.revision) or nil
         if watched ~= client then return end
         if err and not TRANSPORT[err.code] then
           core.log_quiet("Machine Terminal Sessions are not listed: %s %s", tostring(err.code), tostring(err.message))
           return
         end
-        if not err and before == revision then
+        if not err and listed_revision == revision then
           local items = {}
           for _, session in ipairs(type(result.sessions) == "table" and result.sessions or {}) do
             local item = sidebar_item(session)

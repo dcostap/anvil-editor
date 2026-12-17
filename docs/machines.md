@@ -69,7 +69,11 @@ A program in a remote Terminal runs on the Machine, so it cannot read this PC's 
 
 Two desktops can open the same Project on a Machine. When the Machine has no layout for the Project, the first Full control participant with a Pane publishes its layout. This can be the host Project or a client. Desktop clients share open named file and Terminal Panes, order, splits and the active Pane. Each PC keeps its own Buffers, cursor, scroll position and window. Untitled, Snoozed and tool Panes stay local. A remote close waits if it would discard unsaved edits.
 
-The Machine holds one layout revision per Project while the server runs. A Full control client can change it. A View client can follow it. After reconnect, a client takes the current revision instead of publishing its offline layout. A host Project that opens later follows the current revision instead of its saved Workspace. A Pane that opens in it before the first revision arrives stays open, and the host publishes it. After a server restart the Machine has no layout, so the first participant publishes again. Older servers use independent layouts. A restored Terminal whose session the Machine no longer has closes its Pane. A client that gets a layout with such a Terminal removes it and publishes the result.
+The Machine holds one layout revision per Project while the server runs. A Full control Client can change it. A View Client can follow it. After reconnect, a Client takes the current revision instead of publishing its offline layout. A host Project that opens later follows the current revision instead of its saved Workspace. A Pane that opens in it before the first revision arrives stays open, and the host publishes it. After a server restart the Machine has no layout, so the first participant publishes again. Older servers use independent layouts.
+
+When you reopen a remote Project, Anvil requests the layout and the Terminal list together. It skips saved Terminal Panes that the layout no longer shows. It keeps local Views, Pane history and Snoozed Panes. If the Machine has no layout or does not answer in time, Anvil uses the saved Workspace.
+
+A Terminal host can restart with the same session ID. While the session is unavailable, the Client shows the other Panes. A failed attach does not remove a Pane from the Machine's layout. When the Machine lists the session again, the Client restores its Pane. If you rearrange the other Panes first, the unavailable Terminal gets its own Pane Group.
 
 ### State
 

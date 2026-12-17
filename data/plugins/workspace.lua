@@ -375,7 +375,7 @@ function core.save_workspace()
   return save_workspace()
 end
 
-local function workspace_ready()
+local function workspace_ready(first_layout)
   core.workspace_restored = true
   -- The Machine can answer while a View yields during Workspace restore.
   if machine_project.paths then
@@ -383,7 +383,7 @@ local function workspace_ready()
     if changed then refresh_project_path_consumers("Machine Project Paths") end
   end
   if system.is_hosted_surface() and not skip_workspace() and core.root_project() then
-    require("core.shared_layout").start(core.root_project().path)
+    require("core.shared_layout").start(core.root_project().path, first_layout)
   end
 end
 
@@ -420,14 +420,20 @@ local function load_workspace()
             core.log_quiet("Workspace: migrated path-only Recent Files to view/edit metadata")
           end
         end
-        local times = system.is_hosted_surface() and require("core.snoozed_panes").read_times()
-        panes.restore_workspace_state(workspace.pane_state, function(t,id) return load_view(t, times, id) end)
+      end
+      local times = workspace and system.is_hosted_surface() and require("core.snoozed_panes").read_times()
+      local function load(t,id) return load_view(t,times,id) end
+      local first
+      if system.is_hosted_surface() and require("core.fs").machine then
+        first = require("core.shared_layout").restore(core.root_project().path, workspace and workspace.pane_state, load)
+      elseif workspace then
+        panes.restore_workspace_state(workspace.pane_state, load)
       end
       untitled_recovery.restore_project(machine_project.root_key(core.root_project().path))
+      return first
     end
 
-    restore_workspace_state()
-    workspace_ready()
+    workspace_ready(restore_workspace_state())
   end)
 end
 

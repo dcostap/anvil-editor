@@ -2048,7 +2048,7 @@ local function numeric_id(id, prefix)
   return tonumber(type(id) == "string" and id:match("^" .. prefix .. "%-(%d+)$") or nil) or 0
 end
 
-function M.restore_workspace_state(state, load_view)
+function M.restore_workspace_state(state, load_view, omit_current)
   M.close_all { force = true }
   M.reset_for_tests()
   if type(state) ~= "table" or state.version ~= 1
@@ -2077,21 +2077,34 @@ function M.restore_workspace_state(state, load_view)
       -- An older Terminal history has no constrained owner now.
       for _, view in pairs(related) do view.pane_constraint = owner end
       local history_views = related
+      local selected_index = record.history_index or 1
+      local selected = record.history and record.history[selected_index]
+      local omit = omit_current and omit_current(record)
       if type(record.history_views) == "table" then
         history_views = {}
         for index, saved in ipairs(record.history_views) do
-          local ok, view = pcall(load_view, saved, record.shared_id)
-          if ok and view then history_views[index] = view end
+          if not (omit and selected and selected.view_index == index) then
+            local ok, view = pcall(load_view, saved, record.shared_id)
+            if ok and view then history_views[index] = view end
+          end
         end
       end
-      local selected = record.history and record.history[record.history_index or 1]
+      -- A remote layout can omit the saved Current View. Prefer Back, then Forward.
+      if omit and selected then
+        local fallback
+        for index, entry in ipairs(record.history) do
+          if history_views[entry.view_index] and (not fallback or index < selected_index) then fallback = index end
+        end
+        selected_index = fallback
+        selected = record.history[fallback]
+      end
       local selected_view = selected and history_views[selected.view_index]
       local view = selected_view
       local ok = view ~= nil
-      if not view then ok, view = pcall(load_view, record.view, record.shared_id) end
+      if not view and not omit then ok, view = pcall(load_view, record.view, record.shared_id) end
       if ok and view then
         local pane = create_restored_identity(view, record.id)
-        pane.shared_id = record.shared_id
+        if not omit then pane.shared_id = record.shared_id end
         if selected and selected_view then
           pane.history.entries = {}
           local referenced = {}
@@ -2103,7 +2116,7 @@ function M.restore_workspace_state(state, load_view)
               pane.history.entries[#pane.history.entries + 1] = {
                 view = candidate, state = entry.state, kind = entry.kind,
               }
-              if index == record.history_index then pane.history.index = #pane.history.entries end
+              if index == selected_index then pane.history.index = #pane.history.entries end
             end
           end
           if record.related_views then
@@ -2121,7 +2134,7 @@ function M.restore_workspace_state(state, load_view)
         end
         restored[pane.id] = pane
         M.next_pane_id = math.max(M.next_pane_id, numeric_id(pane.id, "pane"))
-      else
+      elseif not omit then
         quiet("Workspace: pruned invalid View for Pane %s: %s", record.id, tostring(view))
       end
       local loaded_views = {}

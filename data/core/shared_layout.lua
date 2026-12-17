@@ -4,6 +4,7 @@ local core = require "core"
 local Editor = require "core.editor"
 local panes = require "core.panes"
 local fs = require "core.fs"
+local sessions = require "core.machine_terminal"
 local M = {}
 local function fingerprint(state) return common.serialize(state, {sort = true}) end
 
@@ -29,11 +30,12 @@ local function describe(pane, root, assign)
 end
 
 local function capture(root, assign)
-  local result, index, identified = {groups={}, active=0}, 0, true
+  local result, index, identified, mirrors = {groups={}, active=0}, 0, true, {}
   local function tree(node)
     if node.pane then
       local leaf = describe(node.pane, root, assign)
       if leaf then
+        if leaf.terminal and assign then mirrors[#mirrors+1] = node.pane.current_view.remote end
         if not leaf.pane then identified = false end
         index = index+1
         if node.pane == panes.active() then result.active = index end
@@ -47,7 +49,7 @@ local function capture(root, assign)
   for _, g in ipairs(panes.groups) do
     if not g.snoozed then result.groups[#result.groups+1] = tree(g.root) end
   end
-  return result, identified
+  return result, identified, mirrors
 end
 
 function M.capture(root) return (capture(root,true)) end
@@ -56,36 +58,9 @@ local function key(item)
   return item.file and "file:" .. common.path_compare_key(item.file) or "terminal:" .. item.terminal
 end
 
--- `state` without the Terminals that the Machine said it does not have. The second value is true when it dropped one.
-local function without_gone(state)
-  local gone = require("core.machine_terminal").gone
-  local index, kept, active, dropped = 0, 0, 0, false
-  local function prune(n)
-    if n.axis then
-      local a, b = prune(n.a), prune(n.b)
-      if a and b then return {axis=n.axis, ratio=n.ratio, a=a, b=b} end
-      return a or b
-    end
-    index = index + 1
-    if n.terminal and gone(n.terminal) then dropped = true; return nil end
-    kept = kept + 1
-    if index == state.active then active = kept end
-    return n
-  end
-  local groups = {}
-  for _, g in ipairs(state.groups) do
-    local tree = prune(g)
-    if tree then groups[#groups+1] = tree end
-  end
-  if not dropped then return state, false end
-  return {groups=groups, active=active}, true
-end
-
--- `keep` holds local Panes that stay open when the layout does not name them. On success, the second value is true
--- when the layout named a Terminal that the Machine no longer has, so this PC must publish the result.
-function M.apply(root, state, keep)
-  local pruned
-  state, pruned = without_gone(state)
+-- When supplied, `replaceable` limits which Panes this layout can close.
+-- A remote Client can show part of a layout while it waits for the Machine to list a Terminal again.
+function M.apply(root, state, replaceable)
   -- Changing the active Pane does not replace groups or change any View's local navigation state.
   local current, identified = capture(root,false)
   if identified and fingerprint(current.groups) == fingerprint(state.groups) then
@@ -98,10 +73,10 @@ function M.apply(root, state, keep)
         end
       end
     end
-    return true, pruned
+    return true
   end
   local available, used, leaves, obsolete = {}, {}, {}, {}
-  local by_id = {}
+  local by_id, missing = {}, {}
   for _, p in ipairs(panes.ordered()) do
     local item = describe(p,root)
     if p.shared_id then by_id[p.shared_id] = p end
@@ -146,7 +121,13 @@ function M.apply(root, state, keep)
         end
       end
     end
-    if not view and n.terminal and not terminal.session_available(n.terminal,root) then return false,"Terminal unavailable" end
+    if not view and n.terminal and not terminal.session_available(n.terminal,root) then
+      if not fs.machine then return false,"Terminal unavailable" end
+      if p then used[p] = nil end
+      missing[#missing+1] = n
+      leaves[#leaves+1] = false
+      return true
+    end
     leaves[#leaves+1] = {item=n, pane=p, view=view}
     return true
   end
@@ -154,9 +135,12 @@ function M.apply(root, state, keep)
     local ok,why = collect(tree)
     if not ok then return false,why end
   end
+  local kept = false
   for _, q in pairs(available) do
     for _, p in ipairs(q) do
-      if not used[p] and not (keep and keep[p]) then
+      if not used[p] and replaceable and not replaceable[p] then
+        kept = true
+      elseif not used[p] then
         for _, v in ipairs(panes.views(p)) do
           if v.buffer and v.buffer.is_dirty and v.buffer:is_dirty() then return false,"unsaved edits" end
           if not v:is(Editor) and not v.terminal_view and v.can_close then return false,"local View in Pane history" end
@@ -168,11 +152,11 @@ function M.apply(root, state, keep)
   end
   -- Keep surviving Views intact. Removing a mirrored Terminal releases this View, not another user's shell.
   for _,leaf in ipairs(leaves) do
-    if leaf.pane and leaf.pane.group.snoozed and not require("core.snoozed_panes").allow_shared_wake(leaf.pane,root) then
+    if leaf and leaf.pane and leaf.pane.group.snoozed and not require("core.snoozed_panes").allow_shared_wake(leaf.pane,root) then
       return false,"waiting for Sidebar Snooze removal"
     end
   end
-  for _, leaf in ipairs(leaves) do
+  local function show(leaf)
     local item, view = leaf.item, leaf.view
     if not view then
       view = item.terminal and terminal.TerminalView {session_id=item.terminal,shared_id=item.pane}
@@ -186,6 +170,7 @@ function M.apply(root, state, keep)
     leaf.pane.shared_id = item.pane
     used[leaf.pane] = true
   end
+  for _, leaf in ipairs(leaves) do if leaf then show(leaf) end end
   for _, p in ipairs(obsolete) do
     for _, v in ipairs(panes.views(p)) do
       if v.terminal_view then
@@ -196,46 +181,137 @@ function M.apply(root, state, keep)
   end
   local index = 0
   local function tree(n)
-    if n.axis then return {kind="split",axis=n.axis,ratio=n.ratio,a=tree(n.a),b=tree(n.b)} end
+    if n.axis then
+      local a,b = tree(n.a),tree(n.b)
+      if not a or not b then return a or b end
+      return {kind="split",axis=n.axis,ratio=n.ratio,a=a,b=b}
+    end
     index=index+1
-    return {kind="pane",pane_id=leaves[index].pane.id}
+    if leaves[index] then return {kind="pane",pane_id=leaves[index].pane.id} end
   end
   local trees = {}
-  for i,n in ipairs(state.groups) do trees[i]=tree(n) end
-  panes.arrange_shared(trees,leaves[state.active] and leaves[state.active].pane,used)
-  return true, pruned
+  for _,n in ipairs(state.groups) do trees[#trees+1]=tree(n) end
+  local active = leaves[state.active]
+  panes.arrange_shared(trees,active and active.pane,used)
+  return true, nil, next(missing) and missing, kept
 end
 
-function M.start(root)
+local function supported(client)
+  for _, name in ipairs(client.features or {}) do if name == "layout.get" then return true end end
+  return false
+end
+
+-- Ask in parallel with the Sidebar list. A slow or offline Machine must not hold up local Views.
+local function initial_layout(root)
+  local client = fs.machine
+  local deadline = system.get_time() + 2
+  while client.state ~= "ready" do
+    if client.state == "waiting" or client.state == "closed" or system.get_time() >= deadline then return end
+    coroutine.yield(.01)
+  end
+  if not supported(client) then return end
+  local done, first
+  local connection = client.connections
+  client:request("layout.get", {project=root}, nil, function(err, result) done,first = true,not err and result end)
+  sessions.sessions(client,root)
+  while not done or first and first.layout and not sessions.sessions(client,root) do
+    if client.state ~= "ready" or system.get_time() >= deadline then return end
+    coroutine.yield(.01)
+  end
+  if first and first.layout and client.connections == connection then return first end
+end
+
+-- Keep local Views, Snooze and navigation history. Do not start a cached Terminal just to close it again.
+local function omit_current(state, layout)
+  local terminals, snoozed = {}, {}
+  local function visit(n)
+    if n.axis then visit(n.a); visit(n.b)
+    elseif n.terminal then terminals[n.terminal] = true end
+  end
+  for _, group in ipairs(layout.groups) do visit(group) end
+  for _, group in ipairs(state.groups or {}) do
+    if group.snoozed and group.layout and group.layout.pane_id then snoozed[group.layout.pane_id] = true end
+  end
+  return function(record)
+    local saved = record.view
+    local t = saved and saved.module == "plugins.terminal" and saved.state
+    return t and t.session_id and not t.host and not snoozed[record.id]
+      and (not terminals[t.session_id] or not sessions.listed(t.session_id))
+  end
+end
+
+-- When a split is incomplete, changing focus alone must not replace the split on the Machine.
+local function baseline(state, missing)
+  return fingerprint(missing and state.groups or state)
+end
+
+local function follow(root, update, replaceable)
+  local ok, why, missing, kept = M.apply(root,update.layout,replaceable)
+  if not ok then return nil,why end
+  local state, _, mirrors = capture(root,true)
+  return {revision=update.revision, layout=update.layout, mirrors=mirrors, missing=missing,
+    baseline=kept and "" or baseline(state,missing)}
+end
+
+-- Run in the Workspace restore coroutine before the Project reports readiness.
+function M.restore(root, state, load_view)
+  local first = initial_layout(root)
+  if state then
+    panes.restore_workspace_state(state, load_view, first and omit_current(state,first.layout))
+  end
+  if first then return follow(root,first) end
+end
+
+local function retry(applied)
+  -- The list and the attach are separate requests. An attach can fail after we applied the layout.
+  for _, remote in ipairs(applied.mirrors) do if remote.gone then return true end end
+  if applied.missing then
+    for _, item in ipairs(applied.missing) do if sessions.listed(item.terminal) then return true end end
+  end
+  return false
+end
+
+local function publish(client, root, applied)
+  local state, _, mirrors = capture(root,true)
+  local missing = applied and applied.missing
+  local now = baseline(state,missing)
+  if applied and applied.baseline == now or not applied and #state.groups == 0 then return applied end
+  -- Keep unavailable Terminals as separate groups when the user rearranges the visible Panes.
+  if missing then
+    for _, item in ipairs(missing) do state.groups[#state.groups+1] = item end
+  end
+  local params = {project=root,base=applied and applied.revision or 0,layout=state}
+  if #require("core.json").encode(params) > 60000 then
+    return applied, {code="too_large", message="Layout exceeds the Machine request limit"}
+  end
+  local err, reply = fs.wait(client.request, client, "layout.set", params, nil)
+  if err then return applied, err end
+  return {revision=reply.revision,layout=state,baseline=now,mirrors=mirrors,missing=missing}
+end
+
+function M.start(root, first)
   local client = fs.machine
   local owner = not client
   if owner then
     local path = USERDIR .. "/machine/server.json"
     client = require("core.machine_client").new(path)
   end
-  local function request(name,params)
-    local done, err, result
-    params.project=root
-    if #require("core.json").encode(params) > 60000 then
-      return {code="too_large", message="Layout exceeds the Machine request limit"}
-    end
-    client:request(name,params,nil,function(e,r) done,err,result=true,e,r end)
-    while not done do coroutine.yield(.01) end
-    return err,result
-  end
+  local applied, connections, observed = first, first and client.connections, first and first.revision
   -- A Pane that opens after the Workspace restore and before the first layout arrives is new on this PC, for
   -- example a Pi that a phone starts in a Project that it loads. The first layout keeps it, and this PC publishes it.
-  local restored = {}
-  for _, p in ipairs(panes.ordered()) do restored[p] = true end
+  local restored
+  if not first then
+    restored = {}
+    for _, p in ipairs(panes.ordered()) do restored[p] = true end
+  end
   core.add_thread(function()
-    local revision, connections, baseline, blocked, pending, incoming, observed
+    local blocked, pending, incoming
     while core.workspace_restored and core.root_project() and core.root_project().path == root and (owner or client == fs.machine) do
       if client.state == "ready" then
-        local supported = false
-        for _, method in ipairs(client.features or {}) do if method == "layout.get" then supported=true; break end end
-        if not supported then break end
+        if not supported(client) then break end
+        if not owner then sessions.sessions(client,root) end
         if connections ~= client.connections then
-          revision,baseline,pending,incoming,observed=nil,nil,nil,nil,nil
+          applied,pending,incoming,observed=nil,nil,nil,nil
           connections=client.connections
         end
         if not pending then
@@ -251,33 +327,24 @@ function M.start(root)
         end
         if observed == false then break end
         if observed ~= nil then
-          if incoming and incoming.layout and (not revision or incoming.revision > revision) then
-            local fresh
-            if restored then
-              fresh = {}
-              for _, p in ipairs(panes.ordered()) do if not restored[p] then fresh[p] = true end end
-            end
-            local ok,why = M.apply(root,incoming.layout,fresh)
-            if ok then
-              revision,baseline,blocked=incoming.revision,fingerprint(M.capture(root)),nil
-              -- An empty baseline makes the next round publish the new Panes or the cleaned layout.
-              if fresh and next(fresh) or why then baseline = "" end
-              restored = nil
+          local update
+          if incoming and incoming.layout and (not applied or incoming.revision > applied.revision) then update = incoming
+          elseif applied and retry(applied) then update = applied end
+          if update then
+            -- Retrying the same revision is not a remote close. Keep all new local Panes.
+            local result,why = follow(root,update,update == applied and {} or restored)
+            if result then
+              applied,blocked,restored=result,nil,nil
             elseif why ~= blocked then
               blocked=why
               if why == "unsaved edits" then core.log("Layout sync paused. Save your edits before applying a remote close.") end
             end
-          elseif revision or observed == 0 then
+          elseif applied or observed == 0 then
             restored = nil
-            local state = M.capture(root)
-            local now = fingerprint(state)
-            -- When the Machine has no layout, the first participant with a Pane publishes it. A host
-            -- that opens later follows that live layout instead of its saved Workspace.
-            if (observed == 0 and not revision and #state.groups > 0 or baseline and baseline ~= now)
-                and client.level == "full" then
-              local e,r=request("layout.set",{base=revision or 0,layout=state})
-              if not e then revision,baseline=r.revision,now
-              elseif e.code ~= "conflict" and blocked ~= e.code then
+            if client.level == "full" then
+              local e
+              applied,e = publish(client,root,applied)
+              if e and e.code ~= "conflict" and blocked ~= e.code then
                 blocked=e.code
                 core.log_quiet("Layout update refused: %s", tostring(e.message or e.code))
               end
