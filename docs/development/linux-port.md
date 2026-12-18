@@ -63,3 +63,29 @@ On Linux, use `cc` without `-target x86_64-linux-gnu.2.39` and run the binary di
 **Decision:** Test same-device Vulkan opaque descriptors first on native Linux. Verify device identity, allocation requirements, queue ownership, and synchronization in both directions. Test a producer exit during reuse. Check DMA-BUF with specific format modifiers separately. Compare against command replay with the same workloads. The bundled SDL configuration disables both `SDL_GPU` and `SDL_VULKAN` in `meson.build`. The checked-in SDL GPU API can request Vulkan extensions but offers no direct external texture import in `SDL_gpu.h`. Do not assume SDL GPU solves this problem.
 
 **Build findings:** A Linux-target syntax check with `zig cc -target x86_64-linux-gnu.2.39 -fsyntax-only` exposed unconditional `windows.h` dependencies in `src/process_exit.h` and `src/sidebar_registry_watch.h`. `src/meson.build` includes both implementations on Linux. `src/hosted_surface.c` also includes the exit header before its Windows guard. Separate those OS operations before trying to link. A successful compile of `src/anvil_shell.c` alone would only check its non-Windows stubs. The Ghostty build copies a `.lib` and links `ntdll` and `kernel32`. Its Linux static library needs a separate build check. This was not a full Meson build.
+
+### Two producers and a retained frame
+
+```sh
+zig cc -target x86_64-linux-gnu.2.39 -O2 -Wall -Wextra -Werror -ffunction-sections -Wl,--gc-sections -Isrc -Isubprojects/sdl3/include tools/linux-port/surfaces.c src/surface_protocol.c -o build-linux-probes/surfaces
+MSYS_NO_PATHCONV=1 wsl.exe -d Ubuntu -- timeout 30 ./build-linux-probes/surfaces
+```
+
+Two child processes each send one size-sealed `memfd` through a `SOCK_SEQPACKET` socket with `SCM_RIGHTS`. The parent maps each slot read-only. Each request gives the producer one turn. The parent keeps the last accepted image separately. The experiment uses Anvil's configure and frame types and links the actual `anvil_surface_frame_matches` function. It uses a test slot name and test payloads, not the Windows memory header, an SDL Window, or the real shell loop.
+
+**Result:** Without the frame check, the first stale Pane request replaced the held frame. With the existing check, all three runs rejected that frame and a pre-resize frame. The parent then accepted the new frame, detected the second producer's death, kept its image, and continued with the first producer.
+
+The table gives ranges across three WSL2 runs. Each run used 10 warmups and 100 timed requests per case. Time includes the socket round trip, production, and CPU copy or replay. It excludes setup, GPU upload, presentation, and Lua. The two full-frame cases draw the same grid of solid 16 × 18 rectangles. The single tile changes less content. Bytes refer to the slot payload, not socket traffic.
+
+| Size | Payload | Bytes | p95 ms | Worst ms |
+| --- | --- | ---: | ---: | ---: |
+| 1920 × 1080 | BGRA | 8,294,400 | 0.71–0.78 | 0.95 |
+| 1920 × 1080 | Rectangle commands | 86,400 | 0.34–0.63 | 0.84 |
+| 1920 × 1080 | One 60 × 60 tile | 14,400 | 0.032–0.041 | 0.084 |
+| 3840 × 2160 | BGRA | 33,177,600 | 6.94–7.56 | 10.14 |
+| 3840 × 2160 | Rectangle commands | 345,600 | 2.72–2.94 | 4.04 |
+| 3840 × 2160 | One 60 × 60 tile | 14,400 | 0.043–0.051 | 0.10 |
+
+**Decision:** Use descriptor transfer and the existing frame check for the first software shell. Do not copy every 4K frame for a cursor change. Require a complete frame after loss or resize. The blocking test loop is not a UI loop. Test a stalled producer with nonblocking delivery and bounded pending state next.
+
+The command result justifies a second test with text and images, not a renderer change. `src/rencache.c` stores font and canvas pointers. `src/display_packet.h` covers only text, rectangles, and rectangle grids. Raw command buffers cannot cross processes. Compare resource transfer, cache lifetime, and the cost of replay on the shell thread before choosing this path.
