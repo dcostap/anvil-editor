@@ -529,6 +529,57 @@ test.describe("External Agents through MCP", function()
     test.equal(result.error, nil)
   end)
 
+  test.it("delivers an explicit reply after the worker completed a turn without replying", function(context)
+    pi_commands(context)
+    local function worker(receipts, tasks)
+      return context.control:exchange("worker", {instance = "worker-one", receipts = receipts, tasks = tasks}).commands
+    end
+    worker({}, {})
+    local task = tool(context, "agent_send", {terminal = "worker", text = "Run the drive"}, context.pi.token).task
+    test.equal(worker({}, {})[1].id, task)
+    local paused = {{id = task, status = "completed", result = "Can I run the drive now?"}}
+    worker({{id = task, status = "accepted", canReply = true}}, paused)
+    local args = {terminal = "worker", task = task}
+    test.equal(tool(context, "agent_wait", args, context.pi.token).status, "completed")
+    -- Let the local follower observe the settled turn before a later turn calls anvil_reply.
+    coroutine.yield(.4)
+    test.equal(#pi_commands(context), 0)
+    worker({{id = task, status = "completed", result = "Drive finished"}}, paused)
+    local reply
+    wait_until(function()
+      reply = pi_commands(context)[1]
+      return reply ~= nil
+    end, "The late explicit reply after a completed turn did not reach the sender")
+    test.equal(reply.action, "reply")
+    test.equal(reply.reply_to, task)
+    test.equal(reply.text, "Drive finished")
+    test.equal(#pi_commands(context, {receipts = {{id = reply.id, status = "accepted"}}}), 0)
+  end)
+
+  test.it("delivers an explicit reply after a steering request settled as delivered", function(context)
+    pi_commands(context)
+    local function worker(receipts, tasks)
+      return context.control:exchange("worker", {instance = "worker-one", receipts = receipts, tasks = tasks}).commands
+    end
+    worker({}, {})
+    local task = tool(context, "agent_send", {terminal = "worker", text = "Update priorities"}, context.pi.token).task
+    test.equal(worker({}, {})[1].id, task)
+    worker({{id = task, status = "accepted", task = "other-turn", canReply = true}}, {})
+    local args = {terminal = "worker", task = task}
+    test.equal(tool(context, "agent_wait", args, context.pi.token).status, "delivered")
+    coroutine.yield(.4)
+    test.equal(#pi_commands(context), 0)
+    worker({{id = task, status = "completed", task = "other-turn", result = "Priorities updated"}}, {})
+    local reply
+    wait_until(function()
+      reply = pi_commands(context)[1]
+      return reply ~= nil
+    end, "The late explicit reply after a delivered steer did not reach the sender")
+    test.equal(reply.action, "reply")
+    test.equal(reply.reply_to, task)
+    test.equal(reply.text, "Priorities updated")
+  end)
+
   test.it("carries a Pi's message to a waiting External Agent and its answer back", function(context)
     pi_commands(context)
     local agent = tool(context, "external_agent", {action = "register"}).agent
