@@ -492,6 +492,34 @@ test.describe("Terminal agent resume", function()
     test.ok(ok, err)
   end)
 
+  test.it("starts Pi again when its conversation has no saved file", function()
+    test.skip_if(PLATFORM ~= "Windows", "ConPTY is Windows-specific")
+    local exe = find_runtime("node")
+    test.skip_if(not exe, "node is not installed")
+    terminal._set_native_for_tests(nil)
+    local dir = USERDIR .. "/pi conversation unsaved"
+    system.mkdir(dir)
+    local view, restored
+    local ok, err = pcall(function()
+      view = start_pi(exe, dir)
+      local state, host = view:get_state(), view.session:stats().host_pid
+      view:end_session()
+      require("terminal_native").finish_close_commands()
+      test.ok(wait_for(nil, function() return system.process_state(host) == "ended" end), "End did not end the host")
+      -- Pi writes its conversation file with the first reply. A Pi that never replied leaves none.
+      test.ok(os.remove(dir .. "/" .. session_file_name(dir)))
+      restored = panes.place(function() return terminal.from_state(state) end, { placement = "current" })
+      test.ok(wait_for(restored, function() return #launches(dir) == 2 end, 15),
+        "revival did not start Pi again: " .. screen_text(restored))
+      test.equal(without_extension(launches(dir)[2])[1], "--session-dir")
+    end)
+    if restored then restored:on_close() end
+    if view then view:on_close() end
+    require("terminal_native").finish_close_commands()
+    test.ok(test.remove_tree(dir))
+    test.ok(ok, err)
+  end)
+
   test.it("keeps the Pi session when its revived shell ends before the resume runs", function()
     test.skip_if(PLATFORM ~= "Windows", "ConPTY is Windows-specific")
     local exe = find_runtime("node")

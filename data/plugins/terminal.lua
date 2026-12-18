@@ -370,6 +370,12 @@ local function agent_resume_command(record)
     return nil
   end
   local session = report.session
+  -- Pi writes its conversation file with the first reply. Without one, there is nothing to resume: start Pi again.
+  if identified and session and session:find("%.jsonl$") and not system.get_file_info(session)
+      and report.exe and system.get_file_info(report.exe) then
+    core.log_quiet("Terminal Session %s Pi had no saved conversation; start it again", record.session_id)
+    return record.interrupted_command, nil
+  end
   local parts = { report.exe, report.script, "--session", session }
   if not session or not (session:find("^[%x%-]+$") or (session:find("%.jsonl$") and system.get_file_info(session)))
       or not report.exe or not system.get_file_info(report.exe)
@@ -1136,6 +1142,7 @@ function TerminalView:return_interrupted_command()
         core.log_quiet("Terminal Session %s resumed its Pi session", tostring(self.session_id))
       end
     end
+    if not conversation then return finish(nil) end
     require("core.worker_pool").system():submit {
       kind = "core.workers.terminal_sessions", priority = "interactive",
       payload = { userdir = USERDIR, agent_session = conversation, except = self.session_id },
