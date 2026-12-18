@@ -89,3 +89,21 @@ The table gives ranges across three WSL2 runs. Each run used 10 warmups and 100 
 **Decision:** Use descriptor transfer and the existing frame check for the first software shell. Do not copy every 4K frame for a cursor change. Require a complete frame after loss or resize. The blocking test loop is not a UI loop. Test a stalled producer with nonblocking delivery and bounded pending state next.
 
 The command result justifies a second test with text and images, not a renderer change. `src/rencache.c` stores font and canvas pointers. `src/display_packet.h` covers only text, rectangles, and rectangle grids. Raw command buffers cannot cross processes. Compare resource transfer, cache lifetime, and the cost of replay on the shell thread before choosing this path.
+
+### A persistent Linux Terminal with Ghostty
+
+Build the repository's patched Ghostty subproject separately. The first command uses the project's Zig 0.17.0. Keep the output and local cache separate from the Windows library. The second command uses the same Zig C compiler as the other probes.
+
+```sh
+"$(./scripts/ensure-zig.sh)/zig.exe" build --build-file subprojects/ghostty/build.zig --prefix "$(cygpath -am build-linux-probes/ghostty)" --cache-dir "$(cygpath -am build-linux-probes/zig-cache)" -Demit-lib-vt=true -Dsimd=false -Doptimize=ReleaseFast -Dtarget=x86_64-linux-gnu -Dcpu=baseline -j4
+zig cc -target x86_64-linux-gnu.2.39 -O2 -Wall -Wextra -Werror -DGHOSTTY_STATIC -Isubprojects/ghostty/include tools/linux-port/terminal.c build-linux-probes/ghostty/lib/libghostty-vt.a -lutil -o build-linux-probes/terminal
+MSYS_NO_PATHCONV=1 wsl.exe -d Ubuntu -- timeout 25 ./build-linux-probes/terminal
+```
+
+**Result:** Ghostty 1.0.2 built `libghostty-vt.a` for Linux. A host started interactive Bash on a PTY without user profiles or history. Two separate clients connected in sequence. Both ends checked UID and PID with `SO_PEERCRED`. The first client decoded a Ghostty snapshot and exited. The host then supplied input to a waiting Bash command with no client connected.
+
+The second client's snapshot check failed when the host read that output without updating Ghostty. With the host feeding Ghostty throughout detachment, 25 consecutive runs passed. The second client recovered the output, the same Bash PID, and both shell variables. Bash reported 24 × 80 and then 37 × 115 after the host resized the PTY and model. The host detected exit through `pidfd` and reaped Bash.
+
+**Decision:** Keep the host as the sole owner of the PTY and live model. Keep the Ghostty snapshot format. Separate PTY operations from host logic. Replace Windows-specific allocation accounting and process types in `src/terminal_model.c` and `src/terminal_model.h`. Test Linux reflow separately. The current resize rule assumes ConPTY owns the live screen.
+
+The probe uses a known child PID, a test-only abstract socket, one small snapshot per packet, and a live host. It does not test discovery, large snapshots, simultaneous Viewers, process groups, logout, disk revival, Pi, or an actual editor restart. Production needs private endpoints, verified process identity across restarts, bounded chunking, and slow Viewer tests. Keep live reattachment distinct from revival after the host exits.
