@@ -45,3 +45,21 @@ Keep the shell as the owner of native Windows, composition, and input. Keep sepa
 ## Investigation record
 
 Keep experiments outside the application build. For each experiment, record the command, environment, result, limits, and next decision. A passing prototype does not mark a release condition complete.
+
+### First build and GPU checks
+
+The host runs Windows. The test guest runs Ubuntu 24.04 x86-64 under WSL2. It has a Vulkan loader but no C compiler or Meson. Use Zig 0.16 on Windows for the probes. The commands below run from the checkout in Git Bash. They use the existing SDL subproject headers. No system install or app rebuild is necessary.
+
+```sh
+mkdir -p build-linux-probes
+zig cc -target x86_64-linux-gnu.2.39 -O2 -Wall -Wextra -Werror -Isubprojects/sdl3/src/video/khronos tools/linux-port/gpu.c -ldl -o build-linux-probes/gpu
+MSYS_NO_PATHCONV=1 wsl.exe -d Ubuntu -- timeout 20 ./build-linux-probes/gpu
+```
+
+On Linux, use `cc` without `-target x86_64-linux-gnu.2.39` and run the binary directly. The probe makes no Window. Repeat on native Intel, AMD, and NVIDIA devices. It queries support, not actual transfer or latency.
+
+**Result:** Vulkan exposed only llvmpipe (LLVM 17), a CPU device. It reported import and export for an optimal BGRA8 render target with an opaque file descriptor. It did not expose DMA-BUF, DRM modifiers, or external semaphore descriptors. Memory support alone does not establish a safe GPU handoff. Do not select or reject a hardware path from this guest.
+
+**Decision:** Test same-device Vulkan opaque descriptors first on native Linux. Verify device identity, allocation requirements, queue ownership, and synchronization in both directions. Test a producer exit during reuse. Check DMA-BUF with specific format modifiers separately. Compare against command replay with the same workloads. The bundled SDL configuration disables both `SDL_GPU` and `SDL_VULKAN` in `meson.build`. The checked-in SDL GPU API can request Vulkan extensions but offers no direct external texture import in `SDL_gpu.h`. Do not assume SDL GPU solves this problem.
+
+**Build findings:** A Linux-target syntax check with `zig cc -target x86_64-linux-gnu.2.39 -fsyntax-only` exposed unconditional `windows.h` dependencies in `src/process_exit.h` and `src/sidebar_registry_watch.h`. `src/meson.build` includes both implementations on Linux. `src/hosted_surface.c` also includes the exit header before its Windows guard. Separate those OS operations before trying to link. A successful compile of `src/anvil_shell.c` alone would only check its non-Windows stubs. The Ghostty build copies a `.lib` and links `ntdll` and `kernel32`. Its Linux static library needs a separate build check. This was not a full Meson build.
