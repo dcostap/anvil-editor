@@ -279,11 +279,13 @@ private fun Companion(swarm: Swarm) {
     // The conversation that shows is seen, so its Followed Session gives no alert.
     val viewing = (shown as? Screen.Chat)?.let { "${it.link.record.machine}/${it.terminal.id}" }
     SideEffect { swarm.viewing = viewing }
-    // A tap on a Followed Session's notification opens its conversation over home.
+    // A tap on a Followed Session's notification, or a recording for a conversation, opens that conversation over home.
     LaunchedEffect(swarm.opening) {
         val follow = swarm.opening ?: return@LaunchedEffect
         swarm.opening = null
         val link = swarm.links.firstOrNull { it.record.machine == follow.machine } ?: return@LaunchedEffect
+        val top = stack.last()
+        if (top is Screen.Chat && top.link == link && top.terminal.id == follow.terminal) return@LaunchedEffect
         if (stack.size > 1) stack.removeRange(1, stack.size)
         if (link.level != "full") return@LaunchedEffect
         val project = link.projects?.firstOrNull { it.path == follow.project } ?: Project(follow.project, false, emptyList())

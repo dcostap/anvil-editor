@@ -709,7 +709,8 @@ class Swarm private constructor(private val context: Context) {
     val notes = Notes(RecoveryStore(context), scope)
     val links = mutableStateListOf<MachineLink>().apply { addAll(store.load().map { link(it) }) }
     var shared by mutableStateOf<Shared?>(null)
-    // The Follow key of the conversation that the app shows, and a Followed Session whose notification the user tapped.
+    // The Follow key of the conversation that the app shows, and a conversation to show: a Followed Session whose
+    // notification the user tapped, or the conversation that just got a recording.
     var viewing by mutableStateOf<String?>(null)
     var opening by mutableStateOf<Follow?>(null)
 
@@ -756,13 +757,15 @@ class Swarm private constructor(private val context: Context) {
     }
 
     // Puts a finished recording in the draft of the conversation whose composer started it, as a copy, like a
-    // recording that the user attaches from the + menu.
+    // recording that the user attaches from the + menu. That conversation then shows, now or when the app returns.
     fun attachRecording(machine: String, terminal: String, file: java.io.File) = scope.launch {
         val link = links.firstOrNull { it.record.machine == machine } ?: return@launch
         try {
             val attachment = context.attachment(context.audioUri(file))
             link.awaitDrafts()
             link.attach(terminal, attachment)
+            val project = link.projects?.firstOrNull { project -> project.terminals.any { it.id == terminal } }
+            if (project != null) opening = Follow(machine, project.path, terminal, "Pi", null)
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
         catch (e: Exception) {
             Log.w("AnvilRecording", "Cannot attach the recording", e)

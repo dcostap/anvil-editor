@@ -260,15 +260,20 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
             delay(1500)
         }
     }
-    // The list follows the newest message while it shows the bottom. A scroll up stops that until the user returns.
+    // The list follows the newest message while it shows the bottom. A scroll up stops that at once, and until the
+    // user returns. New content never moves the list while the user scrolls it.
     var follow by remember { mutableStateOf(true) }
     LaunchedEffect(list) {
         snapshotFlow { list.isScrollInProgress }.collect { scrolling ->
             if (!scrolling) follow = list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset < 120
         }
     }
+    LaunchedEffect(list) {
+        snapshotFlow { list.isScrollInProgress && (list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset >= 120) }
+            .collect { away -> if (away) follow = false }
+    }
     val newest = listOf(shown.lastOrNull()?.key, outbox.size, partial.isNotBlank(), working, connecting)
-    LaunchedEffect(newest) { if (follow) list.requestScrollToItem(0) }
+    LaunchedEffect(newest) { if (follow && !list.isScrollInProgress) list.requestScrollToItem(0) }
     // Earlier messages load when the top of the conversation comes into view.
     val atTop by remember { derivedStateOf {
         val info = list.layoutInfo

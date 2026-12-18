@@ -715,8 +715,8 @@ class MachinesTest {
             rule.waitUntil(10000) { action("Pause") != null }
             action("Stop")!!.actionIntent.send()
             rule.waitUntil(10000) { RecordingService.take == null && folder.listFiles().orEmpty().any { it !in previous && it.extension == "m4a" } }
-            // The composer's microphone started the take, so its draft has the take already.
-            rule.onNodeWithText("π - Plant roses").performClick()
+            // The composer's microphone started the take, so its conversation opens with the take in the draft.
+            rule.waitUntil(10000) { rule.onAllNodes(hasText("Message Pi")).fetchSemanticsNodes().isNotEmpty() }
             rule.waitUntil(10000) { rule.onAllNodesWithContentDescription("Audio actions").fetchSemanticsNodes().isNotEmpty() }
             assertEquals(1, rule.onAllNodesWithContentDescription("Audio actions").fetchSemanticsNodes().size)
             val take = folder.listFiles().orEmpty().single { it !in previous && it.extension == "m4a" }
@@ -1056,6 +1056,27 @@ class MachinesTest {
         rule.onNodeWithText("Context compacted").performClick()
         rule.onNodeWithText("363k tokens before compaction").assertExists()
         rule.onNodeWithText("Water each morning.", substring = true).assertExists()
+    }
+
+    // The user scrolls the conversation while Pi finishes its turn. The list stays where the user's finger holds it.
+    @Test
+    fun keepsTheScrollPositionWhilePiFinishesItsTurn() = fakeMachine {
+        val now = java.time.Instant.now()
+        fun entry(index: Int) = """{"id":"m$index","role":"assistant","text":"Step $index\n\n${"Water the roses. ".repeat(12)}","timestamp":"$now"}"""
+        val earlier = (1..12).joinToString(",") { entry(it) }
+        openPi("[$earlier]")
+        repeatedBytes["agent_transcript"] = """{"instance":"i1","active_turn":true,"messages":[$earlier]}"""
+        rule.waitUntil(10_000) { rule.onAllNodes(hasText("Working")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithContentDescription("Newest messages").assertDoesNotExist()
+        rule.onNodeWithText("Step 12", substring = true).performTouchInput { down(center); moveBy(androidx.compose.ui.geometry.Offset(0f, 400f)) }
+        rule.waitUntil(10_000) { rule.onAllNodesWithContentDescription("Newest messages").fetchSemanticsNodes().isNotEmpty() }
+        repeatedBytes["agent_transcript"] = """{"instance":"i1","active_turn":false,"messages":[$earlier,${entry(13)}]}"""
+        rule.waitUntil(10_000) { rule.onAllNodes(hasText("Working")).fetchSemanticsNodes().isEmpty() }
+        rule.waitForIdle()
+        rule.onNodeWithContentDescription("Newest messages").assertExists()
+        rule.onNodeWithText("Step 12", substring = true).performTouchInput { up() }
+        rule.waitForIdle()
+        rule.onNodeWithContentDescription("Newest messages").assertExists()
     }
 
     @Test
