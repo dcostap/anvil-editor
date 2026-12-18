@@ -6,6 +6,8 @@ Ship one application with the same shell on both platforms. A direct editor Wind
 
 The initial estimate is 3–6 months for one experienced developer. This is a planning range, not a delivery date. Estimate again after the first two-Project shell, a persistent Terminal, and native GPU measurements.
 
+**Current assessment:** Linux process isolation, frame transport, and live PTY reattachment worked in isolated tests. No prototype yet runs Anvil's shell on Linux. The main open design question is how to present hardware-accelerated frames across processes. Keep D3D11 working while we answer it.
+
 ## Coverage and acceptance
 
 | Area | Run the same task on both platforms |
@@ -73,22 +75,30 @@ MSYS_NO_PATHCONV=1 wsl.exe -d Ubuntu -- timeout 30 ./build-linux-probes/surfaces
 
 Two child processes each send one size-sealed `memfd` through a `SOCK_SEQPACKET` socket with `SCM_RIGHTS`. The parent maps each slot read-only. Each request gives the producer one turn. The parent keeps the last accepted image separately. The experiment uses Anvil's configure and frame types and links the actual `anvil_surface_frame_matches` function. It uses a test slot name and test payloads, not the Windows memory header, an SDL Window, or the real shell loop.
 
-**Result:** Without the frame check, the first stale Pane request replaced the held frame. With the existing check, all three runs rejected that frame and a pre-resize frame. The parent then accepted the new frame, detected the second producer's death, kept its image, and continued with the first producer.
+**Result:** Without the frame check, the first stale Pane request replaced the held frame. With the existing check, all runs rejected that frame and a pre-resize frame. The parent then accepted the new frame, detected the second producer's death, kept its image, and continued with the first producer.
 
-The table gives ranges across three WSL2 runs. Each run used 10 warmups and 100 timed requests per case. Time includes the socket round trip, production, and CPU copy or replay. It excludes setup, GPU upload, presentation, and Lua. The two full-frame cases draw the same grid of solid 16 × 18 rectangles. The single tile changes less content. Bytes refer to the slot payload, not socket traffic.
+The table gives ranges across six WSL2 runs, three before and three after adding the input stall check. Each run used 10 warmups and 100 timed requests per case. Time includes the socket round trip, production, and CPU copy or replay. It excludes setup, GPU upload, presentation, and Lua. The two full-frame cases draw the same grid of solid 16 × 18 rectangles. The single tile changes less content. Bytes refer to the slot payload, not socket traffic.
 
 | Size | Payload | Bytes | p95 ms | Worst ms |
 | --- | --- | ---: | ---: | ---: |
-| 1920 × 1080 | BGRA | 8,294,400 | 0.71–0.78 | 0.95 |
-| 1920 × 1080 | Rectangle commands | 86,400 | 0.34–0.63 | 0.84 |
-| 1920 × 1080 | One 60 × 60 tile | 14,400 | 0.032–0.041 | 0.084 |
-| 3840 × 2160 | BGRA | 33,177,600 | 6.94–7.56 | 10.14 |
-| 3840 × 2160 | Rectangle commands | 345,600 | 2.72–2.94 | 4.04 |
-| 3840 × 2160 | One 60 × 60 tile | 14,400 | 0.043–0.051 | 0.10 |
+| 1920 × 1080 | BGRA | 8,294,400 | 0.71–1.48 | 2.32 |
+| 1920 × 1080 | Rectangle commands | 86,400 | 0.33–0.72 | 1.28 |
+| 1920 × 1080 | One 60 × 60 tile | 14,400 | 0.032–0.131 | 0.212 |
+| 3840 × 2160 | BGRA | 33,177,600 | 6.56–8.94 | 11.35 |
+| 3840 × 2160 | Rectangle commands | 345,600 | 2.72–4.78 | 8.16 |
+| 3840 × 2160 | One 60 × 60 tile | 14,400 | 0.043–0.107 | 0.152 |
 
-**Decision:** Use descriptor transfer and the existing frame check for the first software shell. Do not copy every 4K frame for a cursor change. Require a complete frame after loss or resize. The blocking test loop is not a UI loop. Test a stalled producer with nonblocking delivery and bounded pending state next.
+**Decision:** Use descriptor transfer and the existing frame check for the first software shell. Do not copy every 4K frame for a cursor change. Require a complete frame after loss or resize. The blocking measurement loop is not a UI loop.
 
 The command result justifies a second test with text and images, not a renderer change. `src/rencache.c` stores font and canvas pointers. `src/display_packet.h` covers only text, rectangles, and rectangle grids. Raw command buffers cannot cross processes. Compare resource transfer, cache lifetime, and the cost of replay on the shell thread before choosing this path.
+
+### Input when one Project stops reading
+
+The same `surfaces` command now stops one child with `SIGSTOP`. It sends 10,000 synthetic motion events to that child with `MSG_DONTWAIT`. It uses `anvil_surface_translate_input` for the coordinates. With an 8 KiB send buffer request, the socket accepted 22 packets before `EAGAIN` in each of three runs. The other child acknowledged a click before the stopped child resumed.
+
+**Result:** Dropping motion on `EAGAIN` failed the resumed click check. Keeping the last position and adding the relative movement in one pending event passed. The child received the final position and the full distance before the click. This test covers one configuration and one click, not arbitrary event sequences or the Windows queue implementation.
+
+**Decision:** Share the existing Windows rule. Combine only adjacent motion events for the same configuration. Preserve clicks, keys, and focus changes in order. Never wait for one Project on the shell thread. Test queue overflow, large packets, resize during a stall, and reconnect before using the transport in the app.
 
 ### A persistent Linux Terminal with Ghostty
 
@@ -107,3 +117,10 @@ The second client's snapshot check failed when the host read that output without
 **Decision:** Keep the host as the sole owner of the PTY and live model. Keep the Ghostty snapshot format. Separate PTY operations from host logic. Replace Windows-specific allocation accounting and process types in `src/terminal_model.c` and `src/terminal_model.h`. Test Linux reflow separately. The current resize rule assumes ConPTY owns the live screen.
 
 The probe uses a known child PID, a test-only abstract socket, one small snapshot per packet, and a live host. It does not test discovery, large snapshots, simultaneous Viewers, process groups, logout, disk revival, Pi, or an actual editor restart. Production needs private endpoints, verified process identity across restarts, bounded chunking, and slow Viewer tests. Keep live reattachment distinct from revival after the host exits.
+
+## Next decisions
+
+1. On a native Linux desktop, run the GPU probe. Test actual image transfer, reuse, and producer loss if both image and synchronization support exist. Record the driver and device. Keep an alternative for systems without descriptor support.
+2. Compare that path with shell-side replay of text, canvases, and images. Measure a cold cache, a warm cache, and a Project switch. Include a stalled Project. Choose the simplest path that meets the frame and input targets.
+3. Check Window activation, drag and drop, IME, scale changes, and restore on Wayland and X11. Record compositor limits separately from Anvil bugs. Do not promise absolute placement or forced focus on Wayland.
+4. Before integration, map each Windows-only operation to its owner and a shared behavior test. Start with launch, process identity, the Sidebar watch, and shutdown. Keep the prototypes out of production targets.

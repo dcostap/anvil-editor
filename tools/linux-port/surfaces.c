@@ -2,11 +2,14 @@
  * The shell reads it before sending the next request. No shared lock survives a crash. */
 #define _GNU_SOURCE
 #include "surface_protocol.h"
+#include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -18,6 +21,10 @@ typedef enum { FULL, COMMANDS, TILE } Mode;
 typedef struct { AnvilSurfaceConfigure config; Mode mode; } Request;
 typedef struct { uint16_t x, y, w, h; uint32_t color; } Rect;
 typedef struct { int socket; pid_t pid; const void *slot; } Project;
+typedef struct { float last_x, distance, click_x; } Receipt;
+
+/* Test packets have two distinct fixed sizes. No event contains text or pointers. */
+_Static_assert(sizeof(Request) < sizeof(AnvilSurfaceInput), "distinct probe messages");
 
 static void paint(uint32_t *pixels, int width, Rect rect) {
   for (int y = rect.y; y < rect.y + rect.h; y++) {
@@ -29,11 +36,26 @@ static void paint(uint32_t *pixels, int width, Rect rect) {
 static void produce(int socket, unsigned id) {
   void *slot = NULL;
   uint32_t generation = 0;
-  Request request;
+  union { Request frame; AnvilSurfaceInput input; } packet;
+  Receipt receipt = {0};
   for (;;) {
-    ssize_t n = recv(socket, &request, sizeof(request), MSG_TRUNC);
+    ssize_t n = recv(socket, &packet, sizeof(packet), MSG_TRUNC);
     if (!n) _exit(0);
-    CHECK(n == sizeof(request));
+    if (n == sizeof(AnvilSurfaceInput)) {
+      SDL_Event *event = &packet.input.event;
+      if (event->type == SDL_EVENT_MOUSE_MOTION) {
+        receipt.last_x = event->motion.x;
+        receipt.distance += event->motion.xrel;
+      } else {
+        CHECK(event->type == SDL_EVENT_MOUSE_BUTTON_DOWN);
+        receipt.click_x = event->button.x;
+        CHECK(send(socket, &receipt, sizeof(receipt), MSG_NOSIGNAL) == sizeof(receipt));
+        receipt = (Receipt){0};
+      }
+      continue;
+    }
+    CHECK(n == sizeof(Request));
+    Request request = packet.frame;
     AnvilSurfaceConfigure c = request.config;
     CHECK(c.pixel_w > 0 && c.pixel_h > 0 && c.pixel_w <= 3840 && c.pixel_h <= 2160);
     CHECK(c.pixel_w % 16 == 0 && c.pixel_h % 18 == 0);
@@ -84,6 +106,7 @@ static Project launch(unsigned id, int previous_socket) {
   pid_t pid = fork();
   CHECK(pid >= 0);
   if (!pid) {
+    CHECK(!prctl(PR_SET_PDEATHSIG, SIGKILL));
     close(pair[0]);
     if (previous_socket >= 0) close(previous_socket);
     produce(pair[1], id);
@@ -96,6 +119,68 @@ static Project launch(unsigned id, int previous_socket) {
 static void request(Project *p, AnvilSurfaceConfigure c, Mode mode) {
   Request r = {c, mode};
   CHECK(send(p->socket, &r, sizeof(r), MSG_NOSIGNAL) == sizeof(r));
+}
+
+static AnvilSurfaceInput input(int x, bool click) {
+  AnvilSurfaceConfigure config = {.origin_x = 17, .configuration = 1};
+  AnvilSurfaceInput message = {.configuration = config.configuration};
+  if (click) {
+    message.event.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+    message.event.button.x = x + config.origin_x;
+  } else {
+    message.event.type = SDL_EVENT_MOUSE_MOTION;
+    message.event.motion.x = x + config.origin_x;
+    message.event.motion.xrel = 1;
+  }
+  anvil_surface_translate_input(&config, &message.event);
+  return message;
+}
+
+static bool offer(int socket, AnvilSurfaceInput message) {
+  ssize_t n = send(socket, &message, sizeof(message), MSG_DONTWAIT | MSG_NOSIGNAL);
+  if (n < 0 && errno == EAGAIN) return false;
+  CHECK(n == sizeof(message));
+  return true;
+}
+
+static void expect_click(int socket, int x) {
+  struct pollfd ready = {.fd = socket, .events = POLLIN};
+  CHECK(poll(&ready, 1, 5000) == 1);
+  Receipt reply;
+  CHECK(recv(socket, &reply, sizeof(reply), MSG_TRUNC) == sizeof(reply));
+  CHECK(reply.click_x == x && reply.last_x == x && reply.distance == x);
+}
+
+static void stall(Project *active, Project *blocked) {
+  CHECK(!kill(blocked->pid, SIGSTOP));
+  int status;
+  CHECK(waitpid(blocked->pid, &status, WUNTRACED) == blocked->pid && WIFSTOPPED(status));
+  int budget = 8192;
+  CHECK(!setsockopt(blocked->socket, SOL_SOCKET, SO_SNDBUF, &budget, sizeof(budget)));
+  int sent = 0;
+  AnvilSurfaceInput pending = {0};
+  for (int x = 1; x <= 10000; x++) {
+    AnvilSurfaceInput next = input(x, false);
+    if (!pending.event.type && offer(blocked->socket, next)) { sent++; continue; }
+    /* As in the shell, combine only adjacent motion in one configuration. */
+    if (pending.event.type) {
+      CHECK(pending.configuration == next.configuration);
+      next.event.motion.xrel += pending.event.motion.xrel;
+      next.event.motion.yrel += pending.event.motion.yrel;
+    }
+    pending = next;
+  }
+  CHECK(sent > 0 && sent < 10000);
+  AnvilSurfaceInput click = input(10000, true);
+  CHECK(offer(active->socket, input(1, false)) && offer(active->socket, input(1, true)));
+  expect_click(active->socket, 1);
+  CHECK(!kill(blocked->pid, SIGCONT));
+  struct pollfd ready = {.fd = blocked->socket, .events = POLLOUT};
+  CHECK(poll(&ready, 1, 5000) == 1);
+  CHECK(offer(blocked->socket, pending));
+  CHECK(offer(blocked->socket, click));
+  expect_click(blocked->socket, 10000);
+  printf("stalled peer: %d motion packets sent before backpressure, active peer responded, resumed click passed\n", sent);
 }
 
 static bool consume(Project *p, AnvilSurfaceConfigure wanted, Mode mode, uint32_t *held) {
@@ -170,6 +255,7 @@ static void measure(Project *p, AnvilSurfaceConfigure c, Mode mode, uint32_t *he
 
 int main(void) {
   Project a = launch(1, -1), b = launch(2, a.socket);
+  stall(&a, &b);
   uint32_t *held = malloc(CAPACITY);
   CHECK(held);
   AnvilSurfaceConfigure c = {.pixel_w = 1920, .pixel_h = 1080, .configuration = 1, .pane_request = 1};
