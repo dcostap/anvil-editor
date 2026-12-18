@@ -616,17 +616,27 @@ test.describe("Terminal on a Machine", function()
     common.rm(common.dirname(path), true)
   end)
 
-  test.it("shows an OSC 8 file link when the Machine answers under a still pointer", function(context)
-    local image = context.project .. PATHSEP .. "fire.jpg"
-    local source = context.project .. PATHSEP .. "natives.rs"
-    test.is_nil(fs.wait(fs.write, image, "", nil, nil))
-    test.is_nil(fs.wait(fs.write, source, "a\nb\nc\nd\n", nil, nil))
+  local function open_links(context)
+    local path = context.root .. PATHSEP .. "sample.jpg"
+    test.ok(canvas.new(8, 6, { 40, 100, 180, 255 }, true):save_image(path, "jpg"))
+    local file = assert(io.open(path, "rb"))
+    local bytes = file:read("*a")
+    file:close()
+    test.is_nil(fs.wait(fs.write, context.project .. PATHSEP .. "fire.jpg", bytes, nil, nil))
+    test.is_nil(fs.wait(fs.write, context.project .. PATHSEP .. "natives.rs", "a\nb\nc\nd\n", nil, nil))
     local view = open(context, { shell = [[powershell.exe -NoLogo -NoProfile -Command "$e=[char]27; ]]
       .. [[$root=([uri]((Get-Location).Path+'\')).AbsoluteUri; $link=$e+']8;;'; $end=$link+[char]7+' '; ]]
       .. [[[Console]::Write($link+'https://example.test'+[char]7+'web'+$end+]]
       .. [[$link+$root+'fire.jpg'+[char]7+'image'+$end+]]
       .. [[$link+$root+'natives.rs#L2-L3'+[char]7+'source'+$end+'done'); [Console]::ReadLine()"]] })
     wait_text(view, "web image source done")
+    return view
+  end
+
+  test.it("shows an OSC 8 file link when the Machine answers under a still pointer", function(context)
+    local image = context.project .. PATHSEP .. "fire.jpg"
+    local source = context.project .. PATHSEP .. "natives.rs"
+    local view = open_links(context)
     view:hover_point_at(1, 0)
     test.equal(view.hover_point and view.hover_point.uri, "https://example.test")
     view:hover_point_at(5, 0)
@@ -643,6 +653,48 @@ test.describe("Terminal on a Machine", function()
     test.is_nil(editor.buffer.load_error)
     test.same(editor:get_selection_state().selections, {2, 1, 3, 2})
     core.buffer_registry:remove(editor.buffer, true)
+  end)
+
+  test.it("opens an image on the first click before the Machine answers", function(context)
+    local view = open_links(context)
+    test.ok(panes.place(function() return view end, { placement = "current" }))
+    local x, y = view.position.x + 7 + view.cell_width * 5, view.position.y + 7
+    view:on_mouse_moved(x, y, 0, 0)
+    view:on_mouse_pressed("left", x, y, 1)
+    view:on_mouse_released("left", x, y)
+    wait_until({}, function() return core.active_view.image end, "The first click did not open the image")
+    test.ok(common.path_equals(core.active_view.path, context.project .. PATHSEP .. "fire.jpg"))
+    test.same({core.active_view.image:get_size()}, {8, 6})
+  end)
+
+  test.it("opens a saved Terminal Text link on the first attempt and keeps the latest line", function(context)
+    local path = context.project .. PATHSEP .. "play.log"
+    test.is_nil(fs.wait(fs.write, path, "a\nb\nc\n", nil, nil))
+    local capture = terminal.TerminalTextCaptureView(nil, {
+      root = context.project, text = "report", links = { { { col1 = 1, col2 = 7, uri = "play.log#L2" } } },
+    })
+    test.ok(panes.place(function() return capture end, { placement = "current" }))
+    test.ok(capture:activate_point_of_interest(capture:line_links(1)[1]), "The first activation failed")
+    wait_until({}, function() return core.active_view ~= capture end, "The link did not open the log")
+    local editor = core.active_view
+    test.ok(editor ~= capture and common.path_equals(editor.buffer.abs_filename, path))
+    test.equal(core.open_file(path, { line = 3 }), editor)
+    wait_until({}, function() return not editor.buffer:is_loading() end, "The log did not load")
+    test.same(editor:get_selection_state().selections, {3, 1, 3, 1})
+    core.buffer_registry:remove(editor.buffer, true)
+  end)
+
+  test.it("does not take focus back when the Machine confirms an old link", function(context)
+    local path = context.project .. PATHSEP .. "report.txt"
+    test.is_nil(fs.wait(fs.write, path, "report\n", nil, nil))
+    local capture = terminal.TerminalTextCaptureView(nil, {root = context.project, text = "report"})
+    test.ok(panes.place(function() return capture end, {placement = "current"}))
+    test.ok(capture:activate_point_of_interest({uri = "report.txt"}))
+    local other = open(context, {})
+    test.ok(panes.place(function() return other end, {placement = "new"}))
+    require("core.machine_folders").wait(context.project)
+    test.equal(core.active_view, other)
+    test.is_nil(core.buffer_registry:find(path))
   end)
 
   test.it("opens Terminal Text with links to the Machine's files", function(context)

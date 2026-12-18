@@ -2352,7 +2352,7 @@ local function unescape_link_path(path)
   if not path:find("[%z%c]") then return path end
 end
 
-local function local_path_from_uri(uri, opts)
+local function local_path_from_uri(uri)
   local authority, path = uri:match("^[Ff][Ii][Ll][Ee]://([^/]*)(/.*)$")
   if not path then return nil end
   path = unescape_link_path(path)
@@ -2362,8 +2362,7 @@ local function local_path_from_uri(uri, opts)
   elseif path:match("^/[A-Za-z]:") then
     path = path:sub(2)
   end
-  local info = text_poi_locations.file_info(path, opts)
-  return info and (info.type == "file" or info.type == "dir") and path or nil
+  return path
 end
 
 local supported_uri_scheme = system_link.scheme
@@ -2427,16 +2426,15 @@ local function hyperlink_point(view, uri, cwd)
   end
   local path
   if scheme == "file" then
-    path = local_path_from_uri(base, view.link_lookup)
+    path = local_path_from_uri(base)
   else
     local target = unescape_link_path(base)
-    path = target and text_poi_locations.resolve_path(target, cwd(view), {
-      dirs = true, on_ready = view.link_lookup and view.link_lookup.on_ready,
-    })
+    path = target and text_poi_locations.candidate_path(target, cwd(view))
   end
-  if path then
+  local info, pending = text_poi_locations.file_info(path, view.link_lookup)
+  if pending or info and (info.type == "file" or info.type == "dir") then
     return { kind = "terminal-location", path = path, target_line = first, target_end_line = last,
-      heading = heading ~= "" and heading or nil }
+      heading = heading ~= "" and heading or nil, pending_folder = pending }
   end
 end
 
@@ -2614,6 +2612,8 @@ function TerminalView:hover_point_at(col, row)
   self.hover_cell = { col = col, row = row, ctrl = keymap.modkeys.ctrl == true }
   self.hover_point = self.hover_x and self:mouse_point_at(self.hover_x, self.hover_y)
     or self:point_of_interest_at(col, row, not keymap.modkeys.ctrl)
+  -- An explicit link owns its click immediately. Show the target only after the Machine confirms it.
+  if self.hover_point and self.hover_point.pending_folder then self.hover_point = nil end
   self.cursor = self.hover_point and "hand" or "arrow"
   set_link_tooltip(self, self.hover_point)
   core.redraw = true
@@ -2649,7 +2649,26 @@ local function open_location(view, point, opts)
   if not point.path or view.host then return false end
   opts = opts or {}
   local pane = opts.pane or panes.pane_for_view(view)
+  if point.pending_folder then
+    -- Keep only the last click. A late reply must not replace another View or take focus back.
+    local owner, active = panes.pane_for_view(view), core.active_view
+    local function ready()
+      if view.pending_location ~= ready then return end
+      view.pending_location = nil
+      if core.active_view == active and owner and owner.current_view == view and panes.pane_for_view(view) == owner then
+        open_location(view, point, opts)
+      end
+    end
+    if not require("core.machine_folders").list(point.pending_folder, ready) then
+      view.pending_location = ready
+      return true
+    end
+  end
   local info = text_poi_locations.file_info(point.path)
+  if point.pending_folder and not info then
+    core.warn("Could not open the link: %s", point.path)
+    return false
+  end
   if info and info.type == "dir" then
     core.log_quiet("Terminal folder link: opening a File Tree at %s", point.path)
     return require("plugins.filetree").open_path(point.path, {
@@ -2705,6 +2724,7 @@ end
 
 function TerminalView:activate_point_of_interest(point, opts)
   if not point then return false end
+  self.pending_location = nil
   if point.image then
     -- The drawn canvas holds only the placement's crop, such as the rows that Pi shows.
     local image = self.session and self.session:image(point.id)
@@ -2855,6 +2875,7 @@ function TerminalTextCaptureView:get_point_of_interest_at(line, col)
 end
 
 function TerminalTextCaptureView:activate_point_of_interest(point, opts, x, y)
+  self.pending_location = nil
   if point.uri then
     local target = hyperlink_point(self, point.uri, capture_root)
     if not target then

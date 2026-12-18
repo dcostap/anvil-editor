@@ -31,10 +31,11 @@ local function path_from_file_uri(path)
 end
 
 -- Resolve links printed by a Machine only against that Machine. Never probe a same-named local file.
+-- The second result names a folder whose listing is still pending, not a missing file.
 function locations.file_info(path, opts)
   if not path then return end
   local fs = package.loaded["core.fs"]
-  if not fs or not fs.machine then return system.get_file_info(path) end
+  if not fs or not fs.machine then return (system.get_file_info(path)) end
   if not fs.on_machine(path) then return end
   -- File URIs use forward slashes. dirname needs the Machine path in native form.
   path = common.normalize_path(path)
@@ -44,7 +45,7 @@ function locations.file_info(path, opts)
   if parent and fs.on_machine(parent) then
     local folders = require "core.machine_folders"
     if opts and opts.wait then folders.wait(parent); return folders.entry(path) end
-    folders.list(parent, opts and opts.on_ready)
+    if not folders.list(parent, opts and opts.on_ready) then return nil, parent end
   end
 end
 
