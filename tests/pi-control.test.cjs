@@ -533,7 +533,10 @@ test("Pi lists its models, switches model and thinking for Anvil, and shares ima
       handlers.set(name, async (...args) => { await previous?.(...args); return fn(...args); });
     }, registerTool() {}, registerMcpServer() {}, unregisterMcpServer() {}, events: {emit() {}},
     getThinkingLevel: () => "high", appendEntry() {}, sendMessage() {},
-    sendUserMessage(content) { delivered.push(content); },
+    sendUserMessage(content) {
+      delivered.push(content);
+      setImmediate(() => handlers.get("before_agent_start")({systemPromptOptions: {sections: {}}}, ctx));
+    },
     async setModel(model) { switched.push(model.id); ctx.model = model; return true; },
     setThinkingLevel(level) { switched.push(level); }};
   const server = http.createServer(async (req, res) => {
@@ -615,8 +618,8 @@ test("Pi runs commands and compactions for the phone, and reports its context an
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "anvil-pi-commands-"));
   const old = process.env.ANVIL_TERMINAL_AGENT_REPORT;
   process.env.ANVIL_TERMINAL_AGENT_REPORT = path.join(dir, "terminal-sessions", "phone.agent");
-  const handlers = new Map(), bodies = [], delivered = [], compactions = [], listeners = new Map();
-  let commands = [], requests = [], latest, idle = true;
+  const handlers = new Map(), bodies = [], delivered = [], compactions = [], listeners = new Map(), sent = [];
+  let commands = [], requests = [], latest, idle = true, slowStart = false;
   const replies = new Map();
   const cost = (input, cacheWrite, cacheRead) => ({input, cacheWrite, cacheRead, output: 0, total: input + cacheWrite + cacheRead});
   const assistant = (id, minute, usage, model = "opus") => ({id, type: "message",
@@ -639,10 +642,15 @@ test("Pi runs commands and compactions for the phone, and reports its context an
       handlers.set(name, async (...args) => { await previous?.(...args); return fn(...args); });
     }, registerTool() {}, registerMcpServer() {}, unregisterMcpServer() {},
     events: {emit(name, data) { listeners.get(name)?.(data); }, on(name, fn) { listeners.set(name, fn); }},
-    getThinkingLevel: () => "high", appendEntry() {}, sendMessage() {}, getSettings: () => ({compaction: {enabled: true}}),
+    getThinkingLevel: () => "high", appendEntry() {}, sendMessage(message, options) { sent.push([message.customType, options]); },
+    getSettings: () => ({compaction: {enabled: true}}),
     getCommands: () => [{name: "hello", description: "Say hello", source: "extension"}, {name: "legacy", description: "No source"},
       {name: "plan", description: "Plan the work", source: "prompt"}, {name: "skill:review", description: "Review code", source: "skill"}],
-    sendUserMessage(content, options) { delivered.push([content, options]); }};
+    sendUserMessage(content, options) {
+      delivered.push([content, options]);
+      // Pi starts the turn after its input handlers and auth check.
+      if (!slowStart) setImmediate(() => handlers.get("before_agent_start")({systemPromptOptions: {sections: {}}}, ctx));
+    }};
   const server = http.createServer(async (req, res) => {
     let body = "";
     for await (const chunk of req) body += chunk;
@@ -783,6 +791,23 @@ test("Pi runs commands and compactions for the phone, and reports its context an
     compactions.at(-1).onError(new Error("Cancelled"));
     await until(() => delivered.length >= 6);
     assert.deepEqual(delivered.slice(5), [["resume", {deliverAs: "steer"}]]);
+
+    // After compaction, the phone's message starts the turn and an agent message steers it. Pi looks idle while it
+    // prepares the phone's turn, and the agent message must not start a turn of its own meanwhile.
+    slowStart = true;
+    assert.equal((await human("plain-2", "/compact")).status, "accepted");
+    assert.equal((await human("first", "fix the build")).status, "accepted");
+    commands = [{id: "agent-after", action: "send", text: "Tests are red", sender: {name: "calm-heron", terminal: "t2"}}];
+    assert.equal((await receipt("agent-after")).status, "pending");
+    compactions.at(-1).onComplete();
+    await until(() => delivered.length >= 7);
+    assert.deepEqual(delivered.at(-1), ["fix the build", {deliverAs: "steer"}]);
+    await new Promise(resolve => setTimeout(resolve, 1200));
+    assert.equal(sent.length, 0, "The agent message waits until the phone's turn starts");
+    idle = false;
+    await handlers.get("before_agent_start")({systemPromptOptions: {sections: {}}}, ctx);
+    await until(() => sent.length >= 1);
+    assert.deepEqual(sent[0], ["anvil-steering", {triggerTurn: true, deliverAs: "steer"}]);
   } finally {
     await handlers.get("session_shutdown")?.({reason: "quit"}, ctx);
     await new Promise(resolve => server.close(resolve));

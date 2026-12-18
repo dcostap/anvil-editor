@@ -8,6 +8,8 @@ const { randomUUID } = require("node:crypto");
 const ENTRY = "anvil-control";
 const MCP_USED = "anvil-mcp-used";
 const LIMIT = 256;
+// The longest time that a user message waits for its turn to start before Anvil sends Pi more messages.
+const START_WAIT = 10000;
 // Project Chat: at most this many messages wait for Anvil, and one exchange carries at most CHAT_BATCH bytes of them.
 const CHAT_QUEUE = 64, CHAT_BATCH = 128 * 1024;
 const LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
@@ -272,6 +274,7 @@ module.exports = function (pi) {
   let compactRequest, compactionError;
   const compacting = () => Boolean(compactRequest) || inspect.compacting();
   const deferred = [];
+  let starting = 0;
   const busy = () => deferred.length > 0 || compacting() || !ctx.isIdle();
   // The last usage limits that an extension reported, or undefined.
   let limits;
@@ -318,6 +321,7 @@ module.exports = function (pi) {
     if (known && !REMOTE_SOURCES.has(known.source)) throw new Error(`Pi runs /${name} only in its Terminal`);
     if (known) {
       if (busy()) throw new Error(`Pi runs /${name} only while idle. Send it again when Pi finishes.`);
+      starting = Date.now();
       pi.sendUserMessage(text.trim(), {expandPromptTemplates: true});
       return true;
     }
@@ -357,8 +361,11 @@ module.exports = function (pi) {
   const party = sender => sender && {name: sender.name, terminal: sender.terminal, instance: sender.instance,
     external: sender.external, project: sender.project, machine: sender.machine, other_project: sender.other_project};
 
-  // Pi can still be busy without a live run inside session_compact, or while another extension compacts.
-  const blocked = () => compacting() || (!ctx.isIdle() && "signal" in ctx && !ctx.signal);
+  // Pi can still be busy without a live run inside session_compact, or while another extension compacts. A user
+  // message that starts a turn first runs Pi's input handlers and auth check, and Pi looks idle meanwhile. Until its
+  // run starts, a later message would start a run of its own instead of steering it.
+  const blocked = () => compacting() || (!ctx.isIdle() && "signal" in ctx && !ctx.signal)
+    || ctx.isIdle() && Date.now() - starting < START_WAIT;
 
   // Pi queues typed input during compaction, but rejects extension prompts. A device needs a receipt now, not
   // after a long compaction. Keep messages in arrival order and decide whether to steer only at delivery.
@@ -399,6 +406,7 @@ module.exports = function (pi) {
         }
         const context = command.answer_time ? `In reply to your answer at ${new Date(command.answer_time * 1000).toISOString()}:\n\n` : "";
         const steering = !ctx.isIdle();
+        if (!steering) starting = Date.now();
         pi.sendUserMessage(withPastedImages(context + command.text, ctx.model), {deliverAs: "steer"});
         request = command.id; // Project Chat posted this message itself.
         // A typed steer ends a tool's wait through Pi's input event. This message does not fire it.
@@ -654,6 +662,7 @@ module.exports = function (pi) {
     updateFooter();
   });
   pi.on("before_agent_start", event => {
+    starting = 0;
     if (stopped) return;
     const name = agentName ? ` Your Agent Name is ${agentName}. The user and other agents use it to name you.` : "";
     const text = INSTRUCTIONS + addressInstructions + name;
@@ -696,6 +705,7 @@ module.exports = function (pi) {
     stopped = true;
     compactRequest = undefined;
     deferred.length = 0;
+    starting = 0;
     usedMcp = false;
     updateFooter();
     clearTimeout(timer);
