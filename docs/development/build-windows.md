@@ -108,7 +108,7 @@ The APK installs through `PackageInstaller` when the app has not shown for one m
 
 With `UPDATE_PACKAGES_WITHOUT_USER_ACTION`, Android can install a self-update without a question. Android 16 does; Android 10 and 11 cannot. The user must first allow Anvil to install unknown apps. Without that permission, the update cannot install in the background. Home then shows the version with Install. Install opens Android's question, which also offers the unknown-apps setting. A failed install skips that version. The next release tries again.
 
-The release signing key is the publisher check: Android refuses an APK with another key. To test, install a release-signed build with a version below the latest release on the `anvil-test-36` emulator. Launch it, then go to the home screen. The log tag is `AnvilUpdate`. `UpdatesTest` checks the release selection.
+The release signing key is the publisher check: Android refuses an APK with another key. To test, install a release-signed build with a version below the latest release on the test emulator; `scripts/android-test.sh --keep` starts it. Launch it, then go to the home screen. The log tag is `AnvilUpdate`. `UpdatesTest` checks the release selection.
 
 Check the `update-dialog` render scenario after visual changes.
 
