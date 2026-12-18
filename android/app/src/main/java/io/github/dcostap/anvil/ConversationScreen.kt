@@ -96,6 +96,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
@@ -509,7 +510,7 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
                     }
                 }
                 }
-                Frost(behind, Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(dock + FROST_FADE))
+                Frost(behind, list, dock)
                 androidx.compose.animation.AnimatedVisibility(!atBottom, Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 12.dp + dock),
                     enter = fadeIn() + scaleIn(initialScale = 0.8f), exit = fadeOut() + scaleOut(targetScale = 0.8f)) {
                     FilledTonalIconButton(onClick = ::toBottom, Modifier.size(40.dp)) {
@@ -692,9 +693,12 @@ private val FROST_FADE = 16.dp
 private val BLURS = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 
 @Composable
-private fun Frost(behind: GraphicsLayer, modifier: Modifier) {
+internal fun BoxScope.Frost(behind: GraphicsLayer, list: LazyListState, dock: Dp) {
     val surface = MaterialTheme.colorScheme.surface
-    Box(modifier.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
+    // The keyboard can resize the list without resizing the strip. The layer size does not notify Compose.
+    val listHeight by remember(list) { derivedStateOf { list.layoutInfo.viewportSize.height } }
+    val strip = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(dock + FROST_FADE)
+    Box(strip.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
         drawContent()
         drawRect(Brush.verticalGradient(0f to Color.Transparent, FROST_FADE.toPx() / size.height to Color.Black), blendMode = BlendMode.DstIn)
     }.graphicsLayer {
@@ -704,7 +708,7 @@ private fun Frost(behind: GraphicsLayer, modifier: Modifier) {
         // The strip is opaque, so the sharp list under it does not show through the blurred copy.
         if (BLURS) {
             drawRect(surface)
-            translate(top = size.height - behind.size.height) { drawLayer(behind) }
+            translate(top = size.height - listHeight) { drawLayer(behind) }
             drawRect(surface.copy(alpha = 0.4f))
         } else drawRect(surface.copy(alpha = 0.9f))
     })

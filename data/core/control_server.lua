@@ -86,6 +86,8 @@ local function task_pending(value)
   return value.connected and (value.status == "pending" or value.status == "running" or value.status == "awaiting_reply")
 end
 
+local LATE_REPLY_STATUS = {completed = true, delivered = true, accepted = true, failed = true, interrupted = true}
+
 -- An External Agent's answer to a request is the thread message that names it. A failed read tries again.
 local function external_reply_route(machine, path, agent, request)
   local deadline = system.get_time() + 3600
@@ -182,9 +184,9 @@ function M:follow_reply(source, target, task, route)
           project = target.project, other_project = target.other_project, external = target.external}, task, value.result)
         return "queued for sender"
       end
-      -- A later turn can still answer the original request after a failed or interrupted run.
+      -- A later turn can still answer the original request after a run settles without an explicit reply.
       -- Keep agent_wait terminal, and bound the extra polling on both local and Machine routes.
-      if value.connected and (value.status == "failed" or value.status == "interrupted") then
+      if value.connected and not value.explicit_reply and LATE_REPLY_STATUS[value.status] then
         late_until = late_until or system.get_time() + 3600
         if system.get_time() >= late_until then return "late reply deadline" end
         coroutine.yield(2)
