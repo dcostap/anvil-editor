@@ -755,6 +755,21 @@ class Swarm private constructor(private val context: Context) {
         connect()
     }
 
+    // Puts a finished recording in the draft of the conversation whose composer started it, as a copy, like a
+    // recording that the user attaches from the + menu.
+    fun attachRecording(machine: String, terminal: String, file: java.io.File) = scope.launch {
+        val link = links.firstOrNull { it.record.machine == machine } ?: return@launch
+        try {
+            val attachment = context.attachment(context.audioUri(file))
+            link.awaitDrafts()
+            link.attach(terminal, attachment)
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) {
+            Log.w("AnvilRecording", "Cannot attach the recording", e)
+            android.widget.Toast.makeText(context, "Cannot attach the recording", android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
+
     private val followStore = FollowStore(context)
     val follows = mutableStateListOf<Follow>().apply { addAll(followStore.load()) }
 

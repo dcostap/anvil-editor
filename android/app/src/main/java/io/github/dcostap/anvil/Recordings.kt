@@ -42,13 +42,14 @@ import java.io.File
 import java.text.DateFormat
 import java.util.Date
 
+// `chat` is the Machine and Terminal whose draft gets the take when it stops. Home has none.
 @Composable
-internal fun RecordButton() {
+internal fun RecordButton(chat: Pair<String, String>? = null) {
     val context = LocalContext.current
     if (RecordingService.take != null || !context.packageManager.hasSystemFeature(PackageManager.FEATURE_MICROPHONE)) return
     val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            runCatching { RecordingService.start(context) }.onFailure { Toast.makeText(context, "Cannot start recording", Toast.LENGTH_LONG).show() }
+            runCatching { RecordingService.start(context, chat) }.onFailure { Toast.makeText(context, "Cannot start recording", Toast.LENGTH_LONG).show() }
         } else Toast.makeText(context, "Microphone access is off", Toast.LENGTH_LONG).show()
     }
     IconButton(onClick = {
@@ -214,6 +215,20 @@ internal fun AudioAttachment(file: Attachment, transcribing: String?, transcribe
         if (transcribe != null && transcribing == null) add(MenuItem("Transcribe", R.drawable.ic_mic) { transcribe(file) })
         add(MenuItem("Remove", R.drawable.ic_close, action = remove))
     })
+}
+
+// An audio file of a sent message. A recording that this phone still has plays here. Another file shows its name.
+@Composable
+internal fun SentAudio(id: String, name: String, modifier: Modifier) {
+    val context = LocalContext.current
+    val file = remember(name, RecordingService.revision) {
+        recordingFor(name)?.let { File(context.recordings(), it) }?.takeIf { it.isFile }
+    }
+    if (file == null) { FileChip(name, modifier.height(44.dp).widthIn(max = 240.dp)); return }
+    Row(modifier.widthIn(max = 320.dp).fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(18.dp))
+        .padding(end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Player(id, name, file = file)
+    }
 }
 
 // Release the previous player when another row starts, the row leaves the screen, or recording starts.

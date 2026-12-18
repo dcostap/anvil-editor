@@ -534,7 +534,7 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
                 transcribe = if (online && link.level == "full" && "audio.transcribe" in link.features)
                     { file -> actionError = null; link.transcribe(Swarm.of(context), terminal.id, file) { actionError = it } } else null,
                 working = working, stopping = stopping, canStop = link.level == "full" && online,
-                canAttach = "files.put_temp" in link.features || link.features.isEmpty(), setup = setup, choose = { afterKeyboard { choosing = true } },
+                canAttach = "files.put_temp" in link.features || link.features.isEmpty(), chat = link.record.machine to terminal.id, setup = setup, choose = { afterKeyboard { choosing = true } },
                 context = piContext, openContext = { afterKeyboard { contextOpen = true } },
                 paste = { add(it) }, camera = ::takePhoto,
                 photos = { photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
@@ -642,9 +642,11 @@ private fun OutgoingRow(message: Outgoing, working: Boolean, compacting: Boolean
     val fade by animateFloatAsState(if (pending) 0.6f else 1f, tween(200), label = "pending")
     val edge by animateColorAsState(if (problem) colors.error.copy(alpha = 0.6f) else Color.Transparent, tween(200), label = "edge")
     Column(modifier.fillMaxWidth(), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        if (message.attachments.isNotEmpty()) Row(Modifier.padding(start = 48.dp).alpha(fade).horizontalScroll(rememberScrollState(), reverseScrolling = true),
+        val (sounds, others) = message.attachments.partition { it.audio }
+        for (file in sounds) key(file.id) { SentAudio("out:${file.id}", file.name, Modifier.padding(start = 48.dp).alpha(fade)) }
+        if (others.isNotEmpty()) Row(Modifier.padding(start = 48.dp).alpha(fade).horizontalScroll(rememberScrollState(), reverseScrolling = true),
             horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End)) {
-            for (file in message.attachments) key(file.id) {
+            for (file in others) key(file.id) {
                 if (file.image) {
                     val thumbnail = rememberThumbnail(file)
                     thumbnail?.let { Image(it, file.name, Modifier.size(96.dp).clip(RoundedCornerShape(16.dp)).border(1.dp, edge, RoundedCornerShape(16.dp))
@@ -723,7 +725,7 @@ internal fun BoxScope.Frost(behind: GraphicsLayer, list: LazyListState, dock: Dp
 @Composable
 private fun Composer(field: TextFieldState, attachments: List<Attachment>, commands: List<PiCommand>, connecting: Boolean, working: Boolean,
     transcribing: String?, transcribe: ((Attachment) -> Unit)?, cancelTranscription: () -> Unit,
-    stopping: Boolean, canStop: Boolean, canAttach: Boolean, setup: PiSetup?, choose: () -> Unit, context: PiContext?,
+    stopping: Boolean, canStop: Boolean, canAttach: Boolean, chat: Pair<String, String>, setup: PiSetup?, choose: () -> Unit, context: PiContext?,
     openContext: () -> Unit, paste: (List<Uri>) -> Unit, camera: () -> Unit, photos: () -> Unit, files: () -> Unit, open: (Attachment) -> Unit, remove: (Attachment) -> Unit,
     pick: (PiCommand) -> Unit, send: () -> Unit, stop: () -> Unit) {
     val colors = MaterialTheme.colorScheme
@@ -775,7 +777,7 @@ private fun Composer(field: TextFieldState, attachments: List<Attachment>, comma
             if (canAttach || commands.isNotEmpty()) AttachMenu(canAttach, camera, photos, files, { paste(listOf(it)) }, commands, pick)
             Box(Modifier.weight(1f)) { setup?.let { ModelChip(it, open = choose) } }
             context?.let { ContextMeter(it, Modifier.padding(end = 4.dp), open = openContext) }
-            RecordButton()
+            RecordButton(chat.takeIf { canAttach })
             val active = (canSend && attachments.none { it.id == transcribing }) || stops
             val fill by animateColorAsState(if (active) colors.primary else colors.onSurface.copy(alpha = 0.08f), tween(160), label = "fill")
             val ink by animateColorAsState(if (active) colors.onPrimary else colors.onSurface.copy(alpha = 0.38f), tween(160), label = "ink")
@@ -928,7 +930,10 @@ private fun ProseRow(block: Prose, more: (suspend () -> Unit)?, images: @Composa
         "user" -> Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
             val (text, files) = remember(block.text) { splitAttachments(block.text.withoutImageMarks()) }
             Box(Modifier.padding(start = 48.dp)) { images(block.message) }
-            for (name in files) FileChip(name, Modifier.padding(start = 48.dp).height(44.dp).widthIn(max = 240.dp))
+            files.forEachIndexed { index, name ->
+                if (name.isAudioFile()) SentAudio("${block.key}/$index", name, Modifier.padding(start = 48.dp))
+                else FileChip(name, Modifier.padding(start = 48.dp).height(44.dp).widthIn(max = 240.dp))
+            }
             if (text.isNotEmpty()) SelectionContainer { Text(text, Modifier.padding(start = 48.dp).background(
                 colors.surfaceContainerHigh, RoundedCornerShape(20.dp)).padding(horizontal = 16.dp, vertical = 11.dp)) }
             more?.let { ReadMore(it) }

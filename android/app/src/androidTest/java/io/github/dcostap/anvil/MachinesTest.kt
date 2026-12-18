@@ -715,12 +715,11 @@ class MachinesTest {
             rule.waitUntil(10000) { action("Pause") != null }
             action("Stop")!!.actionIntent.send()
             rule.waitUntil(10000) { RecordingService.take == null && folder.listFiles().orEmpty().any { it !in previous && it.extension == "m4a" } }
+            // The composer's microphone started the take, so its draft has the take already.
             rule.onNodeWithText("π - Plant roses").performClick()
-            rule.onNodeWithContentDescription("Attach").performClick()
-            rule.onNodeWithText("Recordings").performClick()
-            rule.waitUntil(10000) { rule.onAllNodes(hasText("Just now")).fetchSemanticsNodes().isNotEmpty() }
-            rule.onNodeWithText("Just now").performClick()
             rule.waitUntil(10000) { rule.onAllNodesWithContentDescription("Audio actions").fetchSemanticsNodes().isNotEmpty() }
+            assertEquals(1, rule.onAllNodesWithContentDescription("Audio actions").fetchSemanticsNodes().size)
+            val take = folder.listFiles().orEmpty().single { it !in previous && it.extension == "m4a" }
             rule.onNodeWithContentDescription("Audio actions").performClick()
             rule.onNodeWithText("Transcribe").performClick()
             val first = request("audio.transcribe")
@@ -746,10 +745,22 @@ class MachinesTest {
             rule.onNodeWithText("Just now").performClick()
             rule.waitUntil(10000) { rule.onAllNodesWithContentDescription("Audio actions").fetchSemanticsNodes().isNotEmpty() }
             tapSend()
-            reply(request("audio.attach"), """{"path":"/tmp/anvil-pastes/a/voice.mp3"}""")
+            // The Machine converts the M4A to an MP3 with the same base name.
+            val mp3 = take.nameWithoutExtension + ".mp3"
+            reply(request("audio.attach"), """{"path":"/tmp/anvil-pastes/a/$mp3"}""")
             val send = request("chat.send")
-            assertEquals("Keep this\n\nBuenos días\n\n@\"/tmp/anvil-pastes/a/voice.mp3\"", params.getString("text"))
+            assertEquals("Keep this\n\nBuenos días\n\n@\"/tmp/anvil-pastes/a/$mp3\"", params.getString("text"))
             reply(send, "{}")
+            // Pi's entry names the Machine's MP3. The phone plays its own M4A.
+            val label = "[Audio: $mp3 #0123456789ab]"
+            val entry = JSONObject().put("id", "u1").put("role", "user").put("text", "Keep this\n\nBuenos días\n\n$label")
+                .put("timestamp", java.time.Instant.now().toString())
+            repeatedBytes["agent_transcript"] = JSONObject().put("instance", "i1").put("messages", org.json.JSONArray().put(entry)).toString()
+            rule.waitUntil(20000) { rule.onAllNodes(hasText("Sent")).fetchSemanticsNodes().isEmpty() &&
+                rule.onAllNodes(hasText("Keep this\n\nBuenos días")).fetchSemanticsNodes().isNotEmpty() }
+            rule.onNodeWithContentDescription("Play recording").performClick()
+            rule.waitUntil(10000) { rule.onAllNodesWithContentDescription("Pause playback").fetchSemanticsNodes().isNotEmpty() }
+            rule.onNodeWithContentDescription("Pause playback").performClick()
         } finally { folder.listFiles().orEmpty().filterNot { it in previous }.forEach { it.delete() } }
     }
 

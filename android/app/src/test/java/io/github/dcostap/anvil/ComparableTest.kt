@@ -16,6 +16,15 @@ class ComparableTest {
         assertEquals("note.mp3", comparable(shown))
     }
 
+    // A sent recording plays from the phone's original M4A, also after the Machine converted it to MP3.
+    @Test
+    fun findsThePhoneRecordingOfASentAudioFile() {
+        assertEquals("voice-1797597451718.m4a", recordingFor(attachmentName("[Audio: voice-1797597451718.mp3 #0123456789ab]")!!))
+        assertEquals("voice-1797597451718.m4a", recordingFor("voice-1797597451718.m4a"))
+        assertEquals(null, recordingFor("note.mp3"))
+        assertEquals(null, recordingFor("voice-12.wav"))
+    }
+
     // Pi turns a pasted image path into an image and adds a note when it makes the image smaller.
     @Test
     fun ignoresAPastedImageAndItsSizeNote() {

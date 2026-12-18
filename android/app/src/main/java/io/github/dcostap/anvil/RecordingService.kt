@@ -30,8 +30,13 @@ internal val recordingName = Regex("voice-[0-9]+\\.m4a")
 internal fun Context.audioUri(file: File) = FileProvider.getUriForFile(this, "$packageName.files", file)
 internal fun durationLabel(ms: Long) = "${ms / 60000}:${(ms / 1000 % 60).toString().padStart(2, '0')}"
 
-// Only the service owns the microphone. The app can show these controls on any screen.
-internal class Take(val file: File) {
+// The phone's recording for the name of a sent file. The Machine can convert "voice-1.m4a" to "voice-1.mp3".
+private val sentRecording = Regex("(voice-[0-9]+)\\.(?:m4a|mp3)")
+internal fun recordingFor(sent: String) = sentRecording.matchEntire(sent)?.let { it.groupValues[1] + ".m4a" }
+
+// Only the service owns the microphone. The app can show these controls on any screen. `chat` is the Machine and
+// Terminal whose composer started the take; the take goes into that draft when it stops.
+internal class Take(val file: File, val chat: Pair<String, String>?) {
     var started = SystemClock.elapsedRealtime()
     var pausedAt by mutableStateOf<Long?>(null)
     val elapsed get() = (pausedAt ?: SystemClock.elapsedRealtime()) - started
@@ -47,11 +52,15 @@ class RecordingService : Service() {
         private const val LIVE = 7301
         internal const val SAVED = 7302
         private const val START = "record"
+        private const val MACHINE = "machine"
+        private const val TERMINAL = "terminal"
         const val PAUSE = "pause"
         const val RESUME = "resume"
         const val STOP = "stop"
-        fun start(context: Context) {
-            context.startForegroundService(Intent(context, RecordingService::class.java).setAction(START))
+        fun start(context: Context, chat: Pair<String, String>? = null) {
+            val intent = Intent(context, RecordingService::class.java).setAction(START)
+            if (chat != null) intent.putExtra(MACHINE, chat.first).putExtra(TERMINAL, chat.second)
+            context.startForegroundService(intent)
         }
         fun control(context: Context, action: String) {
             context.startService(Intent(context, RecordingService::class.java).setAction(action))
@@ -68,7 +77,7 @@ class RecordingService : Service() {
         try {
             val current = take
             when {
-                current == null && intent?.action == START -> begin()
+                current == null && intent?.action == START -> begin(intent)
                 current == null -> stopSelf()
                 intent?.action == STOP -> finish()
                 intent?.action == PAUSE && current.pausedAt == null -> {
@@ -90,12 +99,15 @@ class RecordingService : Service() {
     }
 
     @Suppress("DEPRECATION")
-    private fun begin() {
+    private fun begin(intent: Intent) {
         SpeechService.stop()
         notifications.createNotificationChannel(NotificationChannel(CHANNEL, "Recordings", NotificationManager.IMPORTANCE_LOW))
         // Write to a unique destination. A failed stop or a later take cannot erase this one.
         val folder = recordings().apply { mkdirs() }
-        val current = Take(File(folder, "voice-${System.currentTimeMillis()}.m4a"))
+        val machine = intent.getStringExtra(MACHINE)
+        val terminal = intent.getStringExtra(TERMINAL)
+        val chat = if (machine != null && terminal != null) machine to terminal else null
+        val current = Take(File(folder, "voice-${System.currentTimeMillis()}.m4a"), chat)
         check(current.file.createNewFile())
         take = current
         startForeground(LIVE, ongoing(current))
@@ -168,8 +180,10 @@ class RecordingService : Service() {
         } catch (_: java.io.IOException) { file.peaks().delete() }
         revision++
         cue(false)
+        val chat = current.chat
+        if (chat != null) Swarm.of(this).attachRecording(chat.first, chat.second, file)
         if (problem != null) Toast.makeText(this, "Recording interrupted. The file may be incomplete.", Toast.LENGTH_LONG).show()
-        if (!Swarm.of(this).foreground) saved(file, duration)
+        if (!Swarm.of(this).foreground) saved(file, duration, attached = chat != null)
     }
 
     override fun onDestroy() {
@@ -197,14 +211,17 @@ class RecordingService : Service() {
             .addAction(Notification.Action.Builder(null, "Stop", action(STOP)).build()).build()
     }
 
-    private fun saved(file: File, duration: Long) {
+    // A take that is already in a draft offers only Play.
+    private fun saved(file: File, duration: Long, attached: Boolean) {
         fun open(action: String) = PendingIntent.getActivity(this, SAVED, Intent(action).setClassName(this, "$packageName.SavedRecording")
             .setData(audioUri(file)), PendingIntent.FLAG_IMMUTABLE)
         val attach = open(Intent.ACTION_SEND)
         val play = open(Intent.ACTION_VIEW)
-        notifications.notify(SAVED, Notification.Builder(this, CHANNEL).setSmallIcon(R.drawable.ic_mic)
-            .setContentTitle("Recording saved · ${durationLabel(duration)}").setContentIntent(attach).setAutoCancel(true)
+        val notification = Notification.Builder(this, CHANNEL).setSmallIcon(R.drawable.ic_mic).setAutoCancel(true)
+            .setContentTitle("Recording ${if (attached) "attached" else "saved"} · ${durationLabel(duration)}")
+            .setContentIntent(if (attached) play else attach)
             .addAction(Notification.Action.Builder(null, "Play", play).build())
-            .addAction(Notification.Action.Builder(null, "Attach", attach).build()).build())
+        if (!attached) notification.addAction(Notification.Action.Builder(null, "Attach", attach).build())
+        notifications.notify(SAVED, notification.build())
     }
 }
