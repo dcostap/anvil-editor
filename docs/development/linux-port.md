@@ -1,0 +1,47 @@
+# Full Anvil shell on Linux and Windows
+
+## Release condition
+
+Ship one application with the same shell on both platforms. A direct editor Window is useful for diagnosis, not a Linux release. Keep Windows usable at each step. Share behavior and tests. Put only OS operations behind platform boundaries. Do not fork the shell or replace the Windows renderer to start the port.
+
+The initial estimate is 3–6 months for one experienced developer. This is a planning range, not a delivery date. Estimate again after the first two-Project shell, a persistent Terminal, and native GPU measurements.
+
+## Coverage and acceptance
+
+| Area | Run the same task on both platforms |
+| --- | --- |
+| Windows and Projects | Open several Projects in one Window. Move a Project and a Pane to another Window. Restore each Workspace, order, and selection. Check external launches, Scratch, single instance, close cancellation, restart, and recovery after process loss. |
+| Sidebar and input | Check search, reorder, keyboard focus, Simple Mode, Pane numbers, Pane History, Peek, Snooze, and drag and drop. Hold the previous frame until the selected Pane draws. Do not let Peek change focus, history, or Terminal size. |
+| Editing | Check files, paths, case, symlinks, monitoring, Git, diff, search, Markdown, Tree-sitter, clipboard, IME, fonts, and fractional display scale. |
+| Terminals and agents | Launch, resize, share, detach, reattach, revive, and end a Terminal Session. Keep a live shell and Pi through an editor restart. Check agent control, MCP, and a plain shell without Pi extensions. |
+| Machines | Run the server and Client in both Windows/Linux directions and on like systems. Check remote paths, credentials, file changes, Terminal handoff, discovery, and the Companion. |
+| Desktop and distribution | Test Wayland and X11, native dialogs, file associations, SQL Server, installation, updates, and uninstall. Preserve user data. Document desktop restrictions and test the user action that replaces each unavailable OS operation. |
+| Performance | Compare typing, switching, scrolling, live resize, Peek, idle background Projects, many Terminals, and GPU loss. Measure input to display, p95 frame work, maximum frame, Lua heap, CPU, and GPU memory. Require hardware acceleration. Do not accept a Windows regression. |
+
+Use the [shell checks](workspace.md), [Terminal checks](terminal.md), [Machine checks](machines.md), and [performance rules](performance.md). Run shared tests on Windows and Linux in CI. Use native desktops for input, device loss, and presentation checks. WSL2 cannot certify them.
+
+## Design to test
+
+Keep the shell as the owner of native Windows, composition, and input. Keep separate Sidebar and Project processes. Keep Terminal hosts independent of their Views. Reuse the messages in `src/surface_protocol.h`. Share Project selection, focus, routing, close decisions, and recovery rules. Use the existing SDL3 boundary for desktop events where possible.
+
+| Operation | Windows today | Linux candidate |
+| --- | --- | --- |
+| Window and desktop integration | SDL3 and Win32 | SDL3 with Wayland and X11. Let the compositor control placement and activation where required. |
+| Local transport and process lifetime | Named pipes, process handles, job objects | Unix sockets, private endpoints, peer credentials, process descriptors, and explicit child ownership |
+| Software frames | File mappings and mutexes | Pass `memfd` descriptors over sockets. Bound outstanding frames and reject old sizes after resize. |
+| GPU presentation | D3D11 and DXGI shared textures | Compare Vulkan external images and synchronization against shell-side replay. Evaluate SDL GPU before choosing an API. |
+| Terminal | ConPTY and Ghostty | PTY and Ghostty. Use shell integration for Bash and Zsh. |
+| Files and secrets | Windows notifications and DPAPI | inotify and a desktop secret service. Define secure behavior without a keyring. |
+
+## Order of work
+
+1. Run isolated experiments before changing the app. Check local transport, shared frames, PTY lifetime, and the GPU choices. Check the current Linux build assumptions. Record results below.
+2. Put existing Windows shell behavior under shared tests. Extract one operation at a time from `src/anvil_shell.c` and `src/hosted_surface.c`. Keep Windows implementations and performance baselines.
+3. Build the first hosted Linux shell. Show the real Sidebar and two independent Projects. Route input, switch, resize, move, close, and recover a Project. Software frames are sufficient for this checkpoint only.
+4. Connect persistent Terminal hosts, Ghostty, shell integration, Pi, agent control, and Machines. Test crash recovery and mixed OS paths before enabling cross-platform connections.
+5. Choose the accelerated path from measured results. Test retained frames, dirty regions, transparency, fonts, images, scaling, and device recovery. Keep software fallback for recovery.
+6. Run every acceptance task on both platforms. Add release packaging, upgrade tests, and desktop-specific checks. Resolve or explicitly agree on any remaining difference before release.
+
+## Investigation record
+
+Keep experiments outside the application build. For each experiment, record the command, environment, result, limits, and next decision. A passing prototype does not mark a release condition complete.
