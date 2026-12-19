@@ -7,7 +7,6 @@ const path = require("node:path");
 const { randomUUID } = require("node:crypto");
 const ENTRY = "anvil-control";
 const MCP_USED = "anvil-mcp-used";
-const LIMIT = 256;
 // Project Chat: at most this many messages wait for Anvil, and one exchange carries at most CHAT_BATCH bytes of them.
 const CHAT_QUEUE = 64, CHAT_BATCH = 128 * 1024;
 const LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
@@ -244,7 +243,9 @@ module.exports = function (pi) {
   let request;
   let instance, agentName, usedMcp, footerLabel;
   const moveKey = Symbol.for("pi.sessionMove");
-  const receipts = new Map(), tasks = new Map();
+  // Keep the branch's retry history separate from the small amount of work in each exchange.
+  const receipts = new Map(), awaiting = new Set(), tasks = new Map();
+  const outboxes = new Map([[discovery, new Map()], [hostDiscovery, new Map()]]);
   const reports = new Map();
   // The models that /model offers: the scoped models, or else every model with credentials.
   const choices = () => ctx.scopedModels?.length ? ctx.scopedModels.map(scoped => scoped.model) : ctx.modelRegistry?.getAvailable?.() || [];
@@ -332,16 +333,29 @@ module.exports = function (pi) {
     ctx.ui?.setFooterLabel?.(name);
   }
 
-  const persisted = new Map();
-  function save() {
-    // Store changes, not a complete copy of all earlier task results on each event.
-    for (const [kind, values] of [["receipt", receipts], ["task", tasks]]) for (const value of values.values()) {
-      if (value.status === "pending") continue; // An agent message still waits in this instance's queue.
-      const key = kind + ":" + value.id, text = JSON.stringify(value);
-      if (persisted.get(key) === text) continue;
-      pi.appendEntry(ENTRY, { kind, value: JSON.parse(text) });
-      persisted.set(key, text);
+  function reportReceipt({endpoint, canReply, sender, ...value}) {
+    for (const [file, outbox] of outboxes) {
+      if (!endpoint || endpoint === file) outbox.set(value.id, value);
     }
+  }
+
+  function saveReceipt(receipt) {
+    pi.appendEntry(ENTRY, {kind: "receipt", value: {...receipt}});
+    if (receipt.status === "awaiting_reply") awaiting.add(receipt);
+    else awaiting.delete(receipt);
+    reportReceipt(receipt);
+  }
+
+  // Only the most recent tasks belong in the live report. Older results stay in the session.
+  function rememberTask({text, ...task}) {
+    tasks.delete(task.id);
+    tasks.set(task.id, task);
+    if (tasks.size > 32) tasks.delete(tasks.keys().next().value);
+  }
+
+  function saveTask(task) {
+    pi.appendEntry(ENTRY, {kind: "task", value: {...task}});
+    rememberTask(task);
   }
 
   // Adds a readable message of this conversation to Project Chat. Kinds: "user", "output", "answer" and "agent".
@@ -364,7 +378,10 @@ module.exports = function (pi) {
   // after a long compaction. Keep messages in arrival order and decide whether to steer only at delivery.
   function defer(command, receipt) {
     if (!deferred.length && !blocked()) return false;
-    if (command.action !== "human") receipt.status = "pending";
+    if (command.action !== "human") {
+      receipt.status = "pending";
+      reportReceipt(receipt); // Not persisted until dispatch.
+    }
     deferred.push({command, receipt});
     return true;
   }
@@ -374,8 +391,11 @@ module.exports = function (pi) {
     // The move has copied the old file. Leave the command in the server queue for the moved conversation.
     const move = process[moveKey];
     if (move && move.source === ctx.sessionManager.getSessionFile()) return;
-    if (receipts.has(command.id)) return;
-    if (receipts.size >= LIMIT) return; // Admission uses the capacity reported in the same exchange.
+    const previous = receipts.get(command.id);
+    if (previous) {
+      reportReceipt(previous); // A retry after reload needs its answer, not another delivery.
+      return;
+    }
     const receipt = { id: command.id, status: "accepted", endpoint };
     receipts.set(command.id, receipt);
     const from = command.sender;
@@ -387,13 +407,13 @@ module.exports = function (pi) {
     const {endpoint} = receipt;
     try {
       if (command.action === "interrupt") {
-        save();
+        saveReceipt(receipt);
         ctx.abort();
       } else if (command.action === "human") {
         if (!queued) {
           if (command.instance !== instance || endpoint !== hostDiscovery) throw new Error("Conversation changed");
           if (typeof command.text !== "string" || !command.text.trim() || Buffer.byteLength(command.text) > 32768) throw new Error("Invalid reply");
-          save();
+          saveReceipt(receipt);
           if (!command.answer_time && runCommand(command.text)) return;
           if (defer(command, receipt)) return;
         }
@@ -409,6 +429,7 @@ module.exports = function (pi) {
           throw new Error("Invalid model");
         }
         compact(command.provider, command.model, typeof command.instructions === "string" ? command.instructions : undefined);
+        saveReceipt(receipt);
       } else if (command.action === "configure") {
         if (command.instance !== instance || endpoint !== hostDiscovery) throw new Error("Conversation changed");
         if (command.thinking !== undefined && !LEVELS.includes(command.thinking)) throw new Error("Invalid thinking level");
@@ -420,6 +441,7 @@ module.exports = function (pi) {
           // Pi fits the thinking level to the model, so the level follows the model.
           pi.setModel(model).then(thinking, () => {});
         }
+        saveReceipt(receipt);
       } else if (command.action === "send" || command.action === "reply") {
         if (typeof command.text !== "string" || !command.text.trim() || command.text.length > 32768) {
           throw new Error("Invalid task text");
@@ -429,7 +451,6 @@ module.exports = function (pi) {
         const isReply = command.action === "reply", startsTurn = ctx.isIdle();
         if (!isReply && startsTurn) {
           active = {id: command.id, text: command.text, from: command.from, status: "running", created: Date.now()};
-          tasks.set(command.id, active);
           lastMessage = null;
         }
         const kind = isReply ? "reply" : startsTurn ? "task" : "steering";
@@ -442,7 +463,8 @@ module.exports = function (pi) {
           post({kind: "agent", text: command.text, request: command.id, from: party(command.sender) || {}});
           request = command.id;
         }
-        save(); // A reload after dispatch must not send this message again.
+        saveReceipt(receipt); // A reload after dispatch must not send this message again.
+        if (!isReply && startsTurn) saveTask(active);
         const sender = command.sender, label = senderLabel(command.from, sender);
         const reference = isReply ? `In reply to request: ${command.reply_to}.`
           : `Request: ${command.id}`;
@@ -453,14 +475,14 @@ module.exports = function (pi) {
     } catch (error) {
       receipt.status = "failed";
       receipt.error = String(error.message || error).slice(0, 512);
-      const task = tasks.get(command.id);
-      if (task) {
-        task.status = "failed";
-        task.error = receipt.error;
+      saveReceipt(receipt);
+      if (active?.id === command.id) {
+        active.status = "failed";
+        active.error = receipt.error;
+        saveTask(active);
         active = null;
       }
     }
-    save();
   }
 
   pi.registerTool({name: "anvil_reply", label: "Reply to Anvil request",
@@ -471,7 +493,9 @@ module.exports = function (pi) {
       if (!receipt?.canReply || stopped) throw new Error("No such Anvil request in this conversation");
       if (typeof text !== "string" || !text.trim() || Buffer.byteLength(text) > 8192) throw new Error("Reply needs 1 to 8192 bytes");
       if (receipt.result !== undefined && receipt.result !== text) throw new Error("This request already has a reply");
-      receipt.result = text; receipt.status = "completed"; save();
+      if (receipt.result === undefined) {
+        receipt.result = text; receipt.status = "completed"; saveReceipt(receipt);
+      }
       // An External Agent's thread already shows a reply to it.
       if (!receipt.sender?.external) post({kind: "agent", text, reply_to: request, to: receipt.sender});
       return {content: [{type: "text", text: "Reply recorded as the task result."}], details: {request}};
@@ -512,25 +536,21 @@ module.exports = function (pi) {
         description: "Inspect and control Anvil Panes, files, terminals and Pi conversations." });
       connection = key;
     }
-    if (reports.get(file)?.key !== key) reports.set(file, {key, changes: new Map(), transcripts: new Map()});
-    const {changes: reported, transcripts} = reports.get(file);
+    if (reports.get(file)?.key !== key) reports.set(file, {key, changes: new Map(), transcripts: new Map(), tasks: new Map()});
+    const report = reports.get(file);
+    const {changes: reported, transcripts} = report;
     for (const [id, reply] of transcripts) if (Date.now() - reply.created > 15000) transcripts.delete(id);
     controller = new AbortController();
     const deadline = setTimeout(() => controller?.abort(), 5000);
     deadline.unref?.();
     try {
       const changes = [];
-      const changed = (kind, values, limit = Infinity) => values.filter(value => {
-        const key = kind + ":" + value.id, text = JSON.stringify(value);
-        if (reported.get(key) === text) return false;
-        if (limit-- <= 0) return false;
-        changes.push([key, text]);
-        return true;
-      });
-      const currentTasks = [...tasks.values()].sort((a, b) => {
-        const live = t => t.status === "running";
-        return Number(live(b)) - Number(live(a)) || (b.finished || b.created) - (a.finished || a.created);
-      }).slice(0, 32).map(({ text, ...task }) => task);
+      const currentTasks = new Map(tasks);
+      const outbox = outboxes.get(file), batch = [];
+      for (const receipt of outbox.values()) {
+        batch.push(receipt);
+        if (batch.length === 8) break;
+      }
       // The Machine keeps Project Chat. It gets the oldest unacknowledged messages that fit in one batch.
       let room = CHAT_BATCH;
       const posts = file !== hostDiscovery ? undefined : chat.filter(m => (room -= Buffer.byteLength(m.text) + 512) >= 0);
@@ -549,9 +569,8 @@ module.exports = function (pi) {
           thinking: pi.getThinkingLevel(), busy: busy(), mcp: Boolean(connection),
           capabilities: {transcript: true, activity: true}, activity: inspect.activity(ctx),
           transcripts: [...transcripts.values()].slice(0, 1).map(({created, ...reply}) => reply),
-          capacity: LIMIT - receipts.size, receipts: changed("receipt", [...receipts.values()].filter(r => !r.endpoint || r.endpoint === file)
-            .map(({endpoint, canReply, sender, ...receipt}) => receipt), 8),
-          tasks: changed("task", currentTasks), models: sent.models ? JSON.parse(phone.models) : undefined,
+          receipts: batch, tasks: [...currentTasks.values()].filter(t => report.tasks.get(t.id) !== t),
+          models: sent.models ? JSON.parse(phone.models) : undefined,
           commands: sent.commands ? JSON.parse(phone.commands) : undefined,
           compact_with_model: file === hostDiscovery ? compactsWithModel() : undefined }),
         signal: controller.signal });
@@ -560,6 +579,9 @@ module.exports = function (pi) {
       const acked = file === hostDiscovery ? chat.findIndex(m => m.id === data.chat_ack) : -1;
       if (acked >= 0) chat.splice(0, acked + 1);
       for (const [key, text] of changes) reported.set(key, text);
+      report.tasks = currentTasks;
+      // An explicit reply can replace the sent snapshot while the server holds this request.
+      for (const r of batch) if (outbox.get(r.id) === r) outbox.delete(r.id);
       let answered = Infinity;
       if (!stopped) {
         if (typeof data.name === "string") {
@@ -625,21 +647,24 @@ module.exports = function (pi) {
     usedMcp = typeof ctx.ui?.setFooterLabel === "function" && ctx.sessionManager.getEntries().some(entry =>
       entry.type === "custom" && entry.customType === MCP_USED && entry.data === ctx.sessionManager.getSessionId());
     chat.length = 0; request = null;
-    receipts.clear(); tasks.clear(); persisted.clear(); reports.clear(); active = null; lastMessage = null;
+    receipts.clear(); awaiting.clear(); tasks.clear(); reports.clear(); active = null; lastMessage = null;
+    for (const outbox of outboxes.values()) outbox.clear();
     listsTime = 0; compactionError = undefined;
     const entries = ctx.sessionManager.getBranch();
     for (const entry of entries) {
       if (entry.type !== "custom" || entry.customType !== ENTRY || !entry.data?.value) continue;
       const { kind, value } = entry.data;
       if (kind === "receipt") receipts.set(value.id, { ...value });
-      if (kind === "task") tasks.set(value.id, { ...value });
-      persisted.set(kind + ":" + value.id, JSON.stringify(value));
+      if (kind === "task") rememberTask(value);
     }
     for (const task of tasks.values()) {
       // Runtime replacement interrupts runs and queued work saved by older extensions.
       if (task.status === "running" || task.status === "queued") task.status = "interrupted";
     }
-    for (const r of receipts.values()) if (r.status === "awaiting_reply") r.status = "accepted";
+    for (const r of receipts.values()) if (r.status === "awaiting_reply") {
+      r.status = "accepted";
+      reportReceipt(r);
+    }
     stopped = false;
     tick();
   });
@@ -676,7 +701,10 @@ module.exports = function (pi) {
   });
   pi.on("agent_settled", event => {
     request = null;
-    for (const r of receipts.values()) if (r.status === "awaiting_reply") r.status = "accepted";
+    for (const r of awaiting) {
+      r.status = "accepted";
+      saveReceipt(r);
+    }
     if (active) {
       active.status = event.aborted ? "interrupted" : lastMessage?.stopReason === "error" ? "failed" : "completed";
       const text = textOf(lastMessage?.content);
@@ -685,10 +713,10 @@ module.exports = function (pi) {
       active.truncated = bytes.length > 8192;
       if (lastMessage?.errorMessage) active.error = lastMessage.errorMessage.slice(0, 512);
       active.finished = Date.now();
+      saveTask(active);
       active = null;
     }
     lastMessage = null;
-    save();
   });
   pi.on("session_shutdown", async () => {
     const move = process[moveKey];

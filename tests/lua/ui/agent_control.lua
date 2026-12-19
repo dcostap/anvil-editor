@@ -437,6 +437,35 @@ test.describe("Agent editor control", function()
     end), false, "A stale request cannot target a replacement conversation")
   end)
 
+  test.it("keeps accepting work and recognizing old retries in a long conversation", function()
+    local args = {terminal = "terminal-b", instance = "pi-one", text = "Continue"}
+    local report = {instance = args.instance, receipts = {}, tasks = {}}
+    control:exchange(args.terminal, report)
+    local first
+    for i = 1, 5000 do
+      args.request_id = "message-" .. i
+      local sent = control:call("agent_send", args, "terminal-a")
+      first = first or sent.task
+      report.receipts = {{id = sent.task, status = "accepted"}}
+      test.equal(#control:exchange(args.terminal, report).commands, 0)
+    end
+    args.request_id = "message-1"
+    test.equal(control:call("agent_send", args, "terminal-a").task, first)
+    test.equal(#control:exchange(args.terminal, report).commands, 0)
+    -- A surviving old Pi would silently ignore new work until its extension reloads.
+    report.capacity = 0
+    control:exchange(args.terminal, report)
+    args.request_id = "old-extension"
+    local ok, err = pcall(control.call, control, "agent_send", args, "terminal-a")
+    test.equal(ok, false)
+    test.contains(tostring(err), "Reload Pi")
+    report.capacity = nil
+    control:exchange(args.terminal, report)
+    args.request_id = "updated-extension"
+    local next_task = control:call("agent_send", args, "terminal-a").task
+    test.equal(control:exchange(args.terminal, report).commands[1].id, next_task)
+  end)
+
   test.it("names each agent by its Terminal Session, also when another Project names the sender", function()
     local name = require("core.agent_name").for_terminal
     local response = control:exchange("terminal-b", {instance = "pi-one", busy = false, receipts = {}, tasks = {}})

@@ -143,7 +143,7 @@ end
 function M.new(project)
   local path = project or core.root_project().path
   return setmetatable({ project = path, project_key = project or require("core.machine_project").root_key(path),
-    receipts = {}, receipt_count = 0, peers = {}, jobs = {}, starting = {} }, M)
+    receipts = {}, peers = {}, jobs = {}, starting = {} }, M)
 end
 
 local function activity_summary(peer)
@@ -473,7 +473,8 @@ function M:exchange(terminal, report)
   peer.compact_with_model = report.compact_with_model == true
   -- False until Pi has registered Anvil's MCP server. A Pi before this report does not send it.
   peer.mcp = report.mcp ~= false
-  peer.capacity = type(report.capacity) == "number" and math.max(0, math.min(256, report.capacity)) or 256
+  -- Terminals survive editor updates. Older Pi extensions silently drop work beyond their advertised capacity.
+  peer.legacy_capacity = type(report.capacity) == "number" and report.capacity or nil
   for _, receipt in ipairs(report.receipts) do
     check(id, receipt.id, "receipt ID")
     if peer.commands[receipt.id] or peer.receipts[receipt.id] then
@@ -580,7 +581,8 @@ function M:queue_agent_command(args, command)
   local count = 0
   for _ in pairs(peer.commands) do count = count + 1 end
   assert(count < 16, "Pi command queue is full")
-  assert(count < peer.capacity, "Pi control capacity reached; start a new Pi conversation")
+  assert(not peer.legacy_capacity or count < peer.legacy_capacity,
+    "This Pi is running an older Anvil extension. Reload Pi or resume the same session in an updated Terminal.")
   peer.order = (peer.order or 0) + 1
   command.id, command.order = task, peer.order
   peer.commands[task] = command
@@ -808,8 +810,6 @@ function M:call(name, args, caller, sender)
     return receipt.result
   end
   if key then
-    assert(self.receipt_count < 4096, "Control receipt limit reached; reconnect after restarting this Project")
-    self.receipt_count = self.receipt_count + 1
     -- Reserve before executing. A failed partial operation must not run twice.
     self.receipts[key] = { fingerprint = fingerprint, error = "Operation did not finish" }
   end

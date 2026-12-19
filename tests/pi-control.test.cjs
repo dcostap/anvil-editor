@@ -222,6 +222,24 @@ test("interactive Pi connects, receives each task once, and reports completion o
     assert.equal(footerLabel, undefined, "A fork must use Anvil before it shows the name");
     assert.notEqual(latest.instance, oldInstance);
     assert.equal(userMessages.length, 3, "A queued message cannot go to a different conversation");
+
+    // A long conversation keeps its retry history, but a new delivery must not wait behind that history.
+    await handlers.get("session_shutdown")({reason: "reload"}, ctx);
+    for (let i = 0; i < 5000; i++) {
+      pi.appendEntry("anvil-control", {kind: "receipt", value: {id: `past-${i}`, status: "accepted"}});
+    }
+    const before = sent.length;
+    idle = true;
+    latest = null;
+    commands = [{id: "past-0", action: "send", text: "Already delivered"},
+      {id: "next", action: "send", text: "Continue the same conversation"}];
+    await handlers.get("session_start")({reason: "reload"}, ctx);
+    await until(() => latest?.receipts.some(r => r.id === "next"));
+    assert.deepEqual(sent.slice(before).map(m => m.details.requestId), ["next"]);
+    assert.equal(latest.receipts.find(r => r.id === "past-0")?.status, "accepted");
+    assert.equal(latest.tasks.find(t => t.id === "next")?.status, "running");
+    await tools.get("anvil_reply").execute("late", {request: "task-a", text: "Earlier result"});
+    await until(() => latest.receipts.some(r => r.id === "task-a" && r.result === "Earlier result"));
   } finally {
     delete process[Symbol.for("pi.sessionMove")];
     if (handlers.has("session_shutdown")) await handlers.get("session_shutdown")({ reason: "quit" }, ctx);
