@@ -205,21 +205,6 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
         finally { loading = false }
     }
     val shown by remember { derivedStateOf { blocks(messages.toList()) } }
-    // An entry with tool calls shows as several blocks. "Read more" goes under its last text.
-    // The last block of each entry, a text or a tool call. Only a text that ends its entry loads the rest by itself.
-    val lastParts by remember { derivedStateOf {
-        val last = HashMap<String, String>()
-        for (block in shown) when (block) {
-            is Prose -> last[block.message.optString("id")] = block.key
-            is Call -> last[block.entry.optString("id")] = block.key
-            else -> {}
-        }
-        last
-    } }
-    // While Pi works, its newest text does not end the turn yet.
-    val unfinished by remember { derivedStateOf {
-        shown.lastOrNull { it is Prose && (it.role == "assistant" || it.role == "user") }?.takeIf { (it as Prose).role == "assistant" }?.key
-    } }
     LaunchedEffect(online, revision) {
         link.awaitDrafts()
         while (online) {
@@ -498,12 +483,12 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
                                     // capped entry has no offsets, so it reads again from the start. When a cut tool
                                     // call ends the entry, its row has "Read more".
                                     val cut = block.message.optBoolean("truncated")
-                                    if (cut && lastParts[id] == block.key) LaunchedEffect(id, block.message.optInt("next_offset"), online) {
+                                    if (cut && block.endsEntry) LaunchedEffect(id, block.message.optInt("next_offset"), online) {
                                         if (online) readMore(block.message)
                                     }
                                     ProseRow(block, null, images = { EntryImages(it) }, files = { FileImages(it) },
                                         links = { linksOf(it) }, open = { tapped = it })
-                                    if (block.last && !(working && block.key == unfinished)) Footer(block, link, !cut)
+                                    if (block.endsEntry && (block.role == "user" || block.role == "assistant")) Footer(block, link, !cut)
                                 }
                             }
                         }

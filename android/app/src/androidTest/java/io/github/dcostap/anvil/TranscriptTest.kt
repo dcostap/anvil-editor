@@ -53,17 +53,18 @@ class TranscriptTest {
     }
 
     @Test
-    fun marksTheTextThatEndsEachTurnAndHidesRepeatedModels() {
+    fun keepsSeparateAnswersWithoutAnotherUserMessageAndHidesRepeatedModels() {
         val shown = blocks(listOf(
             entry("m1", "model", "openai/gpt"),
             entry("u1", "user", "Go"),
             entry("a1", "assistant", "Looking.\n→ bash {\"command\":\"ls\"}"),
             entry("a2", "assistant", "Found it."),
             entry("m2", "model", "openai/gpt"),
+            entry("a3", "assistant", "One more thing."),
             entry("u2", "user", "Thanks"),
         )).filterIsInstance<Prose>()
-        assertEquals(listOf("model", "user", "assistant", "assistant", "user"), shown.map { it.role })
-        assertEquals(listOf(false, true, false, true, true), shown.map { it.last })
+        assertEquals(listOf("model", "user", "assistant", "assistant", "assistant", "user"), shown.map { it.role })
+        assertEquals(listOf("Found it.", "One more thing."), shown.filter { it.role == "assistant" && it.endsEntry }.map { it.text })
     }
 
     @Test

@@ -566,6 +566,26 @@ class MachinesTest {
     }
 
     @Test
+    fun keepsReplyControlsWhenSteeringStartsMoreWork() = fakeMachine {
+        val answer = "The roses are ready."
+        val time = java.time.Instant.now()
+        val clock = android.text.format.DateFormat.getTimeFormat(InstrumentationRegistry.getInstrumentation().targetContext)
+        val entries = """[{"id":"a","role":"assistant","text":"$answer","timestamp":"$time","stop_reason":"stop"},
+            {"id":"b","role":"custom","custom_type":"anvil-steering","text":"Check again"},
+            {"id":"c","role":"assistant","text":"Checking.\n→ read {\"path\":\"garden\"}","stop_reason":"toolUse"}]"""
+        pages["agent_transcript"] = { """{"instance":"i1","active_turn":true,"messages":$entries}""" }
+        openPi(features = "\"terminal.list\",\"audio.speak\",\"audio.cancel\"")
+        rule.waitUntil(10000) { rule.onAllNodes(hasText("Checking.")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText(clock.format(java.util.Date.from(time))).assertExists()
+        rule.onNodeWithContentDescription("Copy").assertExists()
+        rule.onNodeWithContentDescription("Read aloud").performClick()
+        val speech = request("audio.speak")
+        assertEquals(answer, payload.decodeToString().trim())
+        fail(speech, "audio_failed", "Cannot generate speech")
+        rule.waitUntil(10000) { SpeechService.current == null }
+    }
+
+    @Test
     fun readsOnlyTheReplyAndReplaysItFromCache() = fakeMachine {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val notifications = context.getSystemService(android.app.NotificationManager::class.java)

@@ -14,8 +14,8 @@ import org.json.JSONObject
 sealed interface Block { val key: String }
 
 // Text from the user, the assistant, or another sender. `message` is its entry, for "Read more", time and copy.
-// `last` is true for the last text before the user speaks again, or the newest text.
-data class Prose(override val key: String, val role: String, val text: String, val message: JSONObject, val last: Boolean = false) : Block
+// An assistant entry can end in text or a tool call. A later entry never changes which it was.
+data class Prose(override val key: String, val role: String, val text: String, val message: JSONObject, val endsEntry: Boolean = true) : Block
 
 // A tool call, or a result without its call. Each shows as its own row.
 sealed interface Step : Block
@@ -169,22 +169,22 @@ fun blocks(messages: List<JSONObject>): List<Block> {
             }
             "assistant" -> {
                 // Pi's notice for a cache miss goes before the reply that paid for it.
-                message.optJSONObject("cache_miss")?.let { blocks += Prose("$id:cache", "cache_miss", cacheMissText(it), message) }
+                message.optJSONObject("cache_miss")?.let { blocks += Prose("$id:cache", "cache_miss", cacheMissText(it), message, endsEntry = false) }
                 val ids = message.optJSONArray("tool_call_ids")
                 var calls = 0
                 val prose = StringBuilder()
                 var part = 0
-                fun flush() {
-                    if (prose.isNotBlank()) blocks += Prose("$id:${part++}", role, prose.toString().trim('\n'), message)
+                fun flush(endsEntry: Boolean) {
+                    if (prose.isNotBlank()) blocks += Prose("$id:${part++}", role, prose.toString().trim('\n'), message, endsEntry)
                     prose.clear()
                 }
                 for ((index, line) in message.optString("text").lines().withIndex()) {
                     val call = callLine.matchEntire(line)
                     if (call == null) { prose.appendLine(line); continue }
-                    flush()
+                    flush(endsEntry = false)
                     blocks += Call("$id:call:$index", ids?.optString(calls++).orEmpty(), call.groupValues[1], call.groupValues[2], message)
                 }
-                flush()
+                flush(endsEntry = true)
             }
             // A model or thinking change shows only when it changes something.
             "model", "thinking_level" -> {
@@ -197,13 +197,6 @@ fun blocks(messages: List<JSONObject>): List<Block> {
         }
     }
     blocks.removeAll { it is Call && it.view.hidden && it.output?.failed != true }
-    // Mark the text that ends each turn: the last user or assistant text before the user speaks again.
-    var turnEnd = true
-    for (index in blocks.indices.reversed()) {
-        val block = blocks[index] as? Prose ?: continue
-        if (block.role == "user") { blocks[index] = block.copy(last = true); turnEnd = true }
-        else if (block.role == "assistant" && turnEnd) { blocks[index] = block.copy(last = true); turnEnd = false }
-    }
     return blocks
 }
 
