@@ -669,11 +669,18 @@ class MachinesTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val folder = context.recordings()
         val previous = folder.listFiles().orEmpty().toSet()
+        val audio = context.getSystemService(android.media.AudioManager::class.java)
+        val changes = java.util.concurrent.ConcurrentLinkedQueue<Int>()
+        val music = android.media.AudioFocusRequest.Builder(android.media.AudioManager.AUDIOFOCUS_GAIN)
+            .setOnAudioFocusChangeListener { changes.add(it) }.build()
+        assertEquals(android.media.AudioManager.AUDIOFOCUS_REQUEST_GRANTED, audio.requestAudioFocus(music))
         try {
             rule.onNodeWithContentDescription("Record audio").performClick()
             rule.waitUntil(20000) { (RecordingService.take?.elapsed ?: 0) > 2500 }
+            assertEquals(android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, changes.poll())
             context.stopService(android.content.Intent(context, RecordingService::class.java))
-            rule.waitUntil(20000) { RecordingService.take == null }
+            rule.waitUntil(20000) { RecordingService.take == null && changes.isNotEmpty() }
+            assertEquals(android.media.AudioManager.AUDIOFOCUS_GAIN, changes.poll())
             val saved = folder.listFiles().orEmpty().filter { it !in previous && it.name.matches(recordingName) && it.length() > 0 }
             assertEquals(1, saved.size)
             val media = android.media.MediaExtractor()
@@ -684,7 +691,11 @@ class MachinesTest {
                 assertEquals(1, track.getInteger(android.media.MediaFormat.KEY_CHANNEL_COUNT))
                 assertEquals("ogg", saved.single().extension)
             } finally { media.release() }
-        } finally { folder.listFiles().orEmpty().filterNot { it in previous }.forEach { it.delete() } }
+        } finally {
+            audio.abandonAudioFocusRequest(music)
+            context.stopService(android.content.Intent(context, RecordingService::class.java))
+            folder.listFiles().orEmpty().filterNot { it in previous }.forEach { it.delete() }
+        }
     }
 
     @Test

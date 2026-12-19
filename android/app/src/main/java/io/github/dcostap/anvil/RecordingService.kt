@@ -7,6 +7,8 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaRecorder
 import android.media.ToneGenerator
@@ -74,6 +76,10 @@ class RecordingService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private val levels = ByteArrayOutputStream()
     private val notifications by lazy { getSystemService(NotificationManager::class.java) }
+    private val audio by lazy { getSystemService(AudioManager::class.java) }
+    private val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+        .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()).build()
     private var recorder: MediaRecorder? = null
     override fun onBind(intent: Intent?) = null
 
@@ -132,6 +138,8 @@ class RecordingService : Service() {
                     event == MediaRecorder.MEDIA_RECORDER_INFO_MAX_FILESIZE_REACHED)) finish()
         }
         mic.setOnErrorListener { source, _, _ -> if (source === recorder) finish(IllegalStateException("Microphone error")) }
+        // Ask other players to pause for the whole take, including pauses. A refusal need not prevent capture.
+        audio.requestAudioFocus(focus)
         cue(true)
         mic.prepare()
         mic.start()
@@ -164,6 +172,7 @@ class RecordingService : Service() {
         // Android can already have stopped the encoder at its duration or size limit.
         val stopError = runCatching { mic?.stop() }.exceptionOrNull()
         val releaseError = runCatching { mic?.release() }.exceptionOrNull()
+        audio.abandonAudioFocusRequest(focus)
         val problem = error ?: stopError ?: releaseError
         if (problem != null) android.util.Log.w("AnvilRecording", "Recording interrupted", problem)
         val file = current?.file
