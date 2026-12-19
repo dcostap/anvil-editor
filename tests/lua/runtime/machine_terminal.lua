@@ -582,11 +582,13 @@ test.describe("Remote Terminal Session", function()
 
     -- A transcript read for a device asks Pi for image names. The Machine serves the images that Pi saved.
     require("core").add_thread(function()
-      call(context.owner, "agent_transcript", {project = context.project, terminal = context.id, format = "json", images = true})
+      call(context.owner, "agent_transcript", {project = context.project, terminal = context.id, format = "json", images = true,
+        include_partial = true, background = "bg-1"})
     end)
     local query
     wait_until(function() query = post(report).transcript_requests[1]; return query end, "Pi did not receive the read")
     test.equal(query.options.images, true)
+    test.equal(query.options.background, "bg-1")
     require("core.common").mkdirp(USERDIR .. "/machine/images")
     local file = assert(io.open(USERDIR .. "/machine/images/session-shot-0.png", "wb"))
     file:write("\137PNG"); file:close()

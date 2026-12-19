@@ -133,6 +133,8 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
     var piContext by chat::piContext
     var contextOpen by remember { mutableStateOf(false) }
     var failureSeen by chat::failureSeen
+    var jobs by remember { mutableStateOf(emptyList<BackgroundCommand>()) }
+    var inspecting by remember { mutableStateOf<String?>(null) }
     val conversation = terminal.id to instance
     val outbox = link.outbox(conversation)
     var revision by remember { mutableIntStateOf(0) }
@@ -151,6 +153,7 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
         val args = reading()
             .put("limit", 24).put("include_partial", cursor != "before").put("max_chars", 32000).put("tool_chars", 4000)
         if (cursor != null) args.put(cursor, value)
+        if (cursor != "before" && "pi.background" in link.features) args.put("background", inspecting.orEmpty())
         return JSONObject(link.call("agent_transcript", args).bytes.toString(Charsets.UTF_8))
     }
     fun entries(page: JSONObject): List<JSONObject> = page.getJSONArray("messages").let { rows ->
@@ -206,6 +209,8 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
     }
     val shown by remember { derivedStateOf { blocks(messages.toList()) } }
     LaunchedEffect(online, revision) {
+        jobs = emptyList()
+        inspecting = null
         link.awaitDrafts()
         while (online) {
             try {
@@ -222,6 +227,8 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
                 if (last == null && older.isNotEmpty()) findSent()
                 partial = result.optJSONObject("partial_message")?.optString("text").orEmpty()
                 working = result.optBoolean("active_turn")
+                jobs = result.backgroundCommands()
+                if (jobs.none { it.id == inspecting }) inspecting = null
                 PiContext.from(result.optJSONObject("context"))?.let { now ->
                     if (failureSeen != null && now.errorTime > failureSeen!! && now.error != null) actionError = now.error
                     failureSeen = maxOf(failureSeen ?: 0L, now.errorTime)
@@ -233,6 +240,7 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
                 if (result.has("next_after")) continue
             } catch (e: CancellationException) { throw e }
             catch (e: MachineError) {
+                jobs = emptyList(); inspecting = null
                 // Pi started another conversation in this Terminal. Show the new one.
                 if (e.code != "replaced") readError = problem(e)
                 else {
@@ -519,6 +527,7 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
                         messages.clear(); older = ""; partial = ""; loaded = false; readError = null; revision++
                     } else "Dismiss" to { actionError = null })
             }
+            if (jobs.isNotEmpty()) RunningCommands(jobs, inspecting) { inspecting = it }
             Composer(field, link.attachments(terminal.id), commands, connecting = connecting,
                 transcribing = link.transcribing, cancelTranscription = link::cancelTranscription,
                 transcribe = if (online && link.level == "full" && "audio.transcribe" in link.features)
@@ -608,6 +617,41 @@ private fun ConversationSkeleton(modifier: Modifier = Modifier) {
         Box(Modifier.fillMaxWidth(0.9f).height(14.dp).then(bar))
         Box(Modifier.fillMaxWidth(0.75f).height(14.dp).then(bar))
         Box(Modifier.fillMaxWidth(0.4f).height(14.dp).then(bar))
+    }
+}
+
+// Stays above the composer while the transcript scrolls. A command disappears when the extension stops reporting it.
+@Composable
+private fun RunningCommands(jobs: List<BackgroundCommand>, inspecting: String?, select: (String?) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    androidx.compose.foundation.lazy.LazyRow(contentPadding = PaddingValues(horizontal = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        items(jobs, key = { it.id }) { job ->
+            Surface(shape = CircleShape, color = colors.surfaceContainerHigh) {
+                Row(Modifier.press(CircleShape) { select(job.id) }.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CircularProgressIndicator(Modifier.size(12.dp), colors.primary, strokeWidth = 1.5.dp)
+                    Text(job.title, Modifier.widthIn(max = 180.dp), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(duration(job.seconds), color = colors.onSurfaceVariant, fontSize = 12.sp)
+                }
+            }
+        }
+    }
+    val job = jobs.firstOrNull { it.id == inspecting } ?: return
+    AppSheet({ select(null) }) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(job.title, style = MaterialTheme.typography.titleLarge)
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(job.id, color = colors.primary)
+                Text(duration(job.seconds), color = colors.onSurfaceVariant)
+            }
+            if (job.command == null) LinearProgressIndicator(Modifier.fillMaxWidth()) else {
+                SelectionContainer { CodeBlock(job.command) }
+                Text(job.cwd, fontSize = 13.sp, color = colors.onSurfaceVariant)
+                if (job.preview.isNotBlank()) SelectionContainer { CodeBlock(job.preview) }
+            }
+        }
     }
 }
 
@@ -1054,7 +1098,7 @@ fun rememberFold(): Fold {
 }
 
 // One tool call on one line, out in the open as in Pi's terminal: a mark, the tool's name and its first text
-// argument. The mark is a check, a cross for an error, or a small spinner while the call runs. A tap shows the
+// argument. An interruption gets a dash, not an error cross or a success check. A tap shows the
 // arguments and the result. Images in the result show under the row at once.
 @Composable
 private fun StepRow(step: Step, root: String, live: Boolean, images: @Composable (JSONObject) -> Unit, more: suspend (JSONObject) -> Unit) {
@@ -1062,6 +1106,7 @@ private fun StepRow(step: Step, root: String, live: Boolean, images: @Composable
     val fold = rememberFold()
     val output = when (step) { is Call -> step.output; is Output -> step }
     val failed = output?.failed == true
+    val interruption = output?.interruption
     val name = when (step) { is Call -> step.view.name; is Output -> step.name.ifEmpty { "Result" } }
     val summary = when (step) { is Call -> step.view.summary.inside(root); is Output -> step.summary.withoutImageMarks() }
     Column(Modifier.fillMaxWidth()) {
@@ -1072,6 +1117,8 @@ private fun StepRow(step: Step, root: String, live: Boolean, images: @Composable
                 when {
                     step is Call && output == null && live -> CircularProgressIndicator(Modifier.size(11.dp), colors.primary, strokeWidth = 1.5.dp)
                     failed -> Mark(false, colors.error)
+                    interruption != null -> Box(Modifier.size(11.dp, 2.dp).background(warning(), CircleShape)
+                        .semantics { contentDescription = interruption })
                     output != null -> Mark(true, success())
                     else -> Box(Modifier.size(5.dp).background(colors.outline, CircleShape))
                 }
@@ -1091,7 +1138,7 @@ private fun StepRow(step: Step, root: String, live: Boolean, images: @Composable
             }
             if (output != null) {
                 val result = output.text.withoutImageMarks()
-                if (step is Call || output.seconds != null) Text(listOfNotNull(if (failed) "Error" else "Result", output.seconds?.let { shortDuration(it) })
+                if (step is Call || output.seconds != null) Text(listOfNotNull(if (failed) "Error" else interruption ?: "Result", output.seconds?.let { shortDuration(it) })
                     .joinToString(" · "), color = if (failed) colors.error else colors.onSurfaceVariant, fontSize = 12.sp)
                 if (result.isNotEmpty()) SelectionContainer { CodeBlock(result) }
                 if (output.message.optBoolean("truncated")) ReadMore { more(output.message) }

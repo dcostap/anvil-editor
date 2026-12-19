@@ -13,6 +13,20 @@ import org.json.JSONObject
 
 sealed interface Block { val key: String }
 
+// Only the selected process carries the command and recent output. These are live, not transcript entries.
+internal data class BackgroundCommand(val id: String, val title: String, val seconds: Long,
+    val command: String?, val cwd: String, val preview: String)
+
+internal fun JSONObject.backgroundCommands(): List<BackgroundCommand> {
+    val rows = optJSONArray("background") ?: return emptyList()
+    return (0 until rows.length()).mapNotNull { index ->
+        val row = rows.optJSONObject(index) ?: return@mapNotNull null
+        val id = row.optString("id").ifBlank { return@mapNotNull null }
+        BackgroundCommand(id, row.optString("title").ifBlank { id }, row.optLong("elapsed_ms") / 1000,
+            row.opt("command") as? String, row.optString("cwd"), row.optString("preview"))
+    }
+}
+
 // Text from the user, the assistant, or another sender. `message` is its entry, for "Read more", time and copy.
 // An assistant entry can end in text or a tool call. A later entry never changes which it was.
 data class Prose(override val key: String, val role: String, val text: String, val message: JSONObject, val endsEntry: Boolean = true) : Block
@@ -76,7 +90,13 @@ private fun agyView(args: JSONObject): ToolView {
 
 data class Output(override val key: String, val message: JSONObject) : Step {
     val name: String get() = message.optString("tool_name")
-    val failed: Boolean get() = message.optBoolean("is_error")
+    val failed: Boolean get() = message.optBoolean("is_error") || message.optBoolean("process_failed")
+    val interruption: String? get() = when (message.optString("interrupted")) {
+        "steer" -> if (name == "bash") "Moved to background" else "Wait interrupted"
+        "timeout" -> if (name == "bash") "Moved to background after timeout" else "Wait timed out"
+        "stopped" -> "Command stopped"
+        else -> null
+    }
     val text: String get() = message.optString("text")
     val seconds: Double? get() = if (message.has("duration_ms")) message.optDouble("duration_ms") / 1000 else null
     // The start of the result on one line, for the folded row.

@@ -187,9 +187,10 @@ function M.new(server, live_record, open_ids)
           info.other_project = info.machine ~= nil or info.project ~= control.project_key
         end
         args.sender, args.sender_info = nil, nil
-        -- A device asks for image names. Agents do not, so the MCP tool does not offer it.
+        -- Device-only transcript options, not part of the MCP tool.
         local images = method == "agent_transcript" and args.images == true
-        args.images = nil
+        local background = args.background
+        args.images, args.background = nil, nil
         local value = control:call(method, args, sender, info)
         -- The sending Pi gets an explicit reply, as for its own `agent_send`.
         local peer = origin and origin.control.peers[origin_id]
@@ -201,6 +202,9 @@ function M.new(server, live_record, open_ids)
         if method == "agent_transcript" then
           local query = value
           query.options.images = images or nil
+          if type(background) == "string" and #background <= 15 and (background == "" or background:match("^bg%-%d+$")) then
+            query.options.background = background
+          end
           repeat
             value = control:transcript_read(query)
             if not value then coroutine.yield(.05) end

@@ -44,6 +44,7 @@ if PLATFORM == "Windows" then
   end
   -- `terminal.list` accepts `known` and `wait`. Older servers list at once, so their Clients list on a timer.
   FEATURES[#FEATURES + 1] = "terminal.list.wait"
+  FEATURES[#FEATURES + 1] = "pi.background"
 end
 local MAX_CLIENTS, MAX_REQUEST_JSON, MAX_FILE, HELLO_TIMEOUT = 32, 64 * 1024, 16 * 1024 * 1024, 10
 local MAX_RANGE = 4 * 1024 * 1024

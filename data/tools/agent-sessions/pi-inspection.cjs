@@ -48,6 +48,18 @@ function conversationEntry(entry, options, toolChars, save) {
       result.tool_name = message.toolName;
       result.tool_call_id = message.toolCallId;
       result.is_error = message.isError;
+      // The background-processes extension handed off a command or stopped waiting, not the process.
+      if (!message.isError && message.toolName === "bash") {
+        const reason = message.details?.background?.reason;
+        if (reason === "steer" || reason === "timeout") result.interrupted = reason;
+      } else if (!message.isError && (message.toolName === "bash_bg_wait" || message.toolName === "bash_bg_start")) {
+        // The tool itself can succeed even when a command exits nonzero.
+        const jobs = message.toolName === "bash_bg_start" ? [message.details?.process] : message.details?.processes;
+        if (Array.isArray(jobs) && jobs.some(job => job?.status === "failed")) result.process_failed = true;
+        else if (message.details?.interruptedBySteer) result.interrupted = "steer";
+        else if (message.details?.timedOut) result.interrupted = "timeout";
+        else if (Array.isArray(jobs) && jobs.some(job => job?.status === "killed")) result.interrupted = "stopped";
+      }
       if (Number.isFinite(message.durationMs)) result.duration_ms = message.durationMs;
     } else if (message.role !== "user" && message.role !== "assistant" && message.role !== "custom") return;
     result.role = message.role;

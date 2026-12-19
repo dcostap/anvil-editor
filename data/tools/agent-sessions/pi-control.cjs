@@ -310,6 +310,25 @@ module.exports = function (pi) {
       percent: usage?.percent ?? null, auto: pi.getSettings?.()?.compaction?.enabled !== false,
       compacting: compacting(), ...(compactionError ? {error: compactionError} : {}), ...(limits ? {limits} : {})};
   }
+  // Only a live Companion read asks the optional extension. Reading must not consume a completion or run a tool.
+  function background(id) {
+    const request = {id};
+    pi.events?.emit?.("background-processes:read", request);
+    if (!Array.isArray(request.processes)) return;
+    const jobs = [];
+    for (const job of request.processes) {
+      if (job?.status !== "running" || !/^bg-\d{1,12}$/.test(job.id)) continue;
+      const row = {id: job.id, title: clean(job.title).slice(0, 80), elapsed_ms: job.elapsedMs};
+      if (id === job.id) {
+        row.command = job.command.slice(0, 8192);
+        row.cwd = clean(job.cwd).slice(0, 1024);
+        row.preview = job.preview?.slice(-4096);
+      }
+      jobs.push(row);
+      if (jobs.length === 64) break;
+    }
+    return jobs.length ? jobs : undefined;
+  }
   // A message that names a command runs it, as in Pi's editor. Returns false for other text, such as "/etc/hosts".
   // Other commands, such as an extension's, run only in Pi's Terminal. The phone opens its own sheets for the useful ones.
   function runCommand(text) {
@@ -581,10 +600,16 @@ module.exports = function (pi) {
           let result, error;
           try {
             result = inspect.transcript(ctx, request.options, busy());
-            if (request.options?.format === "json" && !request.options.overview) result.context = contextStatus();
+            if (request.options?.format === "json" && !request.options.overview) {
+              result.context = contextStatus();
+              if (request.options.include_partial && typeof request.options.background === "string") {
+                result.background = background(request.options.background);
+              }
+            }
             // Match Anvil's reply limit, including metadata and JSON escaping.
             if (Buffer.byteLength(JSON.stringify({id: request.id, result})) > 256 * 1024) {
-              throw new Error("Transcript reply is too large");
+              delete result.background;
+              if (Buffer.byteLength(JSON.stringify({id: request.id, result})) > 256 * 1024) throw new Error("Transcript reply is too large");
             }
           } catch (err) {
             result = undefined;

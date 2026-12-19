@@ -40,6 +40,16 @@ class TranscriptTest {
         assertEquals(listOf(true, false), calls.map { it.output?.failed })
     }
 
+    @Test
+    fun distinguishesABackgroundTransferFromAFailedCommand() {
+        val results = blocks(listOf(
+            entry("r1", "toolResult", "", null, "tool_name" to "bash", "interrupted" to "timeout"),
+            entry("r2", "toolResult", "", null, "tool_name" to "bash_bg_wait", "process_failed" to true),
+        )).filterIsInstance<Output>()
+        assertEquals(listOf(false, true), results.map { it.failed })
+        assertEquals(listOf("Moved to background after timeout", null), results.map { it.interruption })
+    }
+
     // A Pi from before `tool_call_ids` sends no call IDs. Its results show on their own, in the order Pi wrote them.
     @Test
     fun showsResultsWithoutCallIDsOnTheirOwn() {

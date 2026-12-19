@@ -954,6 +954,34 @@ class MachinesTest {
         rule.onNodeWithText("water(rose)").assertExists()
     }
 
+    @Test
+    fun keepsRunningCommandsPinnedAfterAnInterruptedWait() = fakeMachine {
+        val running = java.util.concurrent.atomic.AtomicBoolean(true)
+        val history = (1..15).joinToString(",") { """{"id":"u$it","role":"user","text":"Question $it"}""" }
+        pages["agent_transcript"] = { args ->
+            val details = if (args.optString("background") == "bg-3")
+                ""","command":"npm test","cwd":"Garden","preview":"42 passed"""" else ""
+            val jobs = if (!running.get() || !args.has("background")) "" else
+                ""","background":[{"id":"bg-3","title":"Running tests","elapsed_ms":42000$details},{"id":"bg-4","title":"Server","elapsed_ms":5000}]"""
+            """{"instance":"i1","messages":[$history,
+                {"id":"c","role":"assistant","text":"→ bash_bg_wait {\"ids\":[\"bg-3\"]}","tool_call_ids":["wait"]},
+                {"id":"r","role":"toolResult","tool_name":"bash_bg_wait","tool_call_id":"wait","interrupted":"steer","text":"Still running"}]$jobs}"""
+        }
+        openPi(features = "\"terminal.list\",\"pi.background\"")
+        rule.waitUntil(10000) { rule.onAllNodes(hasText("bash_bg_wait")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithContentDescription("Wait interrupted").assertExists()
+        rule.onNodeWithText("Running tests").assertIsDisplayed()
+        rule.runOnIdle { Swarm.of(rule.activity).links.first().chat("t1").list.requestScrollToItem(10) }
+        rule.waitUntil(10000) { rule.onAllNodesWithContentDescription("Newest messages").fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("Running tests").performClick()
+        rule.waitUntil(10000) { rule.onAllNodes(hasText("42 passed")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("npm test").assertExists()
+        rule.onNodeWithText("bg-3").assertExists()
+        running.set(false)
+        rule.waitUntil(10000) { rule.onAllNodes(hasText("Running tests")).fetchSemanticsNodes().isEmpty() }
+        rule.onNodeWithText("42 passed").assertDoesNotExist()
+    }
+
     // Each tool call is its own row, with its first argument. An image in a result shows under its row, and a tap opens it.
     @Test
     fun showsEachToolCallOnItsOwnRowWithItsImage() = fakeMachine {
