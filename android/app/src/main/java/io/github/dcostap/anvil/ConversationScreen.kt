@@ -468,15 +468,21 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
                     }.fadeTop(), list, reverseLayout = true,
                     verticalArrangement = Arrangement.Bottom,
                     contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 12.dp + dock)) {
+                    val compacting = piContext?.compacting == true
                     items(outbox.asReversed(), key = { "out:" + it.id }) { message ->
-                        OutgoingRow(message, working, compacting = piContext?.compacting == true, starting = instance.isEmpty(),
+                        OutgoingRow(message, working, compacting = compacting, starting = instance.isEmpty(),
                             gap, retry = { link.retry(conversation, message.id); toBottom() },
                             takeBack = { link.takeBack(conversation, message.id) }, view = { view(it) })
                     }
                     if (connecting && messages.isEmpty()) item(key = "connecting") { Shimmering("Connecting to Pi", listMotion().then(gap)) }
                     else if (!loaded && readError == null) item(key = "loading") { ConversationSkeleton(listMotion().then(gap)) }
-                    if (working && partial.isBlank()) item(key = "working") {
-                        Shimmering(if (stopping) "Stopping" else "Working", listMotion().then(gap))
+                    if (working && (compacting || partial.isBlank())) item(key = "working") {
+                        val status = when {
+                            stopping -> "Stopping"
+                            compacting -> "Compacting"
+                            else -> "Working"
+                        }
+                        Shimmering(status, listMotion().then(gap))
                     }
                     if (partial.isNotBlank()) item(key = "partial") { MessageText(partial, listMotion().then(gap)) }
                     itemsIndexed(reversed, key = { _, block -> block.key }) { index, block ->

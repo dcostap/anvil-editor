@@ -1175,8 +1175,11 @@ class MachinesTest {
     fun showsQueuedMessagesAndCompletedCompaction() = fakeMachine {
         openPi()
         repeatedBytes["agent_transcript"] = """{"instance":"i1","messages":[],"active_turn":true,
-            "context":{"window":400000,"compacting":true}}"""
+            "context":{"window":400000,"percent":90.7,"compacting":true}}"""
         rule.waitUntil(10_000) { rule.onAllNodes(hasText("Compacting")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("Working").assertDoesNotExist()
+        rule.onNodeWithText("Compacting").assertIsDisplayed()
+        rule.onNodeWithText("90.7%/400k").assertIsDisplayed()
         rule.onNode(hasSetTextAction()).performTextReplacement("Continue the work")
         tapSend()
         reply(request("chat.send"), "{}")
@@ -1186,6 +1189,8 @@ class MachinesTest {
             {"id":"c","role":"compaction_summary","tokens_before":362898,"text":"## Goal\nKeep the roses.\n\nWater each morning.","timestamp":"$now"},
             {"id":"m","role":"user","text":"Continue the work","timestamp":"$now"}]}"""
         rule.waitUntil(10_000) { rule.onAllNodes(hasText("Context compacted")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("Compacting").assertDoesNotExist()
+        rule.onNodeWithText("Working").assertIsDisplayed()
         rule.onNodeWithText("Queued until compaction finishes").assertDoesNotExist()
         rule.onNodeWithText("Continue the work").assertExists()
         rule.onNodeWithText("Keep the roses.").assertExists()
