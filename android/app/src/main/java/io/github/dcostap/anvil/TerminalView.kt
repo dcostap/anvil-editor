@@ -165,7 +165,7 @@ class TerminalView(context: Context, private val terminal: RemoteTerminal, priva
 
     init {
         setBackgroundColor(BACKGROUND)
-        canvas.fontSizeSp = preferences.getFloat("font_size", 11f)
+        canvas.fontSizeSp = preferences.getFloat("font_size", canvas.fontSizeSp)
         canvas.onScrollRows = { terminal.scroll(it) }
         canvas.onTap = { showKeyboard() }
         canvas.onCellMetricsChanged = { measureGrid() }
@@ -369,7 +369,7 @@ internal class TerminalCanvas(context: Context) : View(context) {
     private var selectionEndCol = 0
     private var selectionEndRow = 0
 
-    var fontSizeSp: Float = 11f
+    var fontSizeSp: Float = 13f
         set(value) {
             val size = value.coerceIn(MIN_FONT, MAX_FONT)
             if (field == size) return
