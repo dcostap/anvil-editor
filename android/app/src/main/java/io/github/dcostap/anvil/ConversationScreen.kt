@@ -71,6 +71,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.BlendMode
@@ -732,9 +733,8 @@ private fun Modifier.fadeTop() = graphicsLayer { compositingStrategy = Compositi
     drawRect(Brush.verticalGradient(0f to Color.Transparent, 24.dp.toPx() / size.height to Color.Black), blendMode = BlendMode.DstIn)
 }
 
-// Behind the composer, the end of the list shows blurred, so it does not distract. The strip fades in at its top.
-// Blur needs Android 12. Older phones show a more opaque strip.
-private val FROST_FADE = 16.dp
+// Ease into the blur over about two lines. Older phones use the same fade with a more opaque tint.
+private val FROST_FADE = 44.dp
 private val BLURS = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 
 @Composable
@@ -743,9 +743,17 @@ internal fun BoxScope.Frost(behind: GraphicsLayer, list: LazyListState, dock: Dp
     // The keyboard can resize the list without resizing the strip. The layer size does not notify Compose.
     val listHeight by remember(list) { derivedStateOf { list.layoutInfo.viewportSize.height } }
     val strip = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(dock + FROST_FADE)
-    Box(strip.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
-        drawContent()
-        drawRect(Brush.verticalGradient(0f to Color.Transparent, FROST_FADE.toPx() / size.height to Color.Black), blendMode = BlendMode.DstIn)
+    Box(strip.graphicsLayer {
+        compositingStrategy = CompositingStrategy.Offscreen
+        // Keep the last line sharp until it starts crossing the gap above the composer.
+        alpha = if (list.firstVisibleItemIndex == 0) (list.firstVisibleItemScrollOffset / 20.dp.toPx()).coerceAtMost(1f) else 1f
+    }.drawWithCache {
+        val mask = Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.14f),
+            Color.Black.copy(alpha = 0.5f), Color.Black.copy(alpha = 0.86f), Color.Black), endY = FROST_FADE.toPx())
+        onDrawWithContent {
+            drawContent()
+            drawRect(mask, blendMode = BlendMode.DstIn)
+        }
     }.graphicsLayer {
         if (BLURS) renderEffect = BlurEffect(6.dp.toPx(), 6.dp.toPx(), TileMode.Clamp)
         clip = true
@@ -754,7 +762,7 @@ internal fun BoxScope.Frost(behind: GraphicsLayer, list: LazyListState, dock: Dp
         if (BLURS) {
             drawRect(surface)
             translate(top = size.height - listHeight) { drawLayer(behind) }
-            drawRect(surface.copy(alpha = 0.4f))
+            drawRect(surface.copy(alpha = 0.6f))
         } else drawRect(surface.copy(alpha = 0.9f))
     })
 }

@@ -57,10 +57,19 @@ class FrostTest {
         val height = with(rule.density) { dock.roundToPx() }
         fun checkStrip(empty: Boolean) {
             val image = rule.onNodeWithTag("screen").captureToImage().toPixelMap()
+            // The final line stays clear at rest. While scrolling, it softens before it reaches the dock.
+            val line = with(rule.density) { 24.dp.roundToPx() }
+            val x = image.width / 4
+            val clear = image[x, image.height - height - 3 * line].red
+            val above = image[x, image.height - height - line].red
             val y = image.height - height / 2
-            val left = image[image.width / 4, y].red
+            val left = image[x, y].red
             val right = image[image.width * 3 / 4, y].red
-            if (empty) assertEquals(right, left, 0.01f) else {
+            if (empty) {
+                assertEquals(clear, above, 0.01f)
+                assertEquals(right, left, 0.01f)
+            } else {
+                assertTrue("The transition should span more than one line", clear < above && above < left)
                 assertTrue(left < right)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     val edge = image[image.width / 2, y].red
