@@ -92,13 +92,15 @@ function audio.new(server)
   end
   local node = executable("node")
   if input then
-    -- Android records AAC in M4A. Pi providers that accept audio agree on MP3.
+    -- Pi providers that accept audio agree on MP3. At 32 kbps an hour of speech still fits in 15 MiB.
     methods["audio.attach"] = function(client, id, params, bytes)
+      local name = type(params.name) == "string" and params.name or ""
+      local ogg = name:match("^(.+)%.[oO][gG][gG]$")
+      local base = ogg or name:match("^(.+)%.[mM]4[aA]$") or "recording"
       run(client, id, bytes, {ffmpeg, "-v", "error", "-nostdin", "-protocol_whitelist", "cache,pipe", "-read_ahead_limit", "-1",
-        "-f", "mov", "-i", "cache:pipe:0", "-map", "0:a:0", "-ac", "1", "-ar", "16000", "-c:a", "libmp3lame",
-        "-b:a", "64k", "-f", "mp3", "pipe:1"}, LIMIT, function(mp3)
-        local name = type(params.name) == "string" and params.name:match("^(.+)%.[mM]4[aA]$") or "recording"
-        server.put_temp(client, id, {name = name .. ".mp3"}, mp3)
+        "-f", ogg and "ogg" or "mov", "-i", "cache:pipe:0", "-map", "0:a:0", "-ac", "1", "-ar", "16000", "-c:a", "libmp3lame",
+        "-b:a", ogg and "32k" or "64k", "-f", "mp3", "pipe:1"}, LIMIT, function(mp3)
+        server.put_temp(client, id, {name = base .. ".mp3"}, mp3)
       end)
     end
     local model = table.concat({agent, "audio-input", "whisper-large-v3-Q4_K_M.gguf"}, PATHSEP)

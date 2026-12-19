@@ -654,12 +654,15 @@ class MachinesTest {
             rule.waitUntil(20000) { (RecordingService.take?.elapsed ?: 0) > 2500 }
             context.stopService(android.content.Intent(context, RecordingService::class.java))
             rule.waitUntil(20000) { RecordingService.take == null }
-            val saved = folder.listFiles().orEmpty().filter { it !in previous && it.extension == "m4a" && it.length() > 0 }
+            val saved = folder.listFiles().orEmpty().filter { it !in previous && it.name.matches(recordingName) && it.length() > 0 }
             assertEquals(1, saved.size)
-            val media = android.media.MediaMetadataRetriever()
+            val media = android.media.MediaExtractor()
             try {
                 media.setDataSource(saved.single().path)
-                assertEquals("yes", media.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO))
+                val track = media.getTrackFormat(0)
+                assertEquals("audio/opus", track.getString(android.media.MediaFormat.KEY_MIME))
+                assertEquals(1, track.getInteger(android.media.MediaFormat.KEY_CHANNEL_COUNT))
+                assertEquals("ogg", saved.single().extension)
             } finally { media.release() }
         } finally { folder.listFiles().orEmpty().filterNot { it in previous }.forEach { it.delete() } }
     }
@@ -714,12 +717,12 @@ class MachinesTest {
             action("Resume")!!.actionIntent.send()
             rule.waitUntil(10000) { action("Pause") != null }
             action("Stop")!!.actionIntent.send()
-            rule.waitUntil(10000) { RecordingService.take == null && folder.listFiles().orEmpty().any { it !in previous && it.extension == "m4a" } }
+            rule.waitUntil(10000) { RecordingService.take == null && folder.listFiles().orEmpty().any { it !in previous && it.extension == "ogg" } }
             // The composer's microphone started the take, so its conversation opens with the take in the draft.
             rule.waitUntil(10000) { rule.onAllNodes(hasText("Message Pi")).fetchSemanticsNodes().isNotEmpty() }
             rule.waitUntil(10000) { rule.onAllNodesWithContentDescription("Audio actions").fetchSemanticsNodes().isNotEmpty() }
             assertEquals(1, rule.onAllNodesWithContentDescription("Audio actions").fetchSemanticsNodes().size)
-            val take = folder.listFiles().orEmpty().single { it !in previous && it.extension == "m4a" }
+            val take = folder.listFiles().orEmpty().single { it !in previous && it.extension == "ogg" }
             rule.onNodeWithContentDescription("Audio actions").performClick()
             rule.onNodeWithText("Transcribe").performClick()
             val first = request("audio.transcribe")
@@ -745,13 +748,13 @@ class MachinesTest {
             rule.onNodeWithText("Just now").performClick()
             rule.waitUntil(10000) { rule.onAllNodesWithContentDescription("Audio actions").fetchSemanticsNodes().isNotEmpty() }
             tapSend()
-            // The Machine converts the M4A to an MP3 with the same base name.
+            // The Machine converts the Ogg to an MP3 with the same base name.
             val mp3 = take.nameWithoutExtension + ".mp3"
             reply(request("audio.attach"), """{"path":"/tmp/anvil-pastes/a/$mp3"}""")
             val send = request("chat.send")
             assertEquals("Keep this\n\nBuenos días\n\n@\"/tmp/anvil-pastes/a/$mp3\"", params.getString("text"))
             reply(send, "{}")
-            // Pi's entry names the Machine's MP3. The phone plays its own M4A.
+            // Pi's entry names the Machine's MP3. The phone plays its own Ogg.
             val label = "[Audio: $mp3 #0123456789ab]"
             val entry = JSONObject().put("id", "u1").put("role", "user").put("text", "Keep this\n\nBuenos días\n\n$label")
                 .put("timestamp", java.time.Instant.now().toString())
@@ -801,19 +804,19 @@ class MachinesTest {
     fun sendsTheOriginalWhenConversionFailsOrIsBusy() = fakeMachine {
         openPi(features = "\"terminal.list\",\"files.put_temp\",\"audio.input\",\"audio.attach\"")
         val link = Swarm.of(InstrumentationRegistry.getInstrumentation().targetContext).links.first()
-        val errors = listOf("busy", "audio_failed")
+        val files = mapOf("busy" to "busy.m4a", "audio_failed" to "audio_failed.ogg")
         rule.runOnIdle {
-            for (name in errors) link.attach("t1", Attachment(name, "$name.m4a", "audio/mp4", byteArrayOf(1, 2)))
+            for ((id, name) in files) link.attach("t1", Attachment(id, name, if (name.endsWith(".ogg")) "audio/ogg" else "audio/mp4", byteArrayOf(1, 2)))
         }
         tapSend()
-        for (error in errors) {
+        for ((error, name) in files) {
             fail(request("audio.attach"), error, "Cannot convert")
             val upload = request("files.put_temp")
-            assertEquals("$error.m4a", params.getString("name"))
-            reply(upload, """{"path":"/tmp/anvil-pastes/a/$error.m4a"}""")
+            assertEquals(name, params.getString("name"))
+            reply(upload, """{"path":"/tmp/anvil-pastes/a/$name"}""")
         }
         val send = request("chat.send")
-        assertEquals(errors.joinToString("\n\n") { "@\"/tmp/anvil-pastes/a/$it.m4a\"" }, params.getString("text"))
+        assertEquals(files.values.joinToString("\n\n") { "@\"/tmp/anvil-pastes/a/$it\"" }, params.getString("text"))
         reply(send, "{}")
     }
 

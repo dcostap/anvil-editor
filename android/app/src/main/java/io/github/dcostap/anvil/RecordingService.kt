@@ -26,13 +26,17 @@ import kotlin.math.sqrt
 internal fun Context.recordings() = File(filesDir, "recordings")
 internal fun File.peaks() = File(parentFile, "$name.peaks")
 private const val SAMPLE_MS = 80L
-internal val recordingName = Regex("voice-[0-9]+\\.m4a")
+internal val recordingName = Regex("voice-[0-9]+\\.(?:ogg|m4a)")
 internal fun Context.audioUri(file: File) = FileProvider.getUriForFile(this, "$packageName.files", file)
 internal fun durationLabel(ms: Long) = "${ms / 60000}:${(ms / 1000 % 60).toString().padStart(2, '0')}"
 
-// The phone's recording for the name of a sent file. The Machine can convert "voice-1.m4a" to "voice-1.mp3".
-private val sentRecording = Regex("(voice-[0-9]+)\\.(?:m4a|mp3)")
-internal fun recordingFor(sent: String) = sentRecording.matchEntire(sent)?.let { it.groupValues[1] + ".m4a" }
+// The Machine keeps the base name when it converts either generation of recordings to MP3.
+private val convertedRecording = Regex("(voice-[0-9]+)\\.mp3")
+internal fun File.recordingFor(sent: String): File? {
+    if (sent.matches(recordingName)) return resolve(sent).takeIf { it.isFile }
+    val base = convertedRecording.matchEntire(sent)?.groupValues?.get(1) ?: return null
+    return resolve("$base.ogg").takeIf { it.isFile } ?: resolve("$base.m4a").takeIf { it.isFile }
+}
 
 // Only the service owns the microphone. The app can show these controls on any screen. `chat` is the Machine and
 // Terminal whose composer started the take; the take goes into that draft when it stops.
@@ -107,7 +111,7 @@ class RecordingService : Service() {
         val machine = intent.getStringExtra(MACHINE)
         val terminal = intent.getStringExtra(TERMINAL)
         val chat = if (machine != null && terminal != null) machine to terminal else null
-        val current = Take(File(folder, "voice-${System.currentTimeMillis()}.m4a"), chat)
+        val current = Take(File(folder, "voice-${System.currentTimeMillis()}.ogg"), chat)
         check(current.file.createNewFile())
         take = current
         startForeground(LIVE, ongoing(current))
@@ -115,13 +119,13 @@ class RecordingService : Service() {
         val mic = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(this) else MediaRecorder()
         recorder = mic
         mic.setAudioSource(MediaRecorder.AudioSource.MIC)
-        mic.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-        mic.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+        mic.setOutputFormat(MediaRecorder.OutputFormat.OGG)
+        mic.setAudioEncoder(MediaRecorder.AudioEncoder.OPUS)
         mic.setAudioChannels(1)
-        mic.setAudioSamplingRate(44100)
-        mic.setAudioEncodingBitRate(64000)
+        mic.setAudioSamplingRate(48000)
+        mic.setAudioEncodingBitRate(24000)
         mic.setOutputFile(current.file)
-        mic.setMaxDuration(30 * 60 * 1000)
+        mic.setMaxDuration(60 * 60 * 1000)
         mic.setMaxFileSize(15L * 1024 * 1024 - 65536)
         mic.setOnInfoListener { source, event, _ ->
             if (source === recorder && (event == MediaRecorder.MEDIA_RECORDER_INFO_MAX_DURATION_REACHED ||

@@ -177,7 +177,8 @@ internal fun RecordingsSheet(dismiss: () -> Unit, attach: (Uri) -> Unit, preview
     selected?.let { file ->
         MenuSheet(age(file.time), { selected = null }, listOf(
             MenuItem("Share", R.drawable.ic_share) {
-                val intent = Intent(Intent.ACTION_SEND).setType("audio/mp4").putExtra(Intent.EXTRA_STREAM, context.audioUri(file))
+                val type = if (file.extension == "ogg") "audio/ogg" else "audio/mp4"
+                val intent = Intent(Intent.ACTION_SEND).setType(type).putExtra(Intent.EXTRA_STREAM, context.audioUri(file))
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 context.startActivity(Intent.createChooser(intent, null))
             },
@@ -222,7 +223,7 @@ internal fun AudioAttachment(file: Attachment, transcribing: String?, transcribe
 internal fun SentAudio(id: String, name: String, modifier: Modifier) {
     val context = LocalContext.current
     val file = remember(name, RecordingService.revision) {
-        recordingFor(name)?.let { File(context.recordings(), it) }?.takeIf { it.isFile }
+        context.recordings().recordingFor(name)
     }
     if (file == null) { FileChip(name, modifier.height(44.dp).widthIn(max = 240.dp)); return }
     Row(modifier.widthIn(max = 320.dp).fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(18.dp))

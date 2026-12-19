@@ -402,12 +402,12 @@ class MachineLink(
         val audio = file.audio && "audio.input" in features
         if (audio && bytes.size > 15 * 1024 * 1024) throw MachineError("too_large", "Audio must not exceed 15 MiB")
         val params = JSONObject().put("name", file.name)
-        if (audio && "audio.attach" in features && file.name.endsWith(".m4a", true)) {
+        if (audio && "audio.attach" in features && (file.name.endsWith(".m4a", true) || file.name.endsWith(".ogg", true))) {
             try {
                 val path = call("audio.attach", params, bytes).result.getString("path")
                 return "@\"$path\""
             } catch (e: MachineError) {
-                // Pi can use the original M4A. Never retry a lost reply or an access error.
+                // Pi can use the original recording. Never retry a lost reply or an access error.
                 if (e.code != "busy" && e.code != "audio_failed") throw e
             }
         }
