@@ -462,7 +462,7 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
                     contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 12.dp + dock)) {
                     items(outbox.asReversed(), key = { "out:" + it.id }) { message ->
                         OutgoingRow(message, working, compacting = piContext?.compacting == true, starting = instance.isEmpty(),
-                            listMotion().then(gap), retry = { link.retry(conversation, message.id); toBottom() },
+                            gap, retry = { link.retry(conversation, message.id); toBottom() },
                             takeBack = { link.takeBack(conversation, message.id) }, view = { view(it) })
                     }
                     if (connecting && messages.isEmpty()) item(key = "connecting") { Shimmering("Connecting to Pi", listMotion().then(gap)) }
@@ -532,7 +532,10 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
                 pick = ::pick,
                 send = {
                     actionError = null
-                    link.send(project.path, conversation, isCommand(field.text.toString())); toBottom()
+                    link.send(project.path, conversation, isCommand(field.text.toString()))
+                    // Show the outbox on the next layout, without a scroll or fade before the user sees Sending.
+                    follow = true
+                    list.requestScrollToItem(0)
                 },
                 stop = {
                     stopping = true

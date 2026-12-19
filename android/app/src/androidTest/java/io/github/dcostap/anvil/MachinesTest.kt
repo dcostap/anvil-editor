@@ -1,6 +1,7 @@
 package io.github.dcostap.anvil
 
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
@@ -814,6 +815,34 @@ class MachinesTest {
             rule.waitUntil(20000) { link.state != LinkState.Online }
             rule.runOnUiThread { assertEquals("Still here", link.draft("t1")); assertEquals(0, link.attachments("t1").size) }
         } finally { rule.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED) }
+    }
+
+    @Test
+    fun showsTheAudioSendBeforeTheUploadFinishes() = fakeMachine {
+        val history = (1..20).joinToString(",") { """{"id":"u$it","role":"user","text":"Question $it"}""" }
+        openPi("[$history]", "\"terminal.list\",\"files.put_temp\",\"audio.input\",\"audio.attach\"")
+        val link = Swarm.of(InstrumentationRegistry.getInstrumentation().targetContext).links.first()
+        rule.runOnIdle {
+            link.attach("t1", Attachment("take", "voice-123.ogg", "audio/ogg", ByteArray(4 * 1024 * 1024)))
+            link.chat("t1").list.requestScrollToItem(14)
+        }
+        rule.waitUntil(10000) { rule.onAllNodesWithContentDescription("Newest messages").fetchSemanticsNodes().isNotEmpty() }
+        rule.waitForIdle()
+        rule.mainClock.autoAdvance = false
+        try {
+            tapSend()
+            repeat(2) { rule.mainClock.advanceTimeByFrame() }
+            rule.onNodeWithContentDescription("Audio actions").assertDoesNotExist()
+            rule.onNodeWithText("Sending").assertIsDisplayed()
+            rule.onNodeWithText("Sent").assertDoesNotExist()
+        } finally { rule.mainClock.autoAdvance = true }
+        val upload = request("audio.attach")
+        rule.onNode(hasSetTextAction()).performTextReplacement("Next question")
+        fail(upload, "forbidden", "Denied")
+        rule.waitUntil(10000) { rule.onAllNodes(hasText("Edit")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("Edit").performClick()
+        rule.onNodeWithContentDescription("Audio actions").assertExists()
+        rule.onNode(hasSetTextAction()).assert(hasText("Next question"))
     }
 
     @Test
