@@ -406,7 +406,7 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
     @Composable
     fun linksOf(text: String): List<FileLink> {
         if ("files.locate" !in link.features) return emptyList()
-        val key = project.path + "\u0000" + text
+        val key = remember(project.path, text) { project.path + "\u0000" + text }
         var links by remember(key) { mutableStateOf(link.located[key]) }
         LaunchedEffect(key, online) {
             if (links != null || !online) return@LaunchedEffect
@@ -996,6 +996,10 @@ private fun ProseRow(block: Prose, more: (suspend () -> Unit)?, images: @Composa
             val fold = rememberFold()
             val compacted = block.role == "compaction_summary"
             val summary = compacted || block.role == "branch_summary"
+            val text = remember(block.text, summary) { if (summary) summaryMarkdown(block.text) else block.text.trim() }
+            val preview = remember(block.text, summary, colors) {
+                renderMarkdown(if (summary) summaryPreview(text) else block.text.take(400), colors).text.oneLine()
+            }
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
                 .background(if (compacted) colors.primary.copy(alpha = 0.08f) else colors.surfaceContainer)
                 .press { fold.toggle() }
@@ -1013,12 +1017,9 @@ private fun ProseRow(block: Prose, more: (suspend () -> Unit)?, images: @Composa
                         if (compacted) message.optLong("tokens_before").takeIf { it > 0 }?.let {
                             Text("${formatTokens(it)} tokens before compaction", color = colors.onSurfaceVariant, fontSize = 12.sp)
                         }
-                        val text = if (summary) summaryMarkdown(block.text) else block.text.trim()
                         SelectionContainer { MessageText(text, links = links(text), open = open) }
                         more?.let { ReadMore(it) }
-                    } else Text(remember(block.text, colors) {
-                        renderMarkdown(if (summary) summaryPreview(block.text) else block.text.take(400), colors).text.oneLine()
-                    }, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                    } else Text(preview, maxLines = 2, overflow = TextOverflow.Ellipsis) }
                 }
             }
         }
@@ -1050,7 +1051,8 @@ class Fold(private val list: ConversationList?, private val scope: CoroutineScop
         val placeable = measurable.measure(constraints)
         full = placeable.height
         val h = height?.roundToInt()?.coerceAtMost(placeable.height) ?: placeable.height
-        layout(placeable.width, h) { placeable.place(0, 0) }
+        // Animate the clip, not the contents. A large summary need not redraw every line on each frame.
+        layout(placeable.width, h) { placeable.placeWithLayer(0, 0) }
     }
 
     fun toggle() {
@@ -1107,8 +1109,12 @@ private fun StepRow(step: Step, root: String, live: Boolean, images: @Composable
     val output = when (step) { is Call -> step.output; is Output -> step }
     val failed = output?.failed == true
     val interruption = output?.interruption
-    val name = when (step) { is Call -> step.view.name; is Output -> step.name.ifEmpty { "Result" } }
-    val summary = when (step) { is Call -> step.view.summary.inside(root); is Output -> step.summary.withoutImageMarks() }
+    val view = remember(step, root) {
+        when (step) {
+            is Call -> step.view.let { it.copy(summary = it.summary.inside(root)) }
+            is Output -> ToolView(step.name.ifEmpty { "Result" }, step.summary.withoutImageMarks())
+        }
+    }
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().press(RoundedCornerShape(8.dp)) { fold.toggle() }
             .padding(vertical = 5.dp, horizontal = 2.dp),
@@ -1123,8 +1129,8 @@ private fun StepRow(step: Step, root: String, live: Boolean, images: @Composable
                     else -> Box(Modifier.size(5.dp).background(colors.outline, CircleShape))
                 }
             }
-            Text(name, color = if (failed) colors.error else colors.onSurface, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-            Text(summary, Modifier.weight(1f), color = colors.onSurfaceVariant, fontSize = 12.5.sp,
+            Text(view.name, color = if (failed) colors.error else colors.onSurface, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            Text(view.summary, Modifier.weight(1f), color = colors.onSurfaceVariant, fontSize = 12.5.sp,
                 fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         output?.let { images(it.message) }

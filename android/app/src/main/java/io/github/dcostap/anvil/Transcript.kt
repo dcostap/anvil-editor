@@ -43,7 +43,8 @@ data class Call(override val key: String, val id: String, val name: String, val 
     val parsed: JSONObject? get() = try { JSONObject(arguments) } catch (_: Exception) { null }
 
     // The name and summary that the folded row shows.
-    val view: ToolView get() = (if (name == "agy_action") parsed?.let(::agyView) else null) ?: ToolView(name, summary)
+    val bridgeView: ToolView? get() = if (name == "agy_action") parsed?.let(::agyView) else null
+    val view: ToolView get() = bridgeView ?: ToolView(name, summary)
 
     // The first text argument on one line, for the folded row.
     val summary: String get() {
@@ -154,17 +155,20 @@ fun summaryMarkdown(text: String): String {
 }
 
 // The first line of a summary that is not a heading, such as its first goal, for a closed summary.
-fun summaryPreview(text: String): String = summaryMarkdown(text).lineSequence().map { it.trim() }
+fun summaryPreview(markdown: String): String = markdown.lineSequence().map { it.trim() }
     .firstOrNull { it.isNotEmpty() && !it.startsWith("#") }?.replace(Regex("""^(\d+\.|[-*])\s+"""), "").orEmpty()
 
 // Image files that a text names, as written, such as "out/chart.png" or "C:\shots\a.jpg". Web addresses do not count.
-private val IMAGE_PATH = Regex("""(?:[A-Za-z]:[\\/])?[\w.\-\\/]*[\w\-]\.(?:png|jpe?g|gif|webp)\b""", RegexOption.IGNORE_CASE)
+// Try each run of path characters once. Retrying at every character makes long identifiers quadratic.
+private val IMAGE_PATH = Regex("""(?:[A-Za-z]:[\\/]|(?<![\w.\-\\/]))[\w.\-\\/]*[\w\-]\.(?:png|jpe?g|gif|webp)\b""", RegexOption.IGNORE_CASE)
+private val URL = Regex("""(?<!\w)\w+://\S+""")
 fun imagePaths(text: String): List<String> =
-    IMAGE_PATH.findAll(text.replace(Regex("""\w+://\S+"""), " ")).map { it.value }.distinct().take(4).toList()
+    IMAGE_PATH.findAll(if ("://" in text) text.replace(URL, " ") else text).map { it.value }.distinct().take(4).toList()
 
 private val callLine = Regex("""^→ (\S+) (\{.*)$""")
 
-fun String.oneLine(): String = trim().replace(Regex("""\s+"""), " ")
+private val WHITESPACE = Regex("""\s+""")
+fun String.oneLine(): String = trim().replace(WHITESPACE, " ")
 
 // A path in the Project `root` as a path from the root, such as "src\main.c". Other text stays.
 fun String.inside(root: String): String {
@@ -216,7 +220,8 @@ fun blocks(messages: List<JSONObject>): List<Block> {
             else -> blocks += Prose(id, role, message.optString("text"), message)
         }
     }
-    blocks.removeAll { it is Call && it.view.hidden && it.output?.failed != true }
+    // Only the bridge hides calls. Don't parse every tool's JSON to find those few rows.
+    blocks.removeAll { it is Call && it.output?.failed != true && it.bridgeView?.hidden == true }
     return blocks
 }
 

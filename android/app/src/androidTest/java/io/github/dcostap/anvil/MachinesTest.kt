@@ -1034,6 +1034,41 @@ class MachinesTest {
         rule.onNodeWithTag("host").assertExists()
     }
 
+    @Test
+    fun opensAndClosesALargeCompaction() = fakeMachine {
+        val summary = buildString {
+            append("## Goal\nKeep the roses.\n\n## Progress\n")
+            for (i in 1..240) {
+                if (i % 20 == 1) append("\n### Checks $i\n\n")
+                append("- [x] **Step $i**: checked `src/roses$i.kt` and verified that watering on schedule works after restarting.\n")
+            }
+            append("\n1. First line\n   continuation\n2. Last line\n")
+            append("\n<modified-files>\nGarden/final.kt\n</modified-files>")
+        }
+        val history = (1..8).joinToString(",") { """{"id":"u$it","role":"user","text":"Question $it"}""" }
+        val page = """{"instance":"i1","messages":[$history,{"id":"c","role":"compaction_summary","tokens_before":362898,"text":${JSONObject.quote(summary)}},{"id":"a","role":"assistant","text":"Done."}]}"""
+        pages["agent_transcript"] = { if (it.has("after")) """{"instance":"i1","messages":[]}""" else page }
+        repeated["files.locate"] = "{}"
+        repeatedBytes["files.locate"] = (1..40).joinToString(",", "[", "]") { """{"text":"src/roses$it.kt","path":"Garden/src/roses$it.kt"}""" }
+        openPi(features = "\"terminal.list\",\"files.locate\"")
+        rule.waitUntil(10000) { rule.onAllNodes(hasText("Context compacted")).fetchSemanticsNodes().isNotEmpty() }
+        rule.waitForIdle()
+        val card = rule.onNodeWithText("Context compacted")
+        fun top() = card.fetchSemanticsNode().boundsInRoot.top
+        val start = top()
+        card.performClick()
+        assertEquals("Unfolded", start, top(), 2f)
+        rule.onNodeWithText("363k tokens before compaction").assertExists()
+        rule.onNodeWithText("First line\n   continuation", useUnmergedTree = true).assertExists()
+        val last = rule.onNodeWithText("Garden/final.kt", useUnmergedTree = true)
+        last.assertExists()
+        card.performClick()
+        assertEquals("Folded", start, top(), 2f)
+        last.assertDoesNotExist()
+        card.performClick()
+        last.performScrollTo().assertIsDisplayed()
+    }
+
     // A tool row that opens or closes keeps its top in place in each frame, and the rows above it do not move.
     @Test
     fun opensAToolRowWithoutMovingItsTop() = fakeMachine {
