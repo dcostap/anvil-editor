@@ -44,6 +44,8 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -86,7 +88,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -131,12 +132,13 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) receive(intent)
         setContent {
             MaterialTheme(colorScheme = if (isSystemInDarkTheme()) DarkColors else LightColors) {
-                val inset = if (RecordingService.take != null || SpeechService.current != null || SpeechService.error != null)
+                val inset = if (BOTTOM_BARS) Modifier.safeDrawingPadding()
+                else if (RecordingService.take != null || SpeechService.current != null || SpeechService.error != null)
                     Modifier.statusBarsPadding() else Modifier
                 Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).then(inset)) {
-                    RecordingBar()
-                    SpeechBar()
-                    Companion(swarm)
+                    if (!BOTTOM_BARS) { RecordingBar(); SpeechBar() }
+                    Box(Modifier.weight(1f)) { Companion(swarm) }
+                    if (BOTTOM_BARS) { RecordingBar(); SpeechBar() }
                 }
                 preview?.let { file ->
                     RecordingsSheet({ preview = null }, { receive(Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, it)) }, preview = file)
@@ -398,10 +400,9 @@ private fun MachinesScreen(swarm: Swarm, folds: List<String>, toggle: (String) -
     fun open(link: MachineLink, project: Project, terminal: Terminal) = actions.open(link, project, terminal)
     var now by remember { mutableStateOf(System.currentTimeMillis() / 1000) }
     LaunchedEffect(Unit) { while (true) { delay(1000); now = System.currentTimeMillis() / 1000 } }
-    Scaffold(
-        containerColor = colors.background,
+    AppScaffold(
         snackbarHost = { SnackbarHost(snackbar) },
-        topBar = { Column { TopAppBar(expandedHeight = barHeight(), title = { MachineSwitcher(links, shown, { pick(it.record.machine) }, pair) }, actions = {
+        toolbar = { TopAppBar(expandedHeight = barHeight(), title = { MachineSwitcher(links, shown, { pick(it.record.machine) }, pair) }, actions = {
             if (selected == null) {
                 RecordingsButton(swarm)
                 RecordButton()
@@ -409,16 +410,17 @@ private fun MachinesScreen(swarm: Swarm, folds: List<String>, toggle: (String) -
             if (links.isNotEmpty()) IconButton(onClick = { search(if (query == null) "" else null) }) {
                 Icon(painterResource(R.drawable.ic_search), "Search")
             }
-        }, colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.background))
+        }, colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.background)) },
+        panel = {
             Updates.asking?.let { UpdateBanner(it, Modifier.padding(bottom = 4.dp)) }
             if (query != null) {
                 SearchField(query, { search(it) }, "Search projects and sessions", Modifier.focusRequester(finder).testTag("home search"))
                 Spacer(Modifier.height(8.dp))
                 LaunchedEffect(Unit) { if (query.isEmpty()) finder.requestFocus() }
             }
-        } },
+        },
     ) { padding ->
-        LazyColumn(Modifier.padding(padding).fillMaxSize().clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
+        LazyColumn(Modifier.padding(padding).fillMaxSize().clip(screenCorners)
             .background(colors.surface), state = list, contentPadding = PaddingValues(vertical = 10.dp)) {
             swarm.shared?.let { shared -> item(key = "shared") { SharedBanner(shared, listMotion()) { swarm.shared = null } } }
             if (links.isEmpty()) item(key = "pair") {
@@ -810,13 +812,13 @@ private fun PairScreen(swarm: Swarm, paired: (MachineLink) -> Unit, back: () -> 
     }
     val scope = rememberCoroutineScope()
     val portNumber = port.toIntOrNull()?.takeIf { it in 1..65535 }
-    Scaffold(
-        topBar = {
+    AppScaffold(
+        toolbar = {
             TopAppBar(expandedHeight = barHeight(), title = { Text("Pair a Machine") }, navigationIcon = { TextButton(onClick = back) { Text("Back") } })
         },
     ) { padding ->
         Column(
-            Modifier.padding(padding).padding(16.dp).fillMaxWidth(),
+            Modifier.padding(padding).verticalScroll(rememberScrollState()).padding(16.dp).fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (LocalContext.current.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_CAMERA_ANY))
@@ -970,7 +972,7 @@ internal val Terminal.mark: Int? get() = when {
     else -> R.drawable.agent_pi
 }
 
-// The conversation's top bar: the Project's files, and the menu of home's session row.
+// The conversation's toolbar: the Project's files, and the menu of home's session row.
 @Composable
 private fun ChatActions(link: MachineLink, project: Project, terminal: Terminal, shell: (MachineLink, Project, Terminal?) -> Unit,
     files: (MachineLink, Project) -> Unit) {

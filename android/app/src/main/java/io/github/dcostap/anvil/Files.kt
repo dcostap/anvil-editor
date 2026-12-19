@@ -54,7 +54,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -292,7 +291,7 @@ internal class FileTools(private val context: Context, private val scope: Corout
     }
 }
 
-// The file that loads, in a bar under the top bar, with its progress. The screen stays usable. Back or the cross stops
+// The file that loads, in a bar beside the toolbar, with its progress. The screen stays usable. Back or the cross stops
 // the load.
 @Composable
 internal fun FileLoading(tools: FileTools) {
@@ -301,8 +300,9 @@ internal fun FileLoading(tools: FileTools) {
     val context = LocalContext.current
     val density = LocalDensity.current
     BackHandler { tools.cancel() }
-    val top = with(density) { WindowInsets.statusBars.getTop(density) + (barHeight() + 4.dp).roundToPx() }
-    Popup(Alignment.TopCenter, IntOffset(0, top), properties = PopupProperties(focusable = false)) {
+    val gap = with(density) { (barHeight() + 4.dp).roundToPx() }
+    val offset = if (BOTTOM_BARS) -gap else WindowInsets.statusBars.getTop(density) + gap
+    Popup(if (BOTTOM_BARS) Alignment.BottomCenter else Alignment.TopCenter, IntOffset(0, offset), properties = PopupProperties(focusable = false)) {
         Surface(Modifier.padding(horizontal = 16.dp).fillMaxWidth().testTag("file loading"), RoundedCornerShape(16.dp),
             color = colors.surfaceContainerHighest, shadowElevation = 6.dp) {
             Row(Modifier.padding(start = 16.dp, end = 4.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -418,7 +418,7 @@ internal fun FolderScreen(link: MachineLink, root: String, path: String, name: S
             }))
     }
     Box(Modifier.fillMaxSize()) {
-        Scaffold(containerColor = colors.background, topBar = { Column {
+        AppScaffold(toolbar = {
             TopAppBar(expandedHeight = barHeight(), title = { PathTitle(name, tools.relative(path)) },
                 navigationIcon = { IconButton(onClick = back) { Icon(painterResource(R.drawable.ic_back), "Back") } },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.background),
@@ -443,12 +443,13 @@ internal fun FolderScreen(link: MachineLink, root: String, path: String, name: S
                         }
                     }
                 })
+        }, panel = {
             query?.let {
                 SearchField(it, { text -> query = text }, "Filter $name")
                 Spacer(Modifier.height(8.dp))
             }
-        } }) { padding ->
-            LazyColumn(Modifier.padding(padding).fillMaxSize().clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
+        }) { padding ->
+            LazyColumn(Modifier.padding(padding).fillMaxSize().clip(screenCorners)
                 .background(colors.surface), contentPadding = PaddingValues(vertical = 8.dp)) {
                 val note = when {
                     error != null -> error
@@ -569,7 +570,7 @@ internal fun TextFileScreen(link: MachineLink, root: String, path: String, back:
             if (text == null) { binary = true; problem = "This file is not text" } else { lines = text; problem = null }
         } catch (e: MachineError) { problem = e.message }
     }
-    Scaffold(containerColor = colors.background, topBar = {
+    AppScaffold(toolbar = {
         TopAppBar(expandedHeight = barHeight(), title = { PathTitle(fileName(path), tools.relative(path)) },
             navigationIcon = { IconButton(onClick = back) { Icon(painterResource(R.drawable.ic_back), "Back") } },
             colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.background),
@@ -583,7 +584,7 @@ internal fun TextFileScreen(link: MachineLink, root: String, path: String, back:
                 }
             })
     }) { padding ->
-        Box(Modifier.padding(padding).fillMaxSize().clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)).background(colors.surface)) {
+        Box(Modifier.padding(padding).fillMaxSize().clip(screenCorners).background(colors.surface)) {
             val text = lines
             if (text != null) {
                 val gutter = (text.size.toString().length * 8 + 12).dp

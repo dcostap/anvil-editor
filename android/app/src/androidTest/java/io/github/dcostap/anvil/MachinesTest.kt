@@ -175,8 +175,12 @@ class MachinesTest {
         repeatedBytes["agent_transcript"] = "{\"instance\":\"i1\",\"messages\":[]}"
         reply(request("hello"), "{\"level\":\"full\",\"features\":[\"terminal.list\"]}")
         rule.waitUntil(20_000) { rule.onAllNodes(hasText("π - Plant roses")).fetchSemanticsNodes().isNotEmpty() }
+        fun below(action: String, text: String) = rule.onNodeWithContentDescription(action).fetchSemanticsNode().boundsInRoot.top >
+            rule.onNodeWithText(text).fetchSemanticsNode().boundsInRoot.bottom
+        assertEquals(BOTTOM_BARS, below("Search", "π - Plant roses"))
         rule.onNodeWithText("π - Plant roses").performClick()
         rule.waitUntil(20_000) { rule.onAllNodes(hasText("Message Pi")).fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(BOTTOM_BARS, below("Back", "Message Pi"))
         // The Machine stops answering the list. Home still shows the last one.
         repeated.remove("projects.list")
         rule.onNodeWithContentDescription("Back").performClick()
@@ -741,6 +745,10 @@ class MachinesTest {
             rule.waitUntil(10000) { rule.onAllNodesWithContentDescription("Pause recording").fetchSemanticsNodes().isNotEmpty() }
             rule.onNodeWithContentDescription("Back").performClick()
             rule.waitUntil(10000) { rule.onAllNodes(hasText("π - Plant roses")).fetchSemanticsNodes().isNotEmpty() }
+            rule.waitForIdle()
+            val pause = rule.onNodeWithContentDescription("Pause recording").fetchSemanticsNode().boundsInRoot
+            val home = rule.onNodeWithText("π - Plant roses").fetchSemanticsNode().boundsInRoot
+            assertEquals(BOTTOM_BARS, pause.top > home.bottom)
             rule.onNodeWithContentDescription("Pause recording").performClick()
             val notifications = context.getSystemService(android.app.NotificationManager::class.java)
             fun action(title: String) = notifications.activeNotifications.flatMap { it.notification.actions.orEmpty().toList() }
@@ -777,6 +785,8 @@ class MachinesTest {
             rule.waitUntil(10000) { rule.onAllNodes(hasText("Keep this\n\nBuenos días")).fetchSemanticsNodes().isNotEmpty() }
             rule.onNodeWithContentDescription("Audio actions").assertDoesNotExist()
             rule.onNodeWithContentDescription("Attach").performClick()
+            rule.onNodeWithText("Recordings").performClick()
+            rule.waitUntil(10000) { rule.onAllNodes(hasText("Just now")).fetchSemanticsNodes().isNotEmpty() }
             rule.onNodeWithText("Just now").performClick()
             rule.waitUntil(10000) { rule.onAllNodesWithContentDescription("Audio actions").fetchSemanticsNodes().isNotEmpty() }
             tapSend()

@@ -182,7 +182,7 @@ fun ImageEditor(source: Bitmap, done: (Bitmap) -> Unit, cancel: () -> Unit) {
         }
         done(result)
     }
-    Column(Modifier.fillMaxSize().background(Color.Black).systemBarsPadding()) {
+    @Composable fun Actions() {
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = cancel) { Icon(painterResource(R.drawable.ic_close), "Cancel", tint = Color.White) }
             Spacer(Modifier.weight(1f))
@@ -192,6 +192,9 @@ fun ImageEditor(source: Bitmap, done: (Bitmap) -> Unit, cancel: () -> Unit) {
             }) { Text("Reset", color = Color.White) }
             TextButton(onClick = ::finish) { Text("Done", color = Color(0xFF8FA8FF), fontSize = 16.sp) }
         }
+    }
+    Column(Modifier.fillMaxSize().background(Color.Black).systemBarsPadding()) {
+        if (!BOTTOM_BARS) Actions()
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(24.dp)) {
             val box = Size(constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat())
             val scale = min(box.width / bitmap.width, box.height / bitmap.height)
@@ -271,5 +274,6 @@ fun ImageEditor(source: Bitmap, done: (Bitmap) -> Unit, cancel: () -> Unit) {
                 .semantics { contentDescription = "Pen" }
                 .pointerInput(color) { detectTapGestures { pen = if (pen == color) null else color } })
         }
+        if (BOTTOM_BARS) Actions()
     }
 }

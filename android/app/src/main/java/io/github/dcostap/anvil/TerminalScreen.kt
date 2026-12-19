@@ -22,7 +22,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -66,7 +65,7 @@ internal fun TerminalScreen(link: MachineLink, project: Project, terminal: Termi
         phase is TerminalPhase.Live && remote.viewer && remote.controller.isNotEmpty() -> remote.controller
         else -> project.name
     }
-    Scaffold(containerColor = colors.background, topBar = { TopAppBar(expandedHeight = barHeight(), title = { Column {
+    AppScaffold(toolbar = { TopAppBar(expandedHeight = barHeight(), title = { Column {
         Text((listed ?: terminal)?.displayTitle ?: "Terminal", fontSize = 17.sp, fontWeight = FontWeight.Medium,
             letterSpacing = (-0.2).sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -79,7 +78,7 @@ internal fun TerminalScreen(link: MachineLink, project: Project, terminal: Termi
             if (full && phase is TerminalPhase.Live && remote.viewer) TextButton(onClick = { view?.showKeyboard() }) { Text("Take Control") }
         }) }) { padding ->
         Column(Modifier.padding(padding).consumeWindowInsets(padding).fillMaxSize().imePadding()
-            .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)).background(Color(TerminalView.BACKGROUND))) {
+            .clip(screenCorners).background(Color(TerminalView.BACKGROUND))) {
             Box(Modifier.weight(1f).fillMaxWidth().padding(top = 8.dp)) {
                 AndroidView({ context -> TerminalView(context, remote, sticky, full).also { view = it } },
                     Modifier.fillMaxSize().testTag("terminal"))

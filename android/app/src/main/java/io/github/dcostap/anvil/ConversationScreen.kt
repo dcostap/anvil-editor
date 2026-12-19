@@ -432,7 +432,7 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
             }
         }
     }
-    Scaffold(containerColor = colors.background, topBar = { TopAppBar(expandedHeight = barHeight(), title = { Column {
+    AppScaffold(toolbar = { TopAppBar(expandedHeight = barHeight(), title = { Column {
         Text(terminal.displayTitle, fontSize = 17.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.2).sp,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -446,7 +446,7 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
         var dock by remember { mutableStateOf(0.dp) }
         val density = LocalDensity.current
         Box(Modifier.padding(padding).consumeWindowInsets(padding).fillMaxSize().imePadding()
-            .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)).background(colors.surface)) {
+            .clip(screenCorners).background(colors.surface)) {
             Box(Modifier.fillMaxSize()) {
                 // Each row keeps 14 dp above it. Tool rows in a run sit close together.
                 val gap = Modifier.padding(top = 14.dp)
@@ -855,7 +855,6 @@ private fun AttachMenu(canAttach: Boolean, camera: () -> Unit, photos: () -> Uni
                 if (canAttach) {
                     DropdownMenuItem({ Text("Recordings") }, { close(); picker = true },
                         leadingIcon = { Icon(painterResource(R.drawable.ic_mic), null, Modifier.size(22.dp)) })
-                    RecentRecording { close(); recording(it) }
                 }
                 if (commands.isNotEmpty()) DropdownMenuItem({ Text("Commands") }, { listing = true }, Modifier.widthIn(min = 180.dp),
                     leadingIcon = { Icon(painterResource(R.drawable.ic_slash), null, Modifier.size(22.dp)) })

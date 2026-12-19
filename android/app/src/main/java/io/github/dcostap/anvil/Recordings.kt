@@ -145,15 +145,6 @@ internal fun RecordingsButton(swarm: Swarm) {
 }
 
 @Composable
-internal fun RecentRecording(attach: (Uri) -> Unit) {
-    val latest = library()?.firstOrNull() ?: return
-    if (System.currentTimeMillis() - latest.time > 10 * 60000) return
-    val context = LocalContext.current
-    DropdownMenuItem({ Text(age(latest.time), color = MaterialTheme.colorScheme.primary) }, { attach(context.audioUri(latest)) },
-        leadingIcon = { Icon(painterResource(R.drawable.ic_plus), null, Modifier.size(20.dp)) })
-}
-
-@Composable
 internal fun RecordingsSheet(dismiss: () -> Unit, attach: (Uri) -> Unit, preview: File? = null) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
