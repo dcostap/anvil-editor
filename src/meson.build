@@ -464,7 +464,7 @@ if host_machine.system() == 'windows'
     test('shared-file', shared_file_test, env: anvil_test_env, suite: 'anvil')
 
     sidebar_scan_test = executable('sidebar_scan_test',
-        ['../tests/native/project_sidebar_scan_test.c', 'project_sidebar.c', 'project_sidebar_scan.c'],
+        ['../tests/native/project_sidebar_scan_test.c', 'project_sidebar.c', 'project_sidebar_scan.c', 'process_identity.c'],
         include_directories: anvil_includes, dependencies: [sdl_dep, lua_dep], c_args: anvil_cargs)
     test('sidebar-scan', sidebar_scan_test, env: anvil_test_env, suite: 'anvil')
     ipc_pipe_test = executable('ipc_pipe_test',

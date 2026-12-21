@@ -1142,6 +1142,8 @@ function TerminalView:return_interrupted_command()
       elseif self:run_command_line(resume, true) then
         self.pi_conversation = true
         core.log_quiet("Terminal Session %s resumed its Pi session", tostring(self.session_id))
+      else
+        core.log_quiet("Terminal Session %s could not send its Pi resume command", tostring(self.session_id))
       end
     end
     if not conversation then return finish(nil) end

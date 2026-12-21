@@ -2,12 +2,7 @@ local ffi = require "ffi"
 local system = require "system"
 
 ffi.cdef [[
-  typedef struct { unsigned long low, high; } AnvilSessionFileTime;
-  void * __stdcall OpenProcess(unsigned long access, int inherit, unsigned long pid);
   unsigned long __stdcall WaitForSingleObject(void *handle, unsigned long milliseconds);
-  unsigned long __stdcall GetLastError(void);
-  int __stdcall GetProcessTimes(void *handle, AnvilSessionFileTime *created,
-    AnvilSessionFileTime *exited, AnvilSessionFileTime *kernel, AnvilSessionFileTime *user);
   int __stdcall CloseHandle(void *handle);
   void * __stdcall CreateMutexA(void *security, int owner, const char *name);
   int __stdcall ReleaseMutex(void *handle);
@@ -21,20 +16,9 @@ local function valid(record)
     not record.host_creation_time:find("[^0-9a-f]")
 end
 
+-- Only proof counts. A reused ID can name a process that Anvil cannot open, such as a protected service.
 local function dead(record)
-  if not valid(record) then return false end
-  local process = kernel.OpenProcess(0x100000 + 0x1000, 0, record.host_pid)
-  if process == nil then return kernel.GetLastError() == 87 end -- Invalid PID, not access denied.
-  local ended = kernel.WaitForSingleObject(process, 0) == 0
-  if not ended and type(record.host_creation_time) == "string" then
-    local times = ffi.new("AnvilSessionFileTime[4]")
-    if kernel.GetProcessTimes(process, times, times + 1, times + 2, times + 3) ~= 0 then
-      local created = string.format("%08x%08x", tonumber(times[0].high), tonumber(times[0].low))
-      ended = created ~= record.host_creation_time
-    end
-  end
-  kernel.CloseHandle(process)
-  return ended
+  return valid(record) and system.process_state(record.host_pid, record.host_creation_time) == "ended"
 end
 
 local function read_record(path, id)

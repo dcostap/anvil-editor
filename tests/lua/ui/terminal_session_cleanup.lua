@@ -4,6 +4,21 @@ local system = require "system"
 local terminal = require "plugins.terminal"
 local worker_pool = require "core.worker_pool"
 
+local function write(path, text)
+  local file = assert(io.open(path, "wb")); file:write(text); file:close()
+end
+
+local function run_worker(payload)
+  local pool, result = worker_pool.system(), nil
+  assert(pool:submit {
+    kind = "core.workers.terminal_sessions", priority = "interactive", payload = payload,
+    on_result = function(message) result = message.payload end,
+  })
+  local deadline = system.get_time() + 30
+  repeat pool:drain(); coroutine.yield(0.01) until result or system.get_time() >= deadline
+  return assert(result, "the Terminal Session worker did not answer")
+end
+
 test.describe("Terminal Session record cleanup", function()
   test.it("expires only closed sessions after 30 days and keeps ended Workspace sessions", function()
     test.skip_if(PLATFORM ~= "Windows", "Windows process identities")
@@ -20,9 +35,6 @@ test.describe("Terminal Session record cleanup", function()
     local directory = USERDIR .. "/terminal-sessions/"
     system.mkdir(directory)
     local outside = USERDIR .. "/keep-outside-snapshot.txt"
-    local function write(path, text)
-      local file = assert(io.open(path, "wb")); file:write(text); file:close()
-    end
     write(outside, "keep")
     local view = ready(terminal.open { cwd = system.getcwd(), shell = "cmd.exe /D /Q" })
     local function age(path)
@@ -89,6 +101,26 @@ test.describe("Terminal Session record cleanup", function()
       os.remove(directory .. id .. ".lua"); os.remove(directory .. id .. ".snapshot"); os.remove(directory .. id .. ".closed")
     end
     os.remove(outside)
+    test.ok(ok, err)
+  end)
+
+  test.it("treats a host whose process ID now names a protected process as ended", function()
+    test.skip_if(PLATFORM ~= "Windows", "Windows process identities")
+    -- PID 4 is the System process: Anvil cannot open it, and it started long before this host.
+    local userdir = USERDIR .. "/reused host id"
+    local directory = userdir .. "/terminal-sessions/"
+    system.mkdir(userdir); system.mkdir(directory)
+    local id, conversation = string.rep("c", 32), userdir .. "/conversation.jsonl"
+    write(directory .. id .. ".lua", string.format("return {session_id=%q, host_pid=4, host_creation_time=%q, "
+      .. "busy=true, status='running', interrupted_pid=1234}", id, "0000000000000001"))
+    write(directory .. id .. ".agent", "pid=1234\nppid=1\nsession=" .. conversation .. "\n")
+    write(directory .. id .. ".closed", "")
+    local ok, err = pcall(function()
+      test.is_nil(run_worker({ userdir = userdir, agent_session = conversation, except = string.rep("d", 32) }).owner,
+        "an ended host still owned its Pi conversation")
+      test.equal(run_worker({ userdir = userdir, id = id }).removed, 1, "cleanup kept the ended host's record")
+    end)
+    test.ok(test.remove_tree(userdir))
     test.ok(ok, err)
   end)
 end)

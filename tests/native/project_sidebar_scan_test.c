@@ -12,8 +12,6 @@
       exit(1);                                                                                     \
     }                                                                                              \
   } while (0)
-/* External process identity boundary. These fixtures are exited records. */
-bool anvil_process_identity(HANDLE p, DWORD pid, const char *time) { return false; }
 bool anvil_terminal_id_valid(const char *id) {
   return strlen(id) == 32 && strspn(id, "0123456789abcdef") == 32;
 }
@@ -42,11 +40,12 @@ int main(void) {
     fputs("local garbage = {}; for i=1,390 do garbage[i]='", f);
     for (int j = 0; j < 6500; j++)
       fputc('x', f);
+    /* Session 0 ran in a host whose ID now names the System process, which Anvil cannot open. */
     fprintf(f,
             "'..i end; return "
-            "{version=1,session_id='%032x',project_path='%s',host_creation_time='0000000000000000',"
-            "status='exited',host_pid=1,cwd='%s',shell='fixture',title='Session %u',activity=%u}",
-            i, dir, dir, i, 1700000000u + i);
+            "{version=1,session_id='%032x',project_path='%s',host_creation_time='0000000000000001',"
+            "status='%s',host_pid=%d,cwd='%s',shell='fixture',title='Session %u',activity=%u}",
+            i, dir, i ? "exited" : "running", i ? 1 : 4, dir, i, 1700000000u + i);
     fclose(f);
   }
   /* A closed Pane keeps its Terminal for Reopen, not as a lost Sidebar row. */
@@ -81,6 +80,11 @@ int main(void) {
   /* The host's live title and last activity, not its shell command. */
   CHECK(!strcmp(project->terminals[3].title, "Session 3"));
   CHECK(project->terminals[3].activity == 1700000003);
+  bool lost = false;
+  for (unsigned i = 0; i < project->terminal_count; i++)
+    if (!strcmp(project->terminals[i].title, "Session 0"))
+      lost = project->terminals[i].state == ANVIL_SIDEBAR_TERMINAL_LOST;
+  CHECK(lost);
   CHECK(anvil_sidebar_find(result, strcat(strcpy(path, dir), "/Recent-1")));
   CHECK(!anvil_sidebar_find(result, strcat(strcpy(path, dir), "/Recent-259")));
   anvil_sidebar_scan_free(job);

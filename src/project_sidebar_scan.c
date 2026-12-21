@@ -359,21 +359,11 @@ static void terminal_records(AnvilSidebarScan *job, lua_State *L) {
     terminal.state =
         !strcmp(status, "exited") ? ANVIL_SIDEBAR_TERMINAL_EXITED : ANVIL_SIDEBAR_TERMINAL_RUNNING;
     if (terminal.state == ANVIL_SIDEBAR_TERMINAL_RUNNING) {
-      HANDLE process =
-          OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, terminal.host_pid);
-      if (process) {
-        DWORD waited = WaitForSingleObject(process, 0);
-        SetLastError(ERROR_SUCCESS);
-        if (waited == WAIT_OBJECT_0)
-          terminal.state = ANVIL_SIDEBAR_TERMINAL_LOST;
-        else if (!anvil_process_identity(process, terminal.host_pid, created)) {
-          if (waited == WAIT_TIMEOUT && GetLastError() == ERROR_SUCCESS)
-            terminal.state = ANVIL_SIDEBAR_TERMINAL_LOST;
-          else
-            terminal.busy = -1;
-        }
+      DWORD error;
+      HANDLE process = anvil_process_open(terminal.host_pid, created, &error);
+      if (process)
         CloseHandle(process);
-      } else if (GetLastError() == ERROR_INVALID_PARAMETER)
+      else if (error == ERROR_PROCESS_ABORTED)
         terminal.state = ANVIL_SIDEBAR_TERMINAL_LOST;
       else
         terminal.busy = -1;
