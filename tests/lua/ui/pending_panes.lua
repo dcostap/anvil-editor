@@ -153,6 +153,35 @@ test.describe("Pending Pane numbers", function()
     test.is_nil(numbers[numbered.key("C:/B", "remote")])
   end)
 
+  test.it("follows the seen times and Snoozes that the Sidebar saves", function()
+    local storage = require "core.storage"
+    local worker_pool = require "core.worker_pool"
+    local projects = {{path = "C:/saved", panes = {
+      {id = "a", terminal = {session = "saved-a", state = "running", bell = 20}},
+      {id = "b", terminal = {session = "saved-b", state = "running", bell = 10}}}}}
+    local function first() local item = numbered.target(projects, 1); return item and item.id end
+    local function wait_for(expected, message)
+      local deadline = system.get_time() + 30
+      while first() ~= expected and system.get_time() < deadline do
+        worker_pool.system():drain()
+        coroutine.yield(0.01)
+      end
+      test.equal(first(), expected, message)
+    end
+    local ok, err = pcall(function()
+      wait_for("a", "the newest bell did not come first")
+      test.ok(storage.save("sidebar", "seen", {["saved-a"] = 30}))
+      wait_for("b", "a saved seen time did not arrive")
+      test.ok(storage.save("sidebar", "snoozes", {["saved-b"] = os.time() + 3600}))
+      wait_for(nil, "a saved Snooze did not arrive")
+      storage.clear("sidebar", "seen")
+      wait_for("a", "a removed seen time stayed")
+    end)
+    storage.clear("sidebar", "seen")
+    storage.clear("sidebar", "snoozes")
+    test.ok(ok, err)
+  end)
+
   test.it("routes the numbered command to the newest pending Pane in another Project", function()
     local core = require "core"
     local command = require "core.command"

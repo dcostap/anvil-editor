@@ -279,7 +279,6 @@ function worker_pool:submit(spec)
     }
     if native_id then self.native_jobs[native_id] = job_id end
     self.diagnostics.submitted = self.diagnostics.submitted + 1
-    log_quiet("worker_pool %s submitted native job %d kind=%s native_id=%s", tostring(self.name), job_id, spec.kind, tostring(native_id))
     return handle
   end
 
@@ -339,7 +338,6 @@ function worker_pool:submit(spec)
   })
 
   self.diagnostics.submitted = self.diagnostics.submitted + 1
-  log_quiet("worker_pool %s submitted job %d kind=%s worker=%d", tostring(self.name), job_id, spec.kind, worker.id)
   return handle
 end
 
