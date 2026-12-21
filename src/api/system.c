@@ -1,5 +1,7 @@
 #include <SDL3/SDL.h>
+#ifndef ANVIL_HEADLESS
 #include <SDL3_image/SDL_image.h>
+#endif
 #include <assert.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -62,6 +64,23 @@
 #endif
 #endif
 
+#ifdef ANVIL_HEADLESS
+static int f_poll_event(lua_State *L) {
+  SDL_Event event;
+  while (SDL_PollEvent(&event)) {
+    if (event.type == SDL_EVENT_QUIT) {
+      lua_pushliteral(L, "quit");
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static int f_wait_event(lua_State *L) {
+  SDL_WaitEventTimeout(NULL, (Sint32)ceil(luaL_checknumber(L, 1) * 1000));
+  return 0;
+}
+#else
 #define dialogfinished_event_name "dialogfinished"
 
 static Uint32 last_event_window_id = 0;
@@ -956,6 +975,7 @@ static int f_show_fatal_error(lua_State *L) {
 
 
 // removes an empty directory
+#endif
 static int f_rmdir(lua_State *L) {
   lua_pushboolean(L, SDL_RemovePath(luaL_checkstring(L, 1)));
   if (!lua_toboolean(L, -1)) {
@@ -1845,6 +1865,7 @@ static int f_mkdir(lua_State *L) {
 }
 
 
+#ifndef ANVIL_HEADLESS
 static int f_get_clipboard(lua_State *L) {
   char *text = SDL_GetClipboardText();
   if (!text) { return 0; }
@@ -1969,6 +1990,7 @@ static int f_set_primary_selection(lua_State *L) {
 }
 
 
+#endif
 static int f_get_process_id(lua_State *L) {
 #ifdef _WIN32
   lua_pushinteger(L, GetCurrentProcessId());
@@ -2039,6 +2061,7 @@ static int f_get_time(lua_State *L) {
 
 // Bytes of this process's private memory in RAM, as Task Manager's Memory column shows them,
 // or nil where the platform does not tell.
+#ifndef ANVIL_HEADLESS
 static int f_get_private_memory(lua_State *L) {
   AnvilProcessMemory memory = anvil_memory_process();
   if (memory.available) {
@@ -2093,10 +2116,14 @@ static int f_await_shell_adoption(lua_State *L) {
 }
 
 
+#endif
 static int f_sleep(lua_State *L) {
   double n = luaL_checknumber(L, 1);
   anvil_lua_memory_sample(L, n >= 1);
   if (n < 0) n = 0;
+#ifdef ANVIL_HEADLESS
+  SDL_Delay(n * 1000);
+#else
   uint64_t start_ns = SDL_GetTicksNS();
   anvil_timing_note("sleep-begin", 0, (uint64_t)(n * 1000000), 0);
   SDL_Delay(n * 1000);
@@ -2110,10 +2137,12 @@ static int f_sleep(lua_State *L) {
     .ms_a = n * 1000.0,
     .ms_b = anvil_resize_diag_ticks_to_ms(start_ns, end_ns)
   });
+#endif
   return 0;
 }
 
 
+#ifndef ANVIL_HEADLESS
 /* Like sleep, but a hosted Project wakes early when the shell sends a resize or input. */
 static int f_idle(lua_State *L) {
   double n = luaL_checknumber(L, 1);
@@ -3310,6 +3339,7 @@ static int f_get_display_info(lua_State* L) {
 }
 
 
+#endif
 static int f_set_shutdown_log(lua_State *L) {
   const char *path = luaL_optstring(L, 1, NULL);
   if (!anvil_shutdown_diag_open(path)) {
@@ -3326,6 +3356,7 @@ static int f_log_shutdown(lua_State *L) {
   return 0;
 }
 
+#ifndef ANVIL_HEADLESS
 static int f_trash_files(lua_State *L) {
   luaL_checktype(L, 1, LUA_TTABLE);
   size_t count = lua_rawlen(L, 1);
@@ -3349,12 +3380,16 @@ static int f_trash_files(lua_State *L) {
   return 1;
 }
 
+#endif
 static const luaL_Reg lib[] = {
+#ifndef ANVIL_HEADLESS
   { "trash_files",           f_trash_files           },
+#endif
   { "set_shutdown_log",      f_set_shutdown_log      },
   { "log_shutdown",          f_log_shutdown          },
   { "poll_event",            f_poll_event            },
   { "wait_event",            f_wait_event            },
+#ifndef ANVIL_HEADLESS
   { "has_pending_events",    f_has_pending_events    },
   { "pending_event_count",   f_pending_event_count   },
   { "set_cursor",            f_set_cursor            },
@@ -3383,6 +3418,7 @@ static const luaL_Reg lib[] = {
   { "raise_window",          f_raise_window          },
   { "allow_process_foreground", f_allow_process_foreground },
   { "show_fatal_error",      f_show_fatal_error      },
+#endif
   { "rmdir",                 f_rmdir                 },
   { "chdir",                 f_chdir                 },
   { "getcwd",                f_getcwd                },
@@ -3391,16 +3427,19 @@ static const luaL_Reg lib[] = {
   { "list_dir_info",         f_list_dir_info         },
   { "absolute_path",         f_absolute_path         },
   { "get_file_info",         f_get_file_info         },
+#ifndef ANVIL_HEADLESS
   { "get_clipboard",         f_get_clipboard         },
   { "set_clipboard",         f_set_clipboard         },
   { "set_clipboard_image",   f_set_clipboard_image   },
   { "get_clipboard_data",    f_get_clipboard_data    },
   { "get_primary_selection", f_get_primary_selection },
   { "set_primary_selection", f_set_primary_selection },
+#endif
   { "get_process_id",        f_get_process_id        },
   { "get_process_creation_time", f_get_process_creation_time },
   { "process_state",         f_process_state         },
   { "get_time",              f_get_time              },
+#ifndef ANVIL_HEADLESS
   { "get_private_memory",    f_get_private_memory    },
   { "memory_stats",          anvil_lua_memory_stats   },
   { "timing_capture",        f_timing_capture        },
@@ -3456,7 +3495,9 @@ static const luaL_Reg lib[] = {
   { "request_terminal_quit", f_request_terminal_quit },
   { "terminal_quit_choice", f_terminal_quit_choice },
   { "test_surface_failure", f_test_surface_failure },
+#endif
   { "sleep",                 f_sleep                 },
+#ifndef ANVIL_HEADLESS
   { "idle",                  f_idle                  },
   { "exec",                  f_exec                  },
 #ifdef _WIN32
@@ -3474,22 +3515,26 @@ static const luaL_Reg lib[] = {
   { "get_fs_type",           f_get_fs_type           },
   { "text_input",            f_text_input            },
   { "setenv",                f_setenv                },
+#endif
   { "ftruncate",             f_ftruncate             },
   { "sync_file",             f_sync_file             },
   { "atomic_replace_file",   f_atomic_replace_file   },
   { "replace_file",          f_replace_file          },
   { "publish_new_file",      f_publish_new_file      },
   { "load_file",             f_load_file             },
+#ifndef ANVIL_HEADLESS
   { "get_display_info",      f_get_display_info      },
   { "open_file_dialog",      f_open_file_dialog      },
   { "save_file_dialog",      f_save_file_dialog      },
   { "open_directory_dialog", f_open_directory_dialog },
   { "get_sandbox",           f_get_sandbox           },
+#endif
   { NULL, NULL }
 };
 
 
 int luaopen_system(lua_State *L) {
+#ifndef ANVIL_HEADLESS
   if (!register_custom_event(dialogfinished_event_name, dialogfinished_callback)) {
     return luaL_error(L, "Unable to register custom dialogfinished event: %s", SDL_GetError());
   }
@@ -3520,6 +3565,7 @@ int luaopen_system(lua_State *L) {
   luaL_newmetatable(L, API_TYPE_NATIVE_PLUGIN);
   lua_pushcfunction(L, f_library_gc);
   lua_setfield(L, -2, "__gc");
+#endif
   luaL_newlib(L, lib);
   return 1;
 }

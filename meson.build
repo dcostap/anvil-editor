@@ -17,7 +17,9 @@ anvil_source_root = meson.current_source_dir()
 anvil_build_root = meson.current_build_dir()
 cc = meson.get_compiler('c')
 
-subdir('scripts/sync-subprojects')
+if not get_option('machine_only')
+    subdir('scripts/sync-subprojects')
+endif
 
 #===============================================================================
 # Enable static linking on windows
@@ -56,7 +58,7 @@ use_system_lua = get_option('use_system_lua')
 # If jit enabled search for luajit first to properly set project version
 #===============================================================================
 lua_jit_found = false
-if get_option('jit')
+if get_option('jit') and not get_option('machine_only')
     if not use_system_lua
         luajit_subproject = subproject(
             'luajit',
@@ -196,6 +198,11 @@ if not get_option('source-only')
     pcre2_dep = dependency('libpcre2-8', fallback: ['pcre2', 'libpcre2_8'],
         default_options: default_fallback_options + ['default_library=static', 'grep=false', 'test=false']
     )
+
+    if get_option('machine_only')
+        subdir('src/headless')
+        subdir_done()
+    endif
 
     if get_option('wrap_mode') == 'forcefallback'
         # FreeType's PNG support pulls libpng as a nested fallback. Pre-resolve

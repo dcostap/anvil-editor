@@ -4,6 +4,33 @@ See [Machines](../machines.md) for the design and remaining work. These notes de
 
 ## Machine server
 
+### Linux without a desktop
+
+Use the Linux-only target for `anvil serve` and `anvil machine`. It uses the same Machine protocol, authentication, TLS implementation, Lua services, and worker threads as the desktop. It does not initialize video or require a display. The default build still targets the editor.
+
+On Ubuntu 24.04, install `build-essential`, `cmake`, `git`, `meson`, `ninja-build`, `pkg-config`, `liblua5.4-dev`, `libpcre2-dev`, `libuchardet-dev`, and `ripgrep`. Run these commands from the checkout. Use a separate Linux build directory. Keep credentials and session state on the Linux filesystem, not a Windows mount.
+
+```sh
+meson setup build-linux-machine --prefix="$HOME/.local" --buildtype=release -Dmachine_only=true -Duse_system_lua=true
+meson test -C build-linux-machine linux-machine --print-errorlogs
+meson install -C build-linux-machine
+```
+
+Start the server as the Linux user who owns the Projects. To serve a fixed Project list, name each Project folder. Anvil listens on loopback. Keep the listener private. Full control lets the paired device run commands as that Linux user, even outside the listed Projects.
+
+```sh
+~/.local/bin/anvil serve --port 7690 "$HOME/projects/example"
+```
+
+In a second terminal, forward TCP on the tailnet and generate a one-time code. Use the Linux host's tailnet address and the code in **Pair a Machine**. Make a separate code for each Client. Do not use Funnel or publish the port on the internet.
+
+```sh
+tailscale serve --bg --tcp 7690 tcp://localhost:7690
+~/.local/bin/anvil machine code full
+```
+
+### Shared behavior
+
 `anvil serve [<project>...]` is the Machine server from [Machines](../machines.md). It runs Anvil's Lua (`core.serve`) without a window. It does not forward its launch to a running editor.
 
 The shell starts `anvil serve --owner <shell pid>` at startup. That server ends within 1 second after its shell ends. One server runs for each user folder: a server keeps `USERDIR/machine/server.lock` open (`machine.claim`).

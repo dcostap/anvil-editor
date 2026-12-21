@@ -1,5 +1,6 @@
 #include <SDL3_net/SDL_net.h>
 #include <stdbool.h>
+#include <stdlib.h>
 
 #include <lua.h>
 #include <lauxlib.h>

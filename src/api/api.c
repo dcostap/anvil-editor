@@ -65,6 +65,7 @@ int luaopen_sql_server_native(lua_State *L);
   #define LUA53_COMPATIBILITY
 #endif
 
+#ifndef ANVIL_HEADLESS
 static void preload_treesitter(lua_State *L) {
   lua_getglobal(L, "package");
   if (!lua_istable(L, -1)) {
@@ -79,26 +80,31 @@ static void preload_treesitter(lua_State *L) {
   lua_pop(L, 2);
 }
 
+#endif
 static const luaL_Reg libs[] = {
   { "system",     luaopen_system     },
+#ifndef ANVIL_HEADLESS
   { "renderer",   luaopen_renderer   },
   { "renwindow",  luaopen_renwindow  },
-  { "regex",      luaopen_regex      },
   { "line_search", luaopen_line_search },
+#endif
+  { "regex",      luaopen_regex      },
   { "process",    luaopen_process    },
   { "thread",     luaopen_thread     },
   { "dirmonitor", luaopen_dirmonitor },
   { "utf8extra",  luaopen_utf8extra  },
   { "encoding",   luaopen_encoding   },
+  { "fuzzy",      luaopen_fuzzy      },
+#ifndef ANVIL_HEADLESS
   { "shmem",      luaopen_shmem      },
   { "diff",       luaopen_diff       },
   { "canvas",     luaopen_canvas     },
   { "tokenizer",  luaopen_tokenizer  },
-  { "fuzzy",      luaopen_fuzzy      },
   { "layout_rows", luaopen_layout_rows },
   { "worker_pool_native", luaopen_worker_pool_native },
   { "keyboard",   luaopen_keyboard   },
   { "sql_server_native", luaopen_sql_server_native },
+#endif
   LUA_TERMINAL
   LUA_NET
   LUA_REPL
@@ -115,5 +121,7 @@ void api_load_libs(lua_State *L) {
     luaL_requiref(L, libs[i].name, libs[i].func, 1);
     lua_pop(L, 1);
   }
+#ifndef ANVIL_HEADLESS
   preload_treesitter(L);
+#endif
 }

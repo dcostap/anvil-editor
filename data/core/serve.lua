@@ -13,7 +13,8 @@ local net = require "net"
 local core = {threads = {}, background_threads = 0}
 package.loaded.core = core
 local PROTOCOL = 1
-local FEATURES = {"projects.list", "files.list", "files.changes", "files.stat", "files.list_dir", "files.mkdir", "files.move", "files.copy", "files.delete", "search.start", "search.read", "search.cancel", "files.read", "files.write", "files.save_result", "files.put_temp", "clipboard.set", "pairing.start", "devices.list", "devices.revoke", "sharing.get", "sharing.set"}
+local FEATURES = {"projects.list", "files.list", "files.changes", "files.stat", "files.list_dir", "files.mkdir", "files.move", "files.copy", "files.delete", "search.start", "search.read", "search.cancel", "files.read", "files.write", "files.save_result", "files.put_temp", "pairing.start", "devices.list", "devices.revoke", "sharing.get", "sharing.set"}
+if system.set_clipboard then FEATURES[#FEATURES + 1] = "clipboard.set" end
 -- Terminal hosts use ConPTY, so only a Windows Machine has Terminal Sessions.
 local SERVICES = {"core.serve_files", "core.serve_search", "core.serve_layout", "core.serve_external", "core.serve_ports",
   "core.serve_exec"}
@@ -866,7 +867,7 @@ local function handle(client, id, body, bytes)
   if request.method == "files.write" then return write_file_request(client, id, params, bytes) end
   if request.method == "files.save_result" then return save_result(client, id, params) end
   if request.method == "files.put_temp" then return put_temp(client, id, params, bytes) end
-  if request.method == "clipboard.set" then return set_clipboard(client, id, bytes) end
+  if request.method == "clipboard.set" and system.set_clipboard then return set_clipboard(client, id, bytes) end
   if request.method == "pairing.start" then return start_pairing(client, id, params) end
   if request.method == "devices.list" then return list_devices(client, id) end
   if request.method == "devices.revoke" then return revoke_device(client, id, params) end
