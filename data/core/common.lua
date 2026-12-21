@@ -373,6 +373,18 @@ end
 -- or nil for other folders. `root` is the folder of relative paths, because this process's folder is not on
 -- the Machine.
 common.machine_listing = nil
+common.posix_machine = false
+
+-- A Linux Project keeps its absolute paths in the Machine's spelling. Windows drive and UNC
+-- paths still name local state. UI code may have joined a relative name with PATHSEP.
+function common.posix_machine_path(path)
+  return common.posix_machine and path:sub(1, 1) == "/" and path:sub(2, 2) ~= "/"
+end
+
+function common.folder_prefix(path)
+  local sep = common.posix_machine_path(path) and "/" or PATHSEP
+  return path:sub(-1) == sep and path or path .. sep
+end
 
 local function list_dir_info_path_variants(path, limit, entry_type, name_prefix)
   local machine_entries = common.machine_listing and common.machine_listing.list(path)
@@ -754,6 +766,7 @@ end
 ---@param path string
 ---@return string
 function common.basename(path)
+  if common.posix_machine_path(path) then return path:match("[^/\\]+$") or path end
   -- a path should never end by / or \ except if it is '/' (unix root) or
   -- 'X:\' (windows drive)
   return path:match("[^"..PATHSEP.."]+$") or path
@@ -765,6 +778,7 @@ end
 ---@param path string
 ---@return string|nil
 function common.dirname(path)
+  if common.posix_machine_path(path) then return path:match("(.+)[/\\][^/\\]+$") or path ~= "/" and "/" or nil end
   local dirname = path:match("(.+)["..PATHSEP.."][^"..PATHSEP.."]+$")
   if not dirname and PLATFORM ~= "Windows" and path:sub(1, 1) == PATHSEP then
     return PATHSEP
@@ -890,10 +904,11 @@ end
 
 local function split_on_slash(s, sep_pattern)
   local t = {}
-  if s:match("^["..PATHSEP.."]") then
+  local sep = sep_pattern or PATHSEP
+  if s:match("^["..sep.."]") then
     t[#t + 1] = ""
   end
-  for fragment in string.gmatch(s, "([^"..PATHSEP.."]+)") do
+  for fragment in string.gmatch(s, "([^"..sep.."]+)") do
     t[#t + 1] = fragment
   end
   return t
@@ -943,7 +958,10 @@ function common.normalize_path(filename)
   if not filename then return end
   local volume
   local volume_type
-  if PATHSEP == '\\' then
+  local sep = PATHSEP
+  if common.posix_machine_path(filename) then
+    sep, volume, filename = "/", "/", filename:sub(2):gsub("\\", "/")
+  elseif PATHSEP == '\\' then
     -- Most indexed paths already have canonical components. Avoid splitting
     -- and rebuilding those paths for every file and every consumer.
     if is_plain_drive_path(filename) then
@@ -973,7 +991,7 @@ function common.normalize_path(filename)
       volume, filename = "/", relpath
     end
   end
-  local parts = split_on_slash(filename, PATHSEP)
+  local parts = split_on_slash(filename, sep)
   local accu = {}
   for _, part in ipairs(parts) do
     if part == '..' then
@@ -988,7 +1006,7 @@ function common.normalize_path(filename)
       table.insert(accu, part)
     end
   end
-  local npath = table.concat(accu, PATHSEP)
+  local npath = table.concat(accu, sep)
   if volume_type == "unc" then
     return npath == "" and volume or (volume .. PATHSEP .. npath)
   end
@@ -1003,6 +1021,8 @@ local function compute_path_compare_key(filename)
   if PATHSEP == '\\' and is_plain_drive_path(filename) then
     return filename:lower()
   end
+  if filename:match("^anvil%-machine://%x+//") then return filename end
+  if common.posix_machine_path(filename) then return common.normalize_path(filename) end
   local raw =filename:gsub('[/\\]', '\\')
   local raw_trimmed = raw:gsub('\\+$', '')
   local is_unc_root = false
@@ -1026,10 +1046,17 @@ local function compute_path_compare_key(filename)
   return filename ~= "" and filename or PATHSEP
 end
 
--- Views compute keys for every visible row on every frame, and a key depends
--- only on its string. The cache restarts when it fills.
+-- Views compute keys for every visible row on every frame. A single leading slash has a
+-- different meaning in a Linux Project, so discard the cache when switching conventions.
 local compare_keys, compare_key_count = {}, 0
 local MAX_COMPARE_KEYS = 16384
+
+function common.set_machine_listing(listing)
+  local root = listing and listing.root
+  local posix = PLATFORM == "Windows" and root ~= nil and root:sub(1, 1) == "/" and root:sub(2, 2) ~= "/"
+  if posix ~= common.posix_machine then compare_keys, compare_key_count = {}, 0 end
+  common.machine_listing, common.posix_machine = listing, posix
+end
 
 ---Returns a normalized key for comparing path identity.
 ---
@@ -1067,6 +1094,7 @@ end
 ---@return boolean? true when the path is absolute, nil otherwise
 function common.is_absolute_path(path)
   if PLATFORM == "Windows" then
+    if common.posix_machine_path(path) then return true end
     return (path:match("^(%a):[/\\]") or path:match("^[/\\][/\\]")) and true or nil
   end
   return path:sub(1, 1) == PATHSEP and true or nil
@@ -1081,10 +1109,7 @@ function common.path_belongs_to(filename, path)
   local filename_key = common.path_compare_key(filename)
   local path_key = common.path_compare_key(path)
   if not filename_key or not path_key or filename_key == "" or path_key == "" or filename_key == path_key then return false end
-  local prefix = path_key
-  if prefix:sub(-1) ~= PATHSEP then
-    prefix = prefix .. PATHSEP
-  end
+  local prefix = common.folder_prefix(path_key)
   return filename_key:find(prefix, 1, true) == 1
 end
 
@@ -1101,26 +1126,32 @@ end
 ---@param dir string The input path.
 ---@return string
 function common.relative_path(ref_dir, dir)
+  local posix = common.posix_machine_path(ref_dir)
+  if posix then
+    if not common.posix_machine_path(dir) then return dir end
+    ref_dir, dir = ref_dir:gsub("\\", "/"), dir:gsub("\\", "/")
+  end
   local drive_pattern = "^(%a):\\"
   local drive, ref_drive = dir:match(drive_pattern), ref_dir:match(drive_pattern)
   if drive and ref_drive and not path_part_equals(drive, ref_drive) then
     -- Windows, different drives, system.absolute_path fails for C:\..\D:\
     return dir
   end
-  local ref_ls = split_on_slash(ref_dir)
-  local dir_ls = split_on_slash(dir)
+  local sep = posix and "/" or PATHSEP
+  local ref_ls = split_on_slash(ref_dir, sep)
+  local dir_ls = split_on_slash(dir, sep)
   local i = 1
   while i <= #ref_ls do
-    if not path_part_equals(dir_ls[i], ref_ls[i]) then
+    if dir_ls[i] ~= ref_ls[i] and (posix or not path_part_equals(dir_ls[i], ref_ls[i])) then
       break
     end
     i = i + 1
   end
   local ups = ""
   for k = i, #ref_ls do
-    ups = ups .. ".." .. PATHSEP
+    ups = ups .. ".." .. sep
   end
-  local rel_path = ups .. table.concat(dir_ls, PATHSEP, i)
+  local rel_path = ups .. table.concat(dir_ls, sep, i)
   return rel_path ~= "" and rel_path or "."
 end
 

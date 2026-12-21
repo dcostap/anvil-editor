@@ -1,18 +1,18 @@
 #include "api/api.h"
 #include "custom_events.h"
+#include "terminal.h"
 #include <SDL3/SDL.h>
 #include <signal.h>
 #include <string.h>
 #include <unistd.h>
 #include <limits.h>
-#include <sys/stat.h>
 
 int main(int argc, char **argv) {
+  if (argc > 1 && !strcmp(argv[1], "--terminal-session")) return linux_terminal_main(argc, argv);
   if (argc < 2 || (strcmp(argv[1], "serve") && strcmp(argv[1], "machine"))) {
     fprintf(stderr, "Usage: anvil serve [--port PORT] [PROJECT ...] | anvil machine ...\n");
     return 1;
   }
-  umask(0077);
   signal(SIGPIPE, SIG_IGN);
   char path[PATH_MAX];
   ssize_t n = readlink("/proc/self/exe", path, sizeof(path));

@@ -25,6 +25,9 @@ int luaopen_sql_server_native(lua_State *L);
   int luaopen_terminal_native(lua_State *L);
   int luaopen_terminal_link(lua_State *L);
   #define LUA_TERMINAL { "terminal_native", luaopen_terminal_native }, { "terminal_link", luaopen_terminal_link },
+#elif defined(ANVIL_HEADLESS)
+  int luaopen_linux_terminal(lua_State *L);
+  #define LUA_TERMINAL { "linux_terminal", luaopen_linux_terminal },
 #else
   #define LUA_TERMINAL
 #endif

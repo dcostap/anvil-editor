@@ -106,6 +106,7 @@ test("interactive Pi connects, receives each task once, and reports completion o
     await handlers.get("agent_settled")({ aborted: false }, ctx);
     await until(() => latest.tasks?.some(t => t.id === "task-a" && t.status === "completed"));
     assert.equal(latest.tasks.find(t => t.id === "task-a").result, "Looks good");
+    assert.equal(latest.outcome, "done");
     assert.equal(sent.length, 2, "A repeated command must not send the message twice");
     idle = false; // The user has started a separate turn.
     commands = [{id: "steer-a", action: "send", text: "Use this constraint", from: "other-terminal",
@@ -130,6 +131,7 @@ test("interactive Pi connects, receives each task once, and reports completion o
     idle = true;
     await handlers.get("agent_settled")({aborted: true}, ctx);
     await until(() => latest.tasks?.some(t => t.id === "task-b" && t.status === "interrupted"));
+    assert.equal(latest.outcome, undefined);
     await handlers.get("session_shutdown")({ reason: "reload" }, ctx);
     assert.equal(footerLabel, undefined);
     commands = [{ id: "task-a", action: "send", text: "Review this change" },
@@ -572,7 +574,8 @@ test("Pi lists its models, switches model and thinking for Anvil, and shares ima
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   // The phone uploads a photo to the Machine's paste folder and names it on its own line.
-  const pastes = path.join(process.env.TEMP || process.env.TMP || process.env.TMPDIR || "/tmp", "anvil-pastes", "pi-control-test");
+  const pasteRoot = process.platform === "linux" ? path.join(dir, "machine") : process.env.TEMP || process.env.TMP || process.env.TMPDIR || "/tmp";
+  const pastes = path.join(pasteRoot, "anvil-pastes", "pi-control-test");
   const photo = path.join(pastes, "photo.png"), elsewhere = path.join(dir, "other.png"), cut = path.join(pastes, "cut.png");
   try {
     await fs.mkdir(pastes, {recursive: true});

@@ -20,7 +20,7 @@ local function checked(server, root, value, previous)
       return {pane = n.pane, file = common.relative_path(root, path)}
     elseif n.terminal then
       if type(n.terminal) ~= "string" or #n.terminal ~= 32 or not n.terminal:match("^%x+$") then return end
-      if PLATFORM ~= "Windows" or not require("core.serve_terminal").belongs_to(n.terminal, root) then return end
+      if not server.sessions_by_project or not require("core.serve_terminal").belongs_to(n.terminal, root) then return end
       count = count + 1
       return {pane = n.pane, terminal = n.terminal}
     elseif (n.axis == "x" or n.axis == "y") and type(n.ratio) == "number" and n.ratio > 0 and n.ratio < 1 then

@@ -309,7 +309,7 @@ local function resolve_abs(path)
   local exact = false
   for i, entry in ipairs(entries) do
     local parent_key = merged_entries_cache_keys[i]
-    local prefix = parent_key:sub(-1) == PATHSEP and parent_key or parent_key .. PATHSEP
+    local prefix = common.folder_prefix(parent_key)
     if key == parent_key or key:sub(1, #prefix) == prefix then
       local len = #parent_key
       if len > best_len then
@@ -322,9 +322,7 @@ local function resolve_abs(path)
   if best then
     if exact then return best, "" end
     -- Both paths are absolute and normalized. The match already checked the boundary.
-    local offset = #best.path + 1
-    if path:sub(offset, offset) == PATHSEP then offset = offset + 1 end
-    return best, path:sub(offset)
+    return best, path:sub(#common.folder_prefix(best.path) + 1)
   end
 end
 

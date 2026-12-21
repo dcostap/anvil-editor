@@ -23,7 +23,17 @@ net = subproject('sdl3_net', default_options: static_options)
 deps = [lua_dep, libm, pcre2_dep, dependency('uchardet'), sdl, net.get_variable('sdl3_net_dep'),
         tls.get_variable('mbedtls_dep'), tls.get_variable('mbedx509_dep'), tls.get_variable('tfpsacrypto_dep'),
         subproject('qrcodegen').get_variable('qr_dep')]
+vt = get_option('ghostty_prefix')
+# Keep Zig's weak libc stubs out of the server's executable.
+if vt != ''
+    deps += declare_dependency(compile_args: ['-I' + vt / 'include'],
+        dependencies: cc.find_library('ghostty-vt', dirs: vt / 'lib', static: false))
+    install_data(vt / 'lib/libghostty-vt.so.1', install_dir: 'lib/anvil', follow_symlinks: true)
+else
+    deps += dependency('libghostty-vt', version: '>=1.0.2')
+endif
 anvil = executable('anvil',
+    'terminal.c', '../api/terminal_linux.c',
     'main.c', '../api/api.c', '../api/system.c', '../api/utf8.c', '../api/encoding.c', '../shutdown_diagnostics.c',
     '../api/process.c', '../api/thread.c', '../api/channel.c', '../api/memory_stats.c', '../memory_stats.c',
     '../api/dirmonitor.c', '../api/dirmonitor/inotify.c', '../custom_events.c', '../arena_allocator.c',
@@ -31,8 +41,8 @@ anvil = executable('anvil',
     '../api/net.c', '../api/machine.c', '../machine_frame.c', '../machine_tls.c', '../tcp_listeners.c',
     include_directories: '..', dependencies: deps,
     c_args: anvil_cargs + ['-DANVIL_HEADLESS', '-DANVIL_NET', '-DDIRMONITOR_INOTIFY', '-DANVIL_SDL_PROCESS_JOB'],
-    install: true)
+    build_rpath: vt != '' ? vt / 'lib' : '', install_rpath: '$ORIGIN/../lib/anvil', install: true)
 install_subdir('../../data/core', install_dir: 'share/anvil')
 install_subdir('../../data/tools/agent-sessions', install_dir: 'share/anvil/tools')
 run_command('ln', '-sfn', anvil_source_root / 'data', meson.current_build_dir() / 'data', check: true)
-test('linux-machine', find_program('python3'), args: [files('../../tests/linux_machine.py'), anvil], timeout: 90)
+test('linux-machine', find_program('python3'), args: [files('../../tests/fixtures/linux_machine.py'), anvil], timeout: 90)

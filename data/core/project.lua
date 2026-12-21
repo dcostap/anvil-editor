@@ -32,6 +32,8 @@ function Project:absolute_path(filename)
   elseif not self or not self.path then
     local cwd = system.absolute_path(".")
     return cwd .. PATHSEP .. common.normalize_path(filename)
+  elseif common.posix_machine_path(self.path) then
+    return common.normalize_path(common.folder_prefix(self.path) .. filename)
   else
     return self.path .. PATHSEP .. filename
   end

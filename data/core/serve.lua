@@ -15,7 +15,7 @@ package.loaded.core = core
 local PROTOCOL = 1
 local FEATURES = {"projects.list", "files.list", "files.changes", "files.stat", "files.list_dir", "files.mkdir", "files.move", "files.copy", "files.delete", "search.start", "search.read", "search.cancel", "files.read", "files.write", "files.save_result", "files.put_temp", "pairing.start", "devices.list", "devices.revoke", "sharing.get", "sharing.set"}
 if system.set_clipboard then FEATURES[#FEATURES + 1] = "clipboard.set" end
--- Terminal hosts use ConPTY, so only a Windows Machine has Terminal Sessions.
+local linux_terminal = package.loaded.linux_terminal
 local SERVICES = {"core.serve_files", "core.serve_search", "core.serve_layout", "core.serve_external", "core.serve_ports",
   "core.serve_exec"}
 FEATURES[#FEATURES + 1] = "projects.paths"
@@ -36,15 +36,20 @@ end
 for _, name in ipairs({"ports.open", "ports.read", "ports.write", "ports.close"}) do
   FEATURES[#FEATURES + 1] = name
 end
-if PLATFORM == "Windows" then
+if PLATFORM == "Windows" or linux_terminal then
   SERVICES[#SERVICES + 1] = "core.serve_terminal"
   for _, name in ipairs({"terminal.list", "terminal.attach", "terminal.read", "terminal.write", "terminal.detach",
-      "terminal.start", "pi.new", "pi.start", "terminal.revive", "terminal.snooze", "terminal.close", "pi.models", "pi.configure", "pi.image", "pi.compact",
-      "projects.fold"}) do
+      "terminal.start", "pi.new", "terminal.close", "pi.models", "pi.configure", "pi.image", "pi.compact"}) do
     FEATURES[#FEATURES + 1] = name
   end
+  if not linux_terminal then
+    for _, name in ipairs({"pi.start", "terminal.revive", "terminal.snooze", "projects.fold", "editor.call"}) do
+      FEATURES[#FEATURES + 1] = name
+    end
+  end
   -- `terminal.list` accepts `known` and `wait`. Older servers list at once, so their Clients list on a timer.
-  FEATURES[#FEATURES + 1] = "terminal.list.wait"
+  -- Linux gets Pi status from the live control connection, not a change to the host record.
+  if not linux_terminal then FEATURES[#FEATURES + 1] = "terminal.list.wait" end
   FEATURES[#FEATURES + 1] = "pi.background"
 end
 local MAX_CLIENTS, MAX_REQUEST_JSON, MAX_FILE, HELLO_TIMEOUT = 32, 64 * 1024, 16 * 1024 * 1024, 10
@@ -60,8 +65,8 @@ local FULL_CONTROL = {["projects.add"] = true, ["files.transfer"] = true, ["layo
   ["exec.cancel"] = true, ["audio.attach"] = true, ["audio.transcribe"] = true, ["audio.speak"] = true, ["audio.cancel"] = true}
 -- Tailscale Serve and other forwarders need a port that stays the same across restarts.
 local DEFAULT_PORT, OWNER_CHECK_SECONDS = 7690, 1
-if PLATFORM == "Windows" then
-  FEATURES[#FEATURES + 1], FULL_CONTROL["editor.call"] = "editor.call", true
+if PLATFORM == "Windows" or linux_terminal then
+  FULL_CONTROL["editor.call"] = true
   for method in pairs(require("core.machine_agents").methods) do
     FEATURES[#FEATURES + 1], FULL_CONTROL[method] = method, true
   end
@@ -653,7 +658,10 @@ local function put_temp(client, id, params, bytes)
     return fail(client, id, "invalid_request", "The file needs a name")
   end
   if not bytes or #bytes == 0 then return fail(client, id, "invalid_request", "The file is empty") end
-  local root = (os.getenv("TEMP") or os.getenv("TMP") or os.getenv("TMPDIR") or "/tmp") .. PATHSEP .. "anvil-pastes"
+  -- On Linux /tmp is shared. Never walk or prune a predictable directory another user could own.
+  local root = linux_terminal and USERDIR .. "/machine/anvil-pastes"
+    or (os.getenv("TEMP") or os.getenv("TMP") or os.getenv("TMPDIR") or "/tmp") .. PATHSEP .. "anvil-pastes"
+  if linux_terminal then net.private_directory(root) end
   local now = os.time()
   for _, old in ipairs(system.list_dir(root) or {}) do
     local info = system.get_file_info(root .. PATHSEP .. old)
@@ -1053,6 +1061,7 @@ end
 
 function core.init()
   common.mkdirp(USERDIR)
+  if linux_terminal then net.private_directory(USERDIR .. "/logs") end
   core.session_log = require("core.session_log").start(USERDIR .. PATHSEP .. "logs")
   local first = 3
   while true do

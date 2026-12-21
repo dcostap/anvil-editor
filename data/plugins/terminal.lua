@@ -428,7 +428,7 @@ function TerminalView:new(options, wait_for_pane)
   self.launch_options = {
     cwd = self.host and fs.machine and machine_project.work_folder(self.project_key)
       or options.cwd or start_directory(options.cwd_mode or terminal_config.cwd_mode),
-    shell = options.shell or terminal_config.shell,
+    shell = options.shell or (not self.host and common.posix_machine and "") or terminal_config.shell,
   }
   self.session_id = options.session_id
   self.shared_id = options.shared_id

@@ -205,7 +205,7 @@ end
 
 -- True when `delete` with `trash` uses the Recycle Bin, so a user sees "Trash" and not "Delete".
 function file_ops.trashes(trash)
-  return trash and PLATFORM == "Windows" or false
+  return trash and PLATFORM == "Windows" and not common.posix_machine or false
 end
 
 return file_ops

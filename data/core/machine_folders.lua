@@ -84,7 +84,7 @@ function machine_folders.entry(path)
   local folder, name = common.dirname(path), common.basename(path)
   local listing = folder and listings[key(folder)]
   for _, item in ipairs(listing or {}) do
-    if common.path_equals(item.name, name) then return item end
+    if item.name == name or not common.posix_machine_path(path) and common.path_equals(item.name, name) then return item end
   end
 end
 

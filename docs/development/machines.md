@@ -8,15 +8,19 @@ See [Machines](../machines.md) for the design and remaining work. These notes de
 
 Use the Linux-only target for `anvil serve` and `anvil machine`. It uses the same Machine protocol, authentication, TLS implementation, Lua services, and worker threads as the desktop. It does not initialize video or require a display. The default build still targets the editor.
 
-On Ubuntu 24.04, install `build-essential`, `cmake`, `git`, `meson`, `ninja-build`, `pkg-config`, `liblua5.4-dev`, `libpcre2-dev`, `libuchardet-dev`, and `ripgrep`. Run these commands from the checkout. Use a separate Linux build directory. Keep credentials and session state on the Linux filesystem, not a Windows mount.
+The host launcher needs glibc 2.34 or later for `posix_spawn_file_actions_addclosefrom_np`. On Ubuntu 24.04, install `build-essential`, `cmake`, `git`, `meson`, `ninja-build`, `pkg-config`, `liblua5.4-dev`, `libpcre2-dev`, `libuchardet-dev`, and `ripgrep`. Use Zig 0.17.0 for the patched Ghostty subproject. Run these commands from the checkout. Use separate Linux build directories. Keep credentials and session state on the Linux filesystem, not a Windows mount.
 
 ```sh
-meson setup build-linux-machine --prefix="$HOME/.local" --buildtype=release -Dmachine_only=true -Duse_system_lua=true
+meson subprojects download ghostty
+zig build --build-file subprojects/ghostty/build.zig --prefix "$PWD/build-linux-vt" -Demit-lib-vt=true -Dsimd=false -Doptimize=ReleaseFast -Dcpu=baseline
+meson setup build-linux-machine --prefix="$HOME/.local" --buildtype=release -Dmachine_only=true -Duse_system_lua=true -Dghostty_prefix="$PWD/build-linux-vt"
 meson test -C build-linux-machine linux-machine --print-errorlogs
 meson install -C build-linux-machine
 ```
 
-Start the server as the Linux user who owns the Projects. To serve a fixed Project list, name each Project folder. Anvil listens on loopback. Keep the listener private. Full control lets the paired device run commands as that Linux user, even outside the listed Projects.
+Use the shared Ghostty library. With SIMD off, the static library can replace the server's `calloc` and `free` with weak stubs. The install copies the shared library into `lib/anvil`.
+
+Start the server as the Linux user who owns the Projects. Install Node and Pi on that user's `PATH`. Run `pi` once to sign in on Linux. To serve a fixed Project list, name each Project folder. Anvil listens on loopback. Keep the listener private. Full control lets the paired device run commands as that Linux user, even outside the listed Projects.
 
 ```sh
 ~/.local/bin/anvil serve --port 7690 "$HOME/projects/example"
@@ -28,6 +32,46 @@ In a second terminal, forward TCP on the tailnet and generate a one-time code. U
 tailscale serve --bg --tcp 7690 tcp://localhost:7690
 ~/.local/bin/anvil machine code full
 ```
+
+Each Linux Terminal Session has its own process, PTY and Ghostty screen. Disconnecting all Clients or restarting `anvil serve` leaves the host and shell running. The server rediscovers them through private records in `USERDIR/terminal-sessions`. It checks the boot ID, process start time and local socket peer. Choose Detach to keep work running. **End and Close are permanent on Linux.** Rebooting Linux, stopping WSL, or killing the host also ends the session. There is no revival from disk. `terminal.close` refuses while a Client is attached.
+
+Linux `pi.new` starts `pi` directly in the Project without a Window. The control connection supplies live status and time-stamped outcomes for `terminal.list` and `projects.list`, including Android Follow. Linux does not offer desktop operations, Snooze, `clipboard.set` or `pi.start` for another Machine's Project. `terminal.start` accepts an executable name or path, not a command line. An empty name uses `$SHELL` or `/bin/bash`. The Windows Client uses this default instead of its local shell preference. Linux does not have a Recycle Bin service: the File Tree says Delete and the server refuses a request for Trash.
+
+In a Linux Project, the Windows Client keeps absolute paths case-sensitive and uses `/` for the Machine. Drive and UNC paths still use Windows rules. Linux filenames containing a literal backslash are unsupported on the Windows Client. Project and folder listings omit them because the Client would treat the backslash as a separator.
+
+#### Run as a systemd user service
+
+Stop the foreground server first. Save this as `~/.config/systemd/user/anvil-machine.service`. Adjust the Project paths and `PATH` for the installed `node` and `pi`. The service does not read interactive shell startup files.
+
+```ini
+[Unit]
+Description=Anvil Machine
+
+[Service]
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.local/bin/anvil serve --port 7690 %h/projects/example
+Restart=on-failure
+KillMode=process
+
+[Install]
+WantedBy=default.target
+```
+
+`KillMode=process` is deliberate. The default kills all Terminal hosts in the service's control group, even though each has its own POSIX session. With this setting, stopping the service stops access but does **not** end shells or agents. Close those first if needed.
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now anvil-machine
+systemctl --user status anvil-machine
+```
+
+For startup at boot and operation after logout, enable lingering for the Linux account with `loginctl enable-linger "$USER"` if permitted. This does not start WSL at Windows boot or keep a stopped distribution running.
+
+#### Checks
+
+`linux-machine` pairs temporary devices, exercises file permissions and reconnects to a live Bash. Set `ANVIL_TEST_PI=1` with `node` and `pi` on `PATH` to also start a real Pi, restart the server, authenticate the saved device and check the same conversation and transcript. It uses a temporary home without credentials. Test the installed package and a temporary systemd unit with `ANVIL_TEST_PI=1 python3 tests/fixtures/linux_machine.py "$HOME/.local/bin/anvil" --systemd`.
+
+To run the Windows client against an installed build in WSL Ubuntu, set `ANVIL_TEST_WSL_MACHINE` to the Linux executable and `ANVIL_TEST_WSL_TOOLS` to the Linux folder containing `pi` and `node`. In Git Bash export `MSYS2_ENV_CONV_EXCL='ANVIL_TEST_WSL_MACHINE;ANVIL_TEST_WSL_TOOLS'` and run `runtime/machine_linux.lua`. This opens case-distinct Buffers, expands and edits a nested File Tree, runs commands through the native Terminal, replaces the server process group, checks the restored screen and shell state, and starts and closes Pi.
 
 ### Shared behavior
 
@@ -129,7 +173,7 @@ Otherwise it sends a `conflict` error with the current `version` and bytes. Requ
 
 A write can carry a `save` ID. `files.save_result {save}` gives the version that the save wrote. The server keeps the last 1024 results in memory, so a restarted server answers `unknown_save`.
 
-`files.put_temp {name}` writes the request's bytes to a new file `name` in a new folder under the Machine's `TEMP/anvil-pastes`, and gives its `path`. It needs Full control. Each call removes folders older than seven days. A remote Terminal uses it for pasted images and dropped files. Run `ui/machine_terminal.lua` after changes.
+`files.put_temp {name}` writes the request's bytes to a new file `name` in a new folder under `TEMP/anvil-pastes` on Windows or the private `USERDIR/machine/anvil-pastes` on Linux, and gives its `path`. It needs Full control. Each call removes folders older than seven days. A remote Terminal uses it for pasted images and dropped files. Run `ui/machine_terminal.lua` and `node --test tests/pi-control.test.cjs` after changes.
 
 An error reply is `{"error": {"code": ..., "message": ...}}`. The server ignores unknown fields. The server polls its sockets.
 
@@ -336,7 +380,7 @@ A rename moves the record to the new name.
 
 ### Remote Terminals
 
-On Windows, the server has a Terminal service (`core.serve_terminal`). `terminal.list {project, known, wait}` gives the running Terminal Sessions of a Project, newest first, with the record fields that the Sidebar shows, and the list's `revision`. A session with a `.closed` marker is not listed. Each session also has its `agent_name`, and `snoozed_until` while the Sidebar's saved Snooze time is in the future.
+Windows and headless Linux share the Terminal service (`core.serve_terminal`). `terminal.list {project, known, wait}` gives the running Terminal Sessions of a Project, newest first, with the record fields that the Sidebar shows, and the list's `revision`. A session with a `.closed` marker is not listed. Each session also has its `agent_name`, and `snoozed_until` while the Sidebar's saved Snooze time is in the future.
 
 With the `terminal.revive` feature, `projects.list {sessions: true, deferred: true}` also lists saved sessions whose hosts ended. These have `deferred: true`, their title, activity, Agent Name, available Pi identity and any current Snooze, but no stale command or Agent Status. Listing never starts a host. Closed Panes stay excluded. `terminal.list` and the default Project list still report only live sessions.
 
@@ -389,7 +433,7 @@ An unfocused window runs only background threads, starting 5 seconds after its l
 Three methods act on the desktop's Panes. They need Full control and a Project that is open on the desktop. The server sends each one to that Project's editor tools through the control hub (`hub:editor_call`). Another Project gets `not_loaded` or `failed`.
 
 - `projects.fold {project, collapsed}` calls the `project` tool with `fold` or `unfold` in the Project's process. That process sends the fold to the Sidebar with `system.pane_request("sidebar", ...)`, as a Snooze does. A Project that no desktop Window shows fails with `not_loaded`.
-- `pi.new {project}` starts a Terminal in the Project folder with `terminal_start`, waits for it with `operation_read`, and types `pi`. The reply gives the new `terminal`. When no desktop Window shows the Project, the server asks the first open Window to load it without focus, with the `project` tool, and waits up to 20 seconds. Without an open Window, it fails with `not_loaded` and "Open Anvil on the desktop first".
+- `pi.new {project}` returns the new `terminal`. On Linux it starts Pi in a PTY without a desktop. On Windows it starts a Terminal in the Project folder with `terminal_start`, waits for it with `operation_read`, and types `pi`. When no desktop Window shows the Project, the Windows server asks the first open Window to load it without focus, with the `project` tool, and waits up to 20 seconds. Without an open Window, it fails with `not_loaded` and "Open Anvil on the desktop first".
 - `terminal.snooze {project, terminal, seconds}` snoozes the Terminal's Pane with the `snooze` tool, as the Sidebar does. Without `seconds`, it removes the Snooze.
 - `terminal.close {project, terminal}` closes the Terminal's View with the `terminal` tool. A busy session keeps the desktop's confirmation, and the reply's `status` is `confirmation_required`.
 

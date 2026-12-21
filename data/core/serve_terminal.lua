@@ -3,8 +3,9 @@
 -- host's framed records (`src/terminal_protocol.h`) in both directions. A View device attaches view-only.
 local core = require "core"
 local common = require "core.common"
-local terminal_native = require "terminal_native"
-local terminal_link = require "terminal_link"
+local linux = package.loaded.linux_terminal and require "core.linux_terminal"
+local terminal_native = linux or require "terminal_native"
+local terminal_link = linux or require "terminal_link"
 local agent_name = require "core.agent_name"
 local storage = require "core.storage"
 
@@ -16,6 +17,7 @@ local CHUNK, MAX_LINKS = 1024 * 1024, 32
 -- Returns the session's record, or nil.
 local function read_record(id)
   if type(id) ~= "string" or #id ~= 32 or id:find("[^0-9a-f]") then return end
+  if linux then return linux.read_record(id) end
   local text = terminal_native.read_session_record(id)
   local chunk = text and load(text, "=record", "t", {})
   local ok, record = pcall(chunk or function() end)
@@ -34,7 +36,7 @@ local function open_ids()
     if id then closed[id] = true end
   end
   for _, name in ipairs(names) do
-    local id = name:match("^(%x+)%.lua$")
+    local id = name:match(linux and "^(%x+)%.json$" or "^(%x+)%.lua$")
     if id and not closed[id] then ids[#ids + 1] = id end
   end
   return ids
@@ -90,7 +92,7 @@ function terminal.new(server)
     return record and (record.status == "running" or record.status == "exited")
       and common.path_equals(record.project_path, root) and not system.get_file_info(closed_marker(id))
   end
-  local agents, observe = require("core.serve_agents").new(server, live_record, open_ids, saved_session)
+  local agents, observe, agent_status = require("core.serve_agents").new(server, live_record, open_ids, saved_session)
 
   local function find_record(client, id, params)
     local record = read_record(params.id)
@@ -107,7 +109,8 @@ function terminal.new(server)
     if links[state.id] ~= state then return end
     links[state.id] = nil
     state.client.links = state.client.links - 1
-    state.link:close(state.started and not state.read)
+    local stop = state.started and not state.read
+    if linux then linux.close(state.link, stop) else state.link:close(stop) end
     local waiter = state.waiter
     state.waiter = nil
     if waiter then server.reply(state.client, waiter, {result = {done = true}}) end
@@ -164,7 +167,8 @@ function terminal.new(server)
           and terminal_link.host_alive(record.host_pid, record.host_creation_time) then
         session = {id = id}
         for _, field in ipairs(LISTED) do session[field] = record[field] end
-      elseif deferred and record and (record.status == "running" or record.status == "exited") then
+        if linux then agent_status(id, session) end
+      elseif deferred and not linux and record and (record.status == "running" or record.status == "exited") then
         -- No stale command, step or attention state. Pi can have a recovery report but no current status.
         session = {id = id, deferred = true, title = record.title, activity = record.activity,
           agent_app = record.agent_app or (record.recovery_agent or "") ~= "" and "pi" or nil,
@@ -406,7 +410,11 @@ function terminal.new(server)
 
   agents["terminal.list"], agents["terminal.attach"], agents["terminal.read"] = list, attach, read
   agents["terminal.write"], agents["terminal.detach"], agents["terminal.start"] = write, detach, start
-  agents["pi.start"] = start_pi
+  if linux then
+    linux.install(agents, server, observe, live_record)
+  else
+    agents["pi.start"] = start_pi
+  end
   return agents
 end
 

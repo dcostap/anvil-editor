@@ -496,12 +496,14 @@ internal fun FolderScreen(link: MachineLink, root: String, path: String, name: S
             dismissButton = { TextButton(onClick = { naming = null }) { Text("Cancel") } })
     }
     deleting?.let { entry ->
-        AlertDialog(onDismissRequest = { deleting = null }, title = { Text("Delete ${entry.name}?") },
+        val trash = link.separator == "\\"
+        AlertDialog(onDismissRequest = { deleting = null },
+            title = { Text(if (trash) "Delete ${entry.name}?" else "Permanently delete ${entry.name}?") },
             confirmButton = {
                 TextButton(onClick = {
                     deleting = null
                     change("Deleted ${entry.name}") {
-                        link.request("files.delete", JSONObject().put("paths", JSONArray().put(link.child(path, entry.name))).put("trash", true))
+                        link.request("files.delete", JSONObject().put("paths", JSONArray().put(link.child(path, entry.name))).put("trash", trash))
                     }
                 }) { Text("Delete", color = colors.error) }
             },

@@ -17,7 +17,8 @@ try { (() => {
   const script = runtime && process.argv[1] ? path.resolve(process.argv[1]) : null;
   if (runtime && !script) return;
   const name = (() => {
-    let dir = script ? path.dirname(script) : path.dirname(process.execPath);
+    // On Linux npm puts a symlink in bin, outside Pi's package.
+    let dir = script ? path.dirname(process.platform === "linux" ? fs.realpathSync(script) : script) : path.dirname(process.execPath);
     for (let depth = 0; depth < 4; depth++) {
       try { return JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8")).name; } catch {}
       const parent = path.dirname(dir);

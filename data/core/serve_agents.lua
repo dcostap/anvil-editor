@@ -460,6 +460,29 @@ function M.new(server, live_record, open_ids, saved_session)
     file:close()
     server.reply(client, id, {result = {size = #bytes}}, bytes)
   end
-  return methods, observe
+  -- Follow identifies an outcome by its state and Unix time. Pi's phase timestamps are milliseconds.
+  local steps = {waiting_model = "Waiting for the model", thinking = "Thinking", writing = "Writing",
+    preparing_tool = "Preparing a tool call", compacting = "Compacting"}
+  local function agent_status(id, session)
+    local item = registered[id]
+    local peer = item and item.control.peers[id]
+    if not peer or system.get_time() - peer.seen >= 10 then return end
+    session.agent_app = "pi"
+    session.agent_model = peer.model and peer.model.id
+    session.agent_state = peer.busy and "working" or peer.outcome or "idle"
+    session.busy = true
+    local activity = peer.activity
+    if not activity then return end
+    session.agent_since = math.floor(activity.since / 1000)
+    if activity.phase == "waiting_user" then
+      session.agent_state = "blocked"
+      session.agent_message = activity.prompt and activity.prompt.title
+    elseif peer.busy then
+      local tool = activity.tools[#activity.tools]
+      session.agent_step = tool and tool.name or steps[activity.phase]
+      session.agent_step_since = session.agent_since
+    end
+  end
+  return methods, observe, agent_status
 end
 return M

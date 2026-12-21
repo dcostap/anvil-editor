@@ -57,6 +57,19 @@ test.describe("Machine guard", function()
     file:close()
   end)
 
+  test.it("allows Windows switches but keeps Linux paths off the Client's disk", function(context)
+    if PLATFORM ~= "Windows" then return end
+    fs.use_machine(context.root .. PATHSEP .. "machine.json", { "/home/Test" })
+    refused(io.open, "/outside", "rb")
+    refused(process.start, { "cmd.exe", "/c", "type /home/Test/file" })
+    refused(process.start, { "cmd.exe" }, { cwd = "/outside" })
+    local proc = assert(process.start { "cmd.exe", "/d", "/s", "/c", "exit 0" })
+    test.equal(proc:wait(10000, .01), 0)
+    local guard = require "core.machine_guard"
+    guard.check_job("process_capture", { args = { "/d", "/build", "/" } })
+    refused(guard.check_job, "process_capture", { args = { "/home/Test/file" } })
+  end)
+
   test.it("owns the files of a Project at a drive root", function(context)
     local drive = PLATFORM == "Windows" and context.root:match("^%a:\\") or "/"
     fs.use_machine(context.root .. PATHSEP .. "machine.json", { drive })

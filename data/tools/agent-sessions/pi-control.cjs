@@ -30,7 +30,6 @@ const COMPACT_WITH_MODEL = "compaction:with-model";
 // An extension that tracks the account's usage limits sends them on Pi's event bus. See docs/agent-control.md.
 const USAGE_LIMITS = "subscription:usage";
 // The phone uploads files to the Machine's paste folder (`files.put_temp`) and names each one on its own line.
-const PASTES = path.join(process.env.TEMP || process.env.TMP || process.env.TMPDIR || "/tmp", "anvil-pastes");
 const IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp"};
 const IMAGE_EXTENSIONS = {"image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp"};
 // Pi drops an image that it cannot decode, such as a PNG or JPEG without its end. Such a file stays a path, so the model
@@ -41,12 +40,12 @@ function complete(data, type) {
   return true;
 }
 // A line that names a pasted image becomes an image in the message, when the model reads images. Other lines stay text.
-function withPastedImages(text, model) {
+function withPastedImages(text, model, pastes) {
   if (!model?.input?.includes("image")) return text;
   const images = [];
   const kept = text.split("\n").filter(line => {
     const file = line.trim();
-    const type = IMAGE_TYPES[path.extname(file).toLowerCase()], inside = path.relative(PASTES, file);
+    const type = IMAGE_TYPES[path.extname(file).toLowerCase()], inside = path.relative(pastes, file);
     if (!type || !path.isAbsolute(file) || !inside || inside.startsWith("..") || path.isAbsolute(inside)) return true;
     try {
       const data = fsSync.readFileSync(file);
@@ -219,6 +218,8 @@ module.exports = function (pi) {
   const hostDiscovery = path.join(path.dirname(report), "..", "machine", "agents", path.basename(discovery));
   // The phone reads images of the conversation from here, through the Machine server's `pi.image`.
   const images = path.join(path.dirname(report), "..", "machine", "images");
+  const pastes = process.platform === "linux" ? path.join(path.dirname(report), "..", "machine", "anvil-pastes")
+    : path.join(process.env.TEMP || process.env.TMP || process.env.TMPDIR || "/tmp", "anvil-pastes");
   const inspect = require("./pi-inspection.cjs")(pi, (entry, index, block) => {
     const extension = IMAGE_EXTENSIONS[block.mimeType];
     if (!extension || typeof block.data !== "string" || !ctx) return;
@@ -240,7 +241,7 @@ module.exports = function (pi) {
       renderResult: (result, options, theme, context) => agentResult(tool, result, options || {}, theme, context)};
   });
   let ctx, stopped = true, timer, controller, connection, inFlight;
-  let active, lastMessage;
+  let active, lastMessage, outcome;
   // Project Chat messages that Anvil has not acknowledged. `request` is the message that the current run answers.
   const chat = [];
   let request;
@@ -426,7 +427,7 @@ module.exports = function (pi) {
         const context = command.answer_time ? `In reply to your answer at ${new Date(command.answer_time * 1000).toISOString()}:\n\n` : "";
         const steering = !ctx.isIdle();
         if (!steering) starting = Date.now();
-        pi.sendUserMessage(withPastedImages(context + command.text, ctx.model), {deliverAs: "steer"});
+        pi.sendUserMessage(withPastedImages(context + command.text, ctx.model, pastes), {deliverAs: "steer"});
         request = command.id; // Project Chat posted this message itself.
         // A typed steer ends a tool's wait through Pi's input event. This message does not fire it.
         if (steering) pi.events.emit("anvil:agent-steer", undefined);
@@ -573,7 +574,7 @@ module.exports = function (pi) {
         body: JSON.stringify({ instance,
           wait: file === hostDiscovery && transcripts.size <= 1 || undefined, session: ctx.sessionManager.getSessionFile(), chat: posts?.slice(0, 16),
           model: ctx.model && { provider: ctx.model.provider, id: ctx.model.id },
-          thinking: pi.getThinkingLevel(), busy: busy(), mcp: Boolean(connection),
+          thinking: pi.getThinkingLevel(), busy: busy(), outcome, mcp: Boolean(connection),
           capabilities: {transcript: true, activity: true}, activity: inspect.activity(ctx),
           transcripts: [...transcripts.values()].slice(0, 1).map(({created, ...reply}) => reply),
           capacity: LIMIT - receipts.size, receipts: changed("receipt", [...receipts.values()].filter(r => !r.endpoint || r.endpoint === file)
@@ -687,6 +688,7 @@ module.exports = function (pi) {
     updateFooter();
   });
   pi.on("before_agent_start", event => {
+    outcome = undefined;
     starting = 0;
     if (stopped) return;
     const name = agentName ? ` Your Agent Name is ${agentName}. The user and other agents use it to name you.` : "";
@@ -710,9 +712,10 @@ module.exports = function (pi) {
   });
   pi.on("agent_settled", event => {
     request = null;
+    outcome = event.aborted ? undefined : lastMessage?.stopReason === "error" ? "error" : "done";
     for (const r of receipts.values()) if (r.status === "awaiting_reply") r.status = "accepted";
     if (active) {
-      active.status = event.aborted ? "interrupted" : lastMessage?.stopReason === "error" ? "failed" : "completed";
+      active.status = event.aborted ? "interrupted" : outcome === "error" ? "failed" : "completed";
       const text = textOf(lastMessage?.content);
       const bytes = Buffer.from(text, "utf8");
       active.result = bytes.length <= 8192 ? text : bytes.subarray(0, 8190).toString("utf8");

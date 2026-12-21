@@ -1,11 +1,12 @@
 local Object = require "core.object"
+local common = require "core.common"
 
 local BufferRegistry = Object:extend()
 
 local function file_key(path)
   if type(path) ~= "string" or path == "" then return nil end
   path = path:gsub("\\", "/"):gsub("/+", "/")
-  if PLATFORM == "Windows" then path = path:lower() end
+  if PLATFORM == "Windows" and not common.posix_machine_path(path) then path = path:lower() end
   return "file:" .. path
 end
 

@@ -5,6 +5,7 @@
 -- A root can hold this PC's own folders, such as a Project at `C:\` or at the home folder. The guard
 -- does not refuse paths in those folders, so the Client keeps its state there. They are still Machine
 -- files for `owns`. This guard stops mistakes. It is not a security boundary.
+local common = require "core.common"
 local machine_guard = {}
 
 local windows = PLATFORM == "Windows"
@@ -21,8 +22,10 @@ local restore = {}
 
 -- Returns the path in one spelling for comparison, or nil for a relative path.
 local function normalize(path)
-  local prefix, rest
-  if windows then
+  local prefix, rest, pattern, separator = nil, nil, part_pattern, sep
+  if common.posix_machine_path(path) then
+    prefix, rest, pattern, separator = "/", path:sub(2), "[^/\\]+", "/"
+  elseif windows then
     path = path:gsub("^\\\\%?\\", ""):gsub("/", "\\"):lower()
     prefix, rest = path:match("^(%a:\\)(.*)$")
     if not prefix then prefix, rest = path:match("^(\\\\)(.*)$") end
@@ -31,24 +34,19 @@ local function normalize(path)
   end
   if not prefix then return nil end
   local parts = {}
-  for part in rest:gmatch(part_pattern) do
+  for part in rest:gmatch(pattern) do
     if part == ".." then
       parts[#parts] = nil
     elseif part ~= "." then
       parts[#parts + 1] = part
     end
   end
-  return prefix .. table.concat(parts, sep)
-end
-
--- A drive root, such as `d:\`, already ends with the separator.
-local function folder_prefix(root)
-  return root:sub(-1) == sep and root or root .. sep
+  return prefix .. table.concat(parts, separator)
 end
 
 local function in_project(normalized)
   for _, root in ipairs(roots) do
-    local prefix = folder_prefix(root)
+    local prefix = common.folder_prefix(root)
     if normalized == root or normalized:sub(1, #prefix) == prefix then return true end
   end
   return false
@@ -56,7 +54,7 @@ end
 
 local function in_folders(normalized, folders)
   for _, folder in ipairs(folders) do
-    local prefix = folder_prefix(folder)
+    local prefix = common.folder_prefix(folder)
     if normalized == folder or normalized:sub(1, #prefix) == prefix then return true end
   end
   return false
@@ -64,7 +62,7 @@ end
 
 local function in_own_folder(normalized) return in_folders(normalized, own_folders) end
 
--- True when the raw file functions must refuse the path.
+-- Arguments and worker values can be Windows switches such as /d. Only reject Project paths there.
 local function guarded(normalized)
   return in_project(normalized) and not in_own_folder(normalized)
 end
@@ -78,7 +76,7 @@ local function check_path(name, path)
   local normalized = normalize(path)
   if not normalized then
     refuse(name, "a relative path", path)
-  elseif guarded(normalized) then
+  elseif common.posix_machine_path(normalized) or guarded(normalized) then
     refuse(name, "a Project path", path)
   end
 end
@@ -88,14 +86,16 @@ local function check_text(name, text)
   if type(text) ~= "string" then return end
   local normalized = normalize(text)
   if normalized and guarded(normalized) then refuse(name, "a Project path", text) end
-  local spelled = windows and text:gsub("/", "\\"):lower() or text
+  local posix = common.posix_machine
+  local separator = posix and "/" or sep
+  local spelled = posix and text:gsub("\\", "/") or windows and text:gsub("/", "\\"):lower() or text
   for _, root in ipairs(roots) do
     local first, last = spelled:find(root, 1, true)
     while first do
       -- `C:\project-old` holds the text of the root `C:\project`, but it is not inside it.
       local after = spelled:sub(last + 1, last + 1)
       local own = in_own_folder(normalize(spelled:sub(first):match("^[^\"'\n]*")) or "")
-      if not own and (after == "" or after == sep or after:match("[%s\"']") or root:sub(-1) == sep) then
+      if not own and (after == "" or after == separator or after:match("[%s\"']") or root:sub(-1) == separator) then
         refuse(name, "a Project path", text)
       end
       first, last = spelled:find(root, last + 1, true)

@@ -1,4 +1,5 @@
 option('machine_only', type : 'boolean', value : false, description: 'Build only the Linux Machine server and CLI')
+option('ghostty_prefix', type : 'string', value : '', description: 'Linux installation prefix of Anvil’s patched libghostty-vt')
 option('bundle', type : 'boolean', value : false, description: 'Build a macOS bundle')
 option('source-only', type : 'boolean', value : false, description: 'Configure source files only, doesn\'t checks for dependencies')
 option('portable', type : 'boolean', value : false, description: 'Portable install')

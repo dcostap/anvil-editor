@@ -170,12 +170,14 @@ local function strip_dir_suffix(s)
 end
 
 local function normalize_slashes(s)
-  return (s:gsub("[\\/]+", PATHSEP))
+  local sep = common.posix_machine and "/" or PATHSEP
+  return (s:gsub("[\\/]+", sep))
 end
 
 local function path_join(a, b)
-  if a:sub(-1) == PATHSEP then return a .. b end
-  return a .. PATHSEP .. b
+  local sep = common.posix_machine_path(a) and "/" or PATHSEP
+  if a:sub(-1) == sep then return a .. b end
+  return a .. sep .. b
 end
 
 -- File Tree parents are always absolute normalized paths. Keep child path
@@ -192,8 +194,9 @@ end
 
 local function path_depth(path)
   local n, i = 0, 1
+  local sep = common.posix_machine_path(path) and "/" or PATHSEP
   while true do
-    local s = path:find(PATHSEP, i, true)
+    local s = path:find(sep, i, true)
     if not s then break end
     n, i = n + 1, s + 1
   end
@@ -291,7 +294,7 @@ local function path_comparisons()
     local child_key, parent_key = key(path), key(parent)
     if not child_key or not parent_key or child_key == "" or parent_key == ""
         or child_key == parent_key then return false end
-    local prefix = parent_key:sub(-1) == PATHSEP and parent_key or parent_key .. PATHSEP
+    local prefix = common.folder_prefix(parent_key)
     return child_key:sub(1, #prefix) == prefix
   end
   return key, equals, belongs_to
@@ -1269,7 +1272,7 @@ function FileTreeView:remap_selection_paths(snapshot, path_map)
     for _, move in ipairs(path_map.__moves or {}) do
       if common.path_belongs_to(abs, move.from) then
         local suffix = abs:sub(#move.from + 1)
-        if suffix:sub(1, 1) == PATHSEP then
+        if suffix:match("^[/\\]") then
           return common.normalize_path(move.to .. suffix)
         end
       end
@@ -3304,7 +3307,7 @@ local function apply_plan_now(self, plan)
     if info then trash_list[#trash_list + 1] = op.abs end
   end
   if #trash_list > 0 then
-    local ok, err = file_ops.delete(trash_list, filetree_config.delete_to_trash)
+    local ok, err = file_ops.delete(trash_list, file_ops.trashes(filetree_config.delete_to_trash))
     if not ok then core.error("File Tree: trash/delete failed: %s", err); return end
     for _, path in ipairs(trash_list) do
       core.log("File Tree: %s %s", file_ops.trashes(filetree_config.delete_to_trash) and "trashed" or "deleted", path)

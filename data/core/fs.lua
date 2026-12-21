@@ -19,15 +19,15 @@ fs.roots = nil
 -- `on_connect` can request Project configuration after each handshake.
 function fs.use_machine(path, roots, on_connect)
   fs.use_local()
-  machine_guard.enable(roots)
   fs.roots = roots
   -- Path suggestions list the Machine's folders. The listings arrive later, so a first list can be empty.
-  common.machine_listing = {
+  common.set_machine_listing {
     root = roots[1],
     list = function(path)
       if machine_guard.owns(path) then return require("core.machine_folders").list(path) or {} end
     end,
   }
+  machine_guard.enable(roots)
   fs.machine = MachineClient.new(path, function(reconnect)
     if on_connect then on_connect(fs.machine) end
     if reconnect then fs.reconnected() end
@@ -37,7 +37,7 @@ end
 function fs.use_local()
   if fs.machine then fs.machine:close() end
   fs.machine, fs.roots = nil, nil
-  common.machine_listing = nil
+  common.set_machine_listing(nil)
   machine_guard.disable()
 end
 
@@ -62,9 +62,22 @@ function fs.reconnected()
   for _, listener in ipairs(reconnect_listeners) do listener() end
 end
 
+-- Some callers join names with the Client's PATHSEP. Never send that spelling to a Linux Machine.
+local function machine_path(path)
+  if common.posix_machine_path(path) then return (path:gsub("\\", "/")) end
+  return path
+end
+
+local function machine_paths(paths)
+  if not common.posix_machine then return paths end
+  local result = {}
+  for i, path in ipairs(paths) do result[i] = machine_path(path) end
+  return result
+end
+
 -- `on_done(err, bytes, version)`. A missing file gives the error code `not_found`.
 function fs.read(path, on_done, known_version)
-  fs.machine:request("files.read", {path = path, known_version = known_version}, nil, function(err, result, bytes)
+  fs.machine:request("files.read", {path = machine_path(path), known_version = known_version}, nil, function(err, result, bytes)
     if err then return on_done(err) end
     on_done(nil, bytes, result.version)
   end)
@@ -74,7 +87,7 @@ end
 -- `save` is an ID for `fs.save_result`. `on_done(err, version)`. A `conflict` error has the current
 -- `version`. A `disconnected` error means that the write can have happened.
 function fs.write(path, bytes, base, save, on_done)
-  fs.machine:request("files.write", {path = path, base = base, save = save}, bytes, function(err, result)
+  fs.machine:request("files.write", {path = machine_path(path), base = base, save = save}, bytes, function(err, result)
     if err then return on_done(err) end
     on_done(nil, result.version)
   end)
@@ -90,6 +103,17 @@ function fs.wait(fn, ...)
   return table.unpack(result, 1, result.n)
 end
 
+-- A literal backslash in a Linux name would alias a different file on the Windows Client.
+local function displayable(items)
+  if not common.posix_machine then return items end
+  local visible = {}
+  for _, item in ipairs(items) do
+    local name = type(item) == "string" and item or item.name
+    if not name:find("\\", 1, true) then visible[#visible + 1] = item end
+  end
+  return visible
+end
+
 -- Splits NUL-separated names: the first `count` go to the first list, the rest to the second.
 local function split(bytes, count)
   local first, second = {}, {}
@@ -103,24 +127,24 @@ end
 -- `on_done(err, files, folders, changes)`. Paths are relative to `root`. `changes` is the sequence for
 -- `fs.changes`. `include_ignored` also lists the files that the ignore rules hide.
 function fs.list(root, include_ignored, on_done)
-  fs.machine:request("files.list", {root = root, ignored = include_ignored or nil}, nil, function(err, result, bytes)
+  fs.machine:request("files.list", {root = machine_path(root), ignored = include_ignored or nil}, nil, function(err, result, bytes)
     if err then return on_done(err) end
     local files, folders = split(bytes, result.files)
-    on_done(nil, files, folders, result.changes)
+    on_done(nil, displayable(files), displayable(folders), result.changes)
   end)
 end
 
 -- Waits for a change after the sequence `since`. `on_done(err, result)`: `result.paths` lists relative paths,
 -- `result.sequence` is the next `since`, and `result.reset` means that the list must be read again.
 function fs.changes(root, since, on_done)
-  fs.machine:request("files.changes", {root = root, since = since, wait = true}, nil, function(err, result)
+  fs.machine:request("files.changes", {root = machine_path(root), since = since, wait = true}, nil, function(err, result)
     on_done(err, result)
   end)
 end
 
 -- `on_done(err, results)`: `{type, size, modified}` or false for each path.
 function fs.stat(paths, on_done)
-  fs.machine:request("files.stat", {paths = paths}, nil, function(err, _, bytes)
+  fs.machine:request("files.stat", {paths = machine_paths(paths)}, nil, function(err, _, bytes)
     if err then return on_done(err) end
     on_done(nil, json.decode(bytes))
   end)
@@ -128,15 +152,22 @@ end
 
 -- `on_done(err, entries)`: `{name, type, size, modified}` for each entry of the folder.
 function fs.list_dir(path, on_done)
-  fs.machine:request("files.list_dir", {path = path}, nil, function(err, _, bytes)
+  fs.machine:request("files.list_dir", {path = machine_path(path)}, nil, function(err, _, bytes)
     if err then return on_done(err) end
-    on_done(nil, json.decode(bytes))
+    on_done(nil, displayable(json.decode(bytes)))
   end)
 end
 
 -- `files.mkdir {path}`, `files.move {from, to}`, `files.copy {from, to}` and `files.delete {paths, trash}`
 -- change files on the Machine. `on_done(err)`. `core.file_ops` calls them.
 function fs.change(method, params, on_done)
+  if common.posix_machine then
+    params = common.merge(params)
+    for _, key in ipairs({"path", "from", "to"}) do
+      if params[key] then params[key] = machine_path(params[key]) end
+    end
+    if params.paths then params.paths = machine_paths(params.paths) end
+  end
   fs.machine:request(method, params, nil, function(err) on_done(err) end)
 end
 

@@ -477,6 +477,7 @@ function M:exchange(terminal, report)
     core.log_quiet("Control: Pi connected Terminal=%s instance=%s", terminal, report.instance)
   end
   peer.seen, peer.busy = system.get_time(), report.busy == true
+  peer.outcome = (report.outcome == "done" or report.outcome == "error") and report.outcome or nil
   peer.session, peer.model, peer.thinking = report.session, report.model, report.thinking
   peer.activity, peer.capabilities = report.activity, report.capabilities
   -- Pi sends its models only when they change.
