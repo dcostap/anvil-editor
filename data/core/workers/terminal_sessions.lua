@@ -17,8 +17,8 @@ local function valid(record)
 end
 
 -- Only proof counts. A reused ID can name a process that Anvil cannot open, such as a protected service.
-local function dead(record)
-  return valid(record) and system.process_state(record.host_pid, record.host_creation_time) == "ended"
+local function host_state(record)
+  return valid(record) and system.process_state(record.host_pid, record.host_creation_time) or "unknown"
 end
 
 local function read_record(path, id)
@@ -30,32 +30,89 @@ local function read_record(path, id)
   return ok and type(record) == "table" and record.session_id == id and record or nil
 end
 
--- Finds another running Terminal Session whose Pi has this session file open. Anvil's
--- agent preload writes <id>.agent with the session file and the process that writes it.
-local function agent_owner(directory, conversation, except)
-  local wanted = conversation:gsub("/", "\\"):lower()
-  for _, name in ipairs(system.list_dir(directory) or {}) do
-    local id = name:match("^([0-9a-f]+)%.agent$")
-    if id and #id == 32 and id ~= except then
-      local file = io.open(directory .. name, "rb")
-      local text = file and file:read(65536) or ""
-      if file then file:close() end
-      local report = {}
+local function conversation_key(path)
+  return path:gsub("/", "\\"):lower()
+end
+
+-- Pending revivals carry the *old* command in the record. The host serializes their
+-- checks until the first launch publishes a live identity, not just a queued command.
+local function check_owner(directory, id, listed, wanted)
+  local text, report = nil, {}
+  if listed then
+    local file = io.open(directory .. id .. ".agent", "rb")
+    text = file and file:read(65536)
+    if file then file:close() end
+    if text and #text < 65536 then
       for key, value in text:gmatch("([%w_]+)=([^\r\n]*)") do report[key] = value end
-      if report.session and report.session:gsub("/", "\\"):lower() == wanted then
-        local record = read_record(directory .. id .. ".lua", id)
-        if record and record.busy and record.status == "running" and type(record.interrupted_pid) == "number"
-            and (record.interrupted_pid == tonumber(report.pid) or record.interrupted_pid == tonumber(report.ppid))
-            and valid(record) and not dead(record) then return id end
-      end
+    end
+    if report.session and conversation_key(report.session) ~= wanted then return end
+  end
+  local record = read_record(directory .. id .. ".lua", id)
+  if not record then return nil, "Cannot read Terminal Session " .. id end
+  if record.status == "exited" or record.resume_claimed ~= nil or record.busy == false then return end
+  if not listed then
+    local saved = (record.recovery_agent or ""):match("\nsession=([^\r\n]+)")
+    if not saved or conversation_key(saved) ~= wanted then return end
+  end
+  local state, pid = host_state(record), record.interrupted_pid
+  if state == "ended" then return end
+  if state ~= "running" or record.status ~= "running" or record.busy ~= true
+      or not report.session or not tonumber(report.pid) or type(pid) ~= "number" then
+    return nil, "Cannot verify Pi ownership in Terminal Session " .. id
+  end
+  if pid > 0 and (pid == tonumber(report.pid) or pid == tonumber(report.ppid)) then
+    -- The host checks the report's timestamp against this child's creation time.
+    if record.recovery_agent == nil or record.recovery_agent == text then return id end
+    return nil, "Waiting for the Pi report in Terminal Session " .. id
+  end
+  if record.agent_app == "pi" then return nil, "Waiting for the Pi process in Terminal Session " .. id end
+end
+
+local function check_resume(directory, payload)
+  local except, conversation = payload.except, payload.agent_session
+  if payload.exe then
+    local record = read_record(directory .. except .. ".lua", except)
+    if not record or not record.resume_claimed then return {error = "Waiting for the Pi launch claim"} end
+  end
+  local names, err = system.list_dir(directory)
+  if not names then return {error = err or "Cannot list Terminal Sessions"} end
+  local wanted, reports = conversation_key(conversation), {}
+  for _, name in ipairs(names) do
+    local id, ext = name:match("^([0-9a-f]+)%.(%w+)$")
+    if id and #id == 32 and id ~= except then
+      if ext == "agent" then reports[id] = true
+      elseif ext == "lua" and not reports[id] then reports[id] = false end
     end
   end
+  local uncertain
+  for id, listed in pairs(reports) do
+    local owner, reason = check_owner(directory, id, listed, wanted)
+    if owner then return {owner = owner} end
+    uncertain = uncertain or reason
+  end
+  if uncertain then return {error = uncertain} end
+  if not payload.exe then return {} end
+  local exe = system.get_file_info(payload.exe)
+  local script = payload.script and system.get_file_info(payload.script)
+  if not exe or exe.type ~= "file" or payload.script and (not script or script.type ~= "file") then
+    return {error = "Cannot find the saved Pi executable or script"}
+  end
+  if conversation:find("%.jsonl$") then
+    local info, reason, code = system.get_file_info(conversation)
+    if not info and code == "not_found" then
+      local dir = conversation:match("^(.+)[/\\][^/\\]+$")
+      local parent = dir and system.get_file_info(dir)
+      if parent and parent.type == "dir" then return {fresh = dir} end
+    end
+    if not info or info.type ~= "file" then return {error = reason or "Cannot inspect the Pi conversation"} end
+  end
+  return {}
 end
 
 return { run = function(payload, ctx)
   local directory = payload.userdir .. "/terminal-sessions/"
   if payload.agent_session then
-    ctx.send { type = "result", payload = { owner = agent_owner(directory, payload.agent_session, payload.except) } }
+    ctx.send { type = "result", payload = check_resume(directory, payload) }
     return
   end
   -- End keeps a session for its Workspace indefinitely. Only Close starts the Reopen retention period.
@@ -75,7 +132,7 @@ return { run = function(payload, ctx)
         if payload.id or (info and info.modified < cutoff) then
           local path = directory .. id .. ".lua"
           local record = read_record(path, id)
-          if record and dead(record) and os.remove(path) then
+          if record and host_state(record) == "ended" and os.remove(path) then
             os.remove(directory .. id .. ".snapshot")
             os.remove(directory .. id .. ".agent")
             os.remove(marker)

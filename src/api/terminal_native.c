@@ -2125,6 +2125,13 @@ static int f_terminal_resume_agent(lua_State *L) {
   return 1;
 }
 
+static int f_terminal_defer_agent(lua_State *L) {
+  TerminalSession *session = check_session(L, 1);
+  lua_pushboolean(L, session->revived && !session->viewer &&
+    enqueue_record(session, ANVIL_TERMINAL_DEFER_AGENT, NULL, 0));
+  return 1;
+}
+
 static int f_terminal_trace(lua_State *L) {
   TerminalSession *session = check_session(L, 1);
   if (lua_isnoneornil(L, 2)) {
@@ -4485,6 +4492,7 @@ static const luaL_Reg terminal_methods[] = {
   { "update", f_terminal_update },
   { "write", f_terminal_write },
   { "resume_agent", f_terminal_resume_agent },
+  { "defer_agent", f_terminal_defer_agent },
   { "trace", f_terminal_trace },
   { "paste", f_terminal_paste },
   { "resize", f_terminal_resize },

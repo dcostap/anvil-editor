@@ -25,6 +25,8 @@ enum {
   ANVIL_TERMINAL_RESUME_AGENT,
   /* The 32 hex digits of the shared Pane. Only hosts advertising pane_identity accept this. */
   ANVIL_TERMINAL_PANE,
+  /* The ownership check failed. Release the launch claim, but keep the recovery copy. */
+  ANVIL_TERMINAL_DEFER_AGENT,
   ANVIL_TERMINAL_WELCOME = 64, ANVIL_TERMINAL_REPLAY, ANVIL_TERMINAL_REPLAY_END,
   ANVIL_TERMINAL_OUTPUT, ANVIL_TERMINAL_EXITED, ANVIL_TERMINAL_STATUS,
   /* The request token. This reply also reports that the shell is idle. */

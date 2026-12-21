@@ -349,7 +349,7 @@ end
 -- such as the Node process that an npm shim starts.
 -- An older host could save a running Pi without its process. Its record still shows Pi's status, which ends
 -- with Pi, so the report then counts without the process check.
-local function agent_resume_command(record)
+local function agent_resume_report(record)
   local pid = record.interrupted_pid
   local identified = type(pid) == "number" and pid > 0 and type(record.interrupted_command) == "string"
     and record.interrupted_command ~= ""
@@ -370,31 +370,15 @@ local function agent_resume_command(record)
     return nil
   end
   local session = report.session
-  -- Pi writes its conversation file with the first reply. Without one, there is nothing to resume: start Pi again.
-  if identified and session and session:find("%.jsonl$") and not system.get_file_info(session)
-      and report.exe and system.get_file_info(report.exe) then
-    core.log_quiet("Terminal Session %s Pi had no saved conversation; start it again", record.session_id)
-    return record.interrupted_command, nil
-  end
-  local parts = { report.exe, report.script, "--session", session }
-  if not session or not (session:find("^[%x%-]+$") or (session:find("%.jsonl$") and system.get_file_info(session)))
-      or not report.exe or not system.get_file_info(report.exe)
-      or (report.script and not system.get_file_info(report.script)) then
+  if not session or not (session:find("^[%x%-]+$") or session:find("%.jsonl$")) or not report.exe
+      or session:find('[%z\r\n"]') or report.exe:find('[%z\r\n"]') or report.script and report.script:find('[%z\r\n"]') then
     core.log_quiet("Terminal Session %s agent report rejected", record.session_id)
     return nil
-  end
-  local quoted = {}
-  for i = 1, 4 do
-    local part = parts[i]
-    if part then
-      if part:find('[%z\r\n"]') then return nil end
-      quoted[#quoted + 1] = '"' .. part .. '"'
-    end
   end
   if not identified then
     core.log_quiet("Terminal Session %s record has no Pi process; resume from its report", record.session_id)
   end
-  return table.concat(quoted, " "), session
+  return report, session
 end
 
 function TerminalView:new(options, wait_for_pane)
@@ -1117,7 +1101,7 @@ end
 
 function TerminalView:restore_interrupted_command(record)
   self.interrupted_input = record.interrupted_input or ""
-  self.agent_resume_command, self.agent_resume_session = agent_resume_command(record)
+  self.agent_resume_command, self.agent_resume_session = agent_resume_report(record)
   -- A View whose host is this PC runs Pi. Without a conversation to resume, it starts a new Pi.
   if self.host and not self.agent_resume_command then self.start_pi, self.interrupted_input = true, nil end
 end
@@ -1131,31 +1115,49 @@ function TerminalView:return_interrupted_command()
   if resume then
     -- Another Terminal can have the conversation open, such as after /resume or a host restore.
     -- Two Pi processes must not write one session file.
-    local session = self.session
-    local function finish(owner)
-      if self.session ~= session or self.state ~= "running" then return end
+    local session, deadline = self.session, system.get_time() + 10
+    local function failed(reason)
+      session:defer_agent()
       self.agent_resume_session = nil
-      if owner then
-        session:resume_agent()
-        core.log_quiet("Terminal Session %s did not resume its Pi session: Terminal Session %s has it open",
-          tostring(self.session_id), owner)
-      elseif self:run_command_line(resume, true) then
-        self.pi_conversation = true
-        core.log_quiet("Terminal Session %s resumed its Pi session", tostring(self.session_id))
-      else
-        core.log_quiet("Terminal Session %s could not send its Pi resume command", tostring(self.session_id))
-      end
+      core.error("Terminal Session %s could not resume Pi: %s. Kept the saved conversation.", self.session_id, reason)
     end
-    if not conversation then return finish(nil) end
-    require("core.worker_pool").system():submit {
-      kind = "core.workers.terminal_sessions", priority = "interactive",
-      payload = { userdir = USERDIR, agent_session = conversation, except = self.session_id },
-      on_result = function(message) finish(message.payload.owner) end,
-      on_error = function(message)
-        core.log_quiet("Terminal Session %s Pi session check failed: %s", tostring(self.session_id), tostring(message.error))
-        finish(nil)
-      end,
-    }
+    local check
+    local function finish(result)
+      if self.session ~= session or self.state ~= "running" or system.is_session_ending() then return end
+      if result.error then
+        if system.get_time() >= deadline then return failed(result.error) end
+        core.add_thread(function() coroutine.yield(0.25); check() end)
+        return
+      end
+      self.agent_resume_session = nil
+      if result.owner then
+        if not session:resume_agent() then return failed("Could not notify the shell") end
+        core.log_quiet("Terminal Session %s did not resume its Pi session: Terminal Session %s has it open",
+          self.session_id, result.owner)
+        return
+      end
+      -- A new Pi has no file until its first reply. Never replay the original arguments:
+      -- they may name another conversation, continue one or submit a prompt.
+      local option = result.fresh and "--session-dir" or "--session"
+      local command = '"' .. resume.exe .. '"' .. (resume.script and ' "' .. resume.script .. '"' or "")
+        .. ' ' .. option .. ' "' .. (result.fresh or conversation) .. '"'
+      if not self:run_command_line(command, true) then return failed("Could not send the command") end
+      self.pi_conversation = not result.fresh
+      core.log_quiet("Terminal Session %s %s", self.session_id,
+        result.fresh and "Pi had no saved conversation; started it again" or "resumed its Pi session")
+    end
+    function check()
+      if self.session ~= session or self.state ~= "running" or system.is_session_ending() then return end
+      local job, err = require("core.worker_pool").system():submit {
+        kind = "core.workers.terminal_sessions", priority = "interactive",
+        payload = {userdir = USERDIR, agent_session = conversation, except = self.session_id,
+          exe = resume.exe, script = resume.script},
+        on_result = function(message) finish(message.payload) end,
+        on_error = function(message) finish({error = tostring(message.error)}) end,
+      }
+      if not job then finish({error = tostring(err)}) end
+    end
+    check()
     return
   end
   if not self.session:resume_agent() then return end

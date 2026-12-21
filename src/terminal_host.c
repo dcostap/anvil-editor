@@ -94,6 +94,7 @@ struct TerminalHost {
   char last_cwd[32768], interrupted_command[16384], agent_report_path[32768];
   /* The busy child that interrupted_command came from. An agent report names it. */
   DWORD interrupted_pid;
+  FILETIME interrupted_created;
   /* Recovery is separate from live state: sign-out can end Pi, then be canceled.
      Keep that interrupted command until it is still live or the user starts another command. */
   struct {
@@ -101,6 +102,8 @@ struct TerminalHost {
     unsigned long session_generation, command_generation;
     unsigned long resume_generation, resume_session_generation;
     DWORD resume_pid;
+    HANDLE claim;
+    char claim_name[64];
     bool held, starting, resuming;
   } recovery;
   unsigned long command_generation;
@@ -233,6 +236,40 @@ static char *read_text_at(const char *path, size_t limit, FILETIME *written) {
 
 static char *read_text(const char *path, size_t limit) { return read_text_at(path, limit, NULL); }
 
+/* A report stays on disk after Pi exits. Its PID (or launcher's PID) can later name
+   another child of this same shell. Only a report written during this command counts. */
+static bool live_agent_matches(const TerminalHost *host, const char *report, const FILETIME *written) {
+  const FILETIME *created = &host->interrupted_created;
+  return report && (created->dwLowDateTime || created->dwHighDateTime) &&
+    CompareFileTime(created, written) <= 0 && anvil_terminal_agent_matches(report, host->interrupted_pid);
+}
+
+/* A scan cannot see another automatic launch until its first process probe. Keep a
+   named object across that gap, including while the editor disconnects. Windows
+   drops it on host death. A hash collision only serializes two unrelated scans. */
+static void claim_name(TerminalHost *host, const char *report) {
+  static const char key[] = "\nsession=";
+  const char *session = report ? strstr(report, key) : NULL;
+  if (!session) return;
+  uint64_t hash = UINT64_C(14695981039346656037);
+  for (const unsigned char *p = (const unsigned char *)session + strlen(key); *p && *p != '\r' && *p != '\n'; p++) {
+    unsigned c = *p == '/' ? '\\' : *p;
+    if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+    hash = (hash ^ c) * UINT64_C(1099511628211);
+  }
+  snprintf(host->recovery.claim_name, sizeof(host->recovery.claim_name),
+    "Local\\AnvilPiResume-%016llx", (unsigned long long)hash);
+}
+
+static bool try_claim(TerminalHost *host) {
+  if (!host->recovery.claim_name[0] || host->recovery.claim) return false;
+  HANDLE claim = CreateEventA(NULL, TRUE, FALSE, host->recovery.claim_name);
+  if (!claim) return false;
+  if (GetLastError() == ERROR_ALREADY_EXISTS) { CloseHandle(claim); return false; }
+  host->recovery.claim = claim;
+  return true;
+}
+
 static bool write_registry(TerminalHost *host) {
   /* Windows can end Pi before its shell. The resulting idle prompt is not a user exit.
      Keep the last running identity until Windows cancels sign-out or ends this host. */
@@ -244,7 +281,7 @@ static bool write_registry(TerminalHost *host) {
   snprintf(temporary, sizeof(temporary), "%s.tmp", host->record_path);
   wchar_t *path = wide_string(host->record_path), *temp = wide_string(temporary);
   FILE *file = temp ? _wfopen(temp, L"wb") : NULL;
-  bool ok = path && file;
+  bool ok = path && file, claiming = false;
   if (ok) {
     /* A detach is complete only after reap_client saved the screen. The client
        thread clears attached first, and a title or busy write before the reap
@@ -265,7 +302,8 @@ static bool write_registry(TerminalHost *host) {
     fprintf(file, "  activity = %lld,\n", (long long)host->activity);
     registry_string(file, "status", host->shell_ended ? "exited" : "running");
     registry_string(file, "snapshot_path", host->snapshot_path);
-    char *report = read_text(host->agent_report_path, sizeof(host->recovery.saved.agent));
+    FILETIME written;
+    char *report = read_text_at(host->agent_report_path, sizeof(host->recovery.saved.agent), &written);
     EnterCriticalSection(&host->lock);
     unsigned long generation = anvil_session_end_generation();
     if (anvil_session_end_pending() || generation != host->recovery.session_generation) host->recovery.held = true;
@@ -278,11 +316,13 @@ static bool write_registry(TerminalHost *host) {
       host->recovery.saved.pid = host->interrupted_pid;
       host->recovery.command_generation = host->command_generation;
       if (!same_command) host->recovery.saved.agent[0] = 0;
-      if (anvil_terminal_agent_matches(report, host->interrupted_pid)) strcpy(host->recovery.saved.agent, report);
+      if (live_agent_matches(host, report, &written)) strcpy(host->recovery.saved.agent, report);
     }
     registry_string(file, "interrupted_command", host->recovery.saved.command);
     fprintf(file, "  interrupted_pid = %lu,\n", (unsigned long)host->recovery.saved.pid);
     registry_string(file, "recovery_agent", host->recovery.saved.agent);
+    claiming = host->recovery.starting && host->recovery.claim_name[0];
+    if (host->recovery.starting) fprintf(file, "  resume_claimed = %s,\n", claiming && host->recovery.claim ? "true" : "false");
     AgentRecord agent = host->agent, step = host->step;
     char model[sizeof(host->agent_model)];
     memcpy(model, host->agent_model, sizeof(model));
@@ -321,6 +361,11 @@ static bool write_registry(TerminalHost *host) {
   }
   if (!ok && temp) DeleteFileW(temp);
   free(path); free(temp);
+  /* Do not let the next check start until it can see this host's new identity on disk. */
+  if (ok && !claiming && host->recovery.claim) {
+    CloseHandle(host->recovery.claim);
+    host->recovery.claim = NULL;
+  }
   LONG failed_before = InterlockedExchange(&host->registry_failed, ok ? 0 : 1);
   if (!ok && !failed_before) host_log(host, "failure: registry write Windows error=%lu", (unsigned long)GetLastError());
   else if (ok && failed_before) host_log(host, "registry writes resumed");
@@ -813,13 +858,21 @@ static DWORD WINAPI host_client(void *userdata) {
   if (!attach_client(client)) { stop_client(client); return 0; }
   AnvilIPCHeader header; uint8_t bytes[ANVIL_TERMINAL_MAX_PAYLOAD];
   while (anvil_ipc_pipe_read(&client->pipe, &header, bytes, sizeof(bytes))) {
-    if ((header.type == ANVIL_TERMINAL_INPUT && header.size) || header.type == ANVIL_TERMINAL_RESUME_AGENT) {
+    if (header.type == ANVIL_TERMINAL_DEFER_AGENT && !header.size) {
+      EnterCriticalSection(&host->lock);
+      if (client->controller && host->recovery.starting && !host->recovery.resuming) {
+        host->recovery.claim_name[0] = 0;
+        InterlockedExchange(&host->registry_requested, 1);
+      }
+      LeaveCriticalSection(&host->lock);
+    } else if ((header.type == ANVIL_TERMINAL_INPUT && header.size) || header.type == ANVIL_TERMINAL_RESUME_AGENT) {
       /* Input of a Viewer, such as a late query answer, never reaches the program. */
       EnterCriticalSection(&host->input_lock);
       if (client->controller) {
         if (header.type == ANVIL_TERMINAL_RESUME_AGENT) {
           EnterCriticalSection(&host->lock);
-          if (host->recovery.starting) {
+          if (host->recovery.starting && !host->recovery.resuming &&
+              (!header.size || (host->recovery.claim_name[0] && host->recovery.claim))) {
             host->recovery.resuming = header.size != 0;
             if (header.size) {
               host->recovery.resume_generation = host->command_generation + 1;
@@ -827,9 +880,9 @@ static DWORD WINAPI host_client(void *userdata) {
             } else {
               host->recovery.starting = false;
               host->recovery.saved.pid = 0;
-              host->recovery.saved.command[0] = host->recovery.saved.agent[0] = 0;
+              host->recovery.saved.command[0] = host->recovery.saved.agent[0] = host->recovery.saved.input[0] = 0;
             }
-          }
+          } else header.size = 0; /* A late decision must not run inside a new command. */
           LeaveCriticalSection(&host->lock);
           InterlockedExchange(&host->registry_requested, 1);
         }
@@ -1134,9 +1187,19 @@ static bool shell_busy(TerminalHost *host, char *command, size_t capacity, DWORD
     DWORD child = known ? host->interrupted_pid : hint ? hint_pid : (DWORD)members[index];
     if (hint) hint_pid = 0;
     if (!child || child == pid) continue;
-    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | (index >= count ? SYNCHRONIZE : 0), FALSE, child);
-    /* A member that ended after the list was read is gone. Any other failure hides a possible child. */
-    if (!process) { if (!hint && GetLastError() != ERROR_INVALID_PARAMETER) unknown = true; continue; }
+    HANDLE process;
+    if (known && (host->interrupted_created.dwLowDateTime || host->interrupted_created.dwHighDateTime)) {
+      /* Even a protected process can reuse the last command's PID. */
+      char expected[17]; DWORD error;
+      snprintf(expected, sizeof(expected), "%08lx%08lx", host->interrupted_created.dwHighDateTime,
+        host->interrupted_created.dwLowDateTime);
+      process = anvil_process_open(child, expected, &error);
+      if (!process) { if (error != ERROR_PROCESS_ABORTED) unknown = true; continue; }
+    } else {
+      process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | (index >= count ? SYNCHRONIZE : 0), FALSE, child);
+      /* A member that ended after the list was read is gone. Any other failure hides a possible child. */
+      if (!process) { if (!hint && GetLastError() != ERROR_INVALID_PARAMETER) unknown = true; continue; }
+    }
     FILETIME created;
     bool have_time = GetProcessTimes(process, &created, &unused, &unused, &unused) != FALSE;
     if ((hint && (!shell_time || !have_time || CompareFileTime(&created, written) > 0 ||
@@ -1180,6 +1243,7 @@ static bool shell_busy(TerminalHost *host, char *command, size_t capacity, DWORD
       continue;
     }
     *command_pid = child;
+    host->interrupted_created = have_time ? created : (FILETIME){0};
     ULONG needed = 0;
     query(process, 60 /* ProcessCommandLineInformation */, NULL, 0, &needed);
     uint8_t *buffer = needed && needed <= 32768 ? malloc(needed) : NULL;
@@ -1461,6 +1525,14 @@ int anvil_terminal_host_main(int argc, char **argv) {
     } else if (!anvil_terminal_agent_matches(host.recovery.saved.agent, host.recovery.saved.pid)) {
       host.recovery.saved.agent[0] = 0;
     }
+    if (host.recovery.saved.agent[0]) claim_name(&host, host.recovery.saved.agent);
+    else if (!host.recovery.saved.pid) {
+      /* Older hosts could save Pi's status without its child PID. */
+      char *report = read_text(host.agent_report_path, sizeof(host.recovery.saved.agent));
+      claim_name(&host, report);
+      free(report);
+    }
+    try_claim(&host);
     host.recovery.held = host.recovery.starting = true;
     host.recovery.session_generation = anvil_session_end_generation();
     restore_screen(&host, scrollback);
@@ -1660,21 +1732,25 @@ int anvil_terminal_host_main(int argc, char **argv) {
          commands that run inside the shell, such as PowerShell's Start-Sleep. */
       FILETIME written;
       char *report = read_text_at(host.agent_report_path, sizeof(host.recovery.saved.agent), &written);
+      FILETIME previous = host.interrupted_created;
       bool busy = shell_busy(&host, command, sizeof(command), &command_pid, report, &written);
       busy = busy || InterlockedCompareExchange(&host.command_running, 0, 0);
-      bool command_changed = strcmp(command, host.interrupted_command) != 0 || command_pid != host.interrupted_pid;
+      bool reused = command_pid && command_pid == host.interrupted_pid && CompareFileTime(&previous, &host.interrupted_created);
+      bool command_changed = reused || strcmp(command, host.interrupted_command) != 0 || command_pid != host.interrupted_pid;
       if (command_changed) { strcpy(host.interrupted_command, command); host.interrupted_pid = command_pid; }
       EnterCriticalSection(&host.lock);
+      if (reused && !host.recovery.held) host.recovery.saved.agent[0] = 0;
+      bool reported = live_agent_matches(&host, report, &written);
       /* Use this fresh process probe, not cached busy state, when a canceled shutdown releases recovery. */
       bool release = command_pid || host.command_running || host.command_generation != host.recovery.command_generation;
       if (host.recovery.starting) {
+        if (try_claim(&host)) command_changed = true;
         release = host.command_generation != host.recovery.command_generation;
         if (host.recovery.resuming) {
-          bool acknowledged = anvil_terminal_agent_matches(report, command_pid) && strcmp(report, host.recovery.saved.agent);
           bool completed = host.command_generation >= host.recovery.resume_generation &&
             !host.command_running && host.command_finished > 0;
           if (host.recovery.resume_pid && !command_pid && !busy) completed = true;
-          release = acknowledged || host.command_generation > host.recovery.resume_generation ||
+          release = reported || host.command_generation > host.recovery.resume_generation ||
             (host.recovery.resume_pid && command_pid && host.recovery.resume_pid != command_pid) ||
             (completed && anvil_session_end_generation() == host.recovery.resume_session_generation);
           if (command_pid && !host.recovery.resume_pid &&
@@ -1688,7 +1764,7 @@ int anvil_terminal_host_main(int argc, char **argv) {
         command_changed = true;
         host_log(&host, "Windows session recovery: live or new command released the interrupted command");
       }
-      if (!host.recovery.held && anvil_terminal_agent_matches(report, command_pid) &&
+      if (!host.recovery.held && reported &&
           strcmp(report, host.recovery.saved.agent)) command_changed = true;
       bool busy_changed = host.busy != busy;
       if (busy_changed) {
@@ -1818,6 +1894,7 @@ cleanup:
   if (host.console_close) { CloseHandle(host.console_close); host.pty.pseudoconsole = NULL; }
   anvil_session_end_watch_process(NULL);
   anvil_conpty_close(&host.pty);
+  if (host.recovery.claim) CloseHandle(host.recovery.claim);
   if (host.listen) CloseHandle(host.listen);
   if (host.model) ghostty_terminal_free(host.model);
   DeleteCriticalSection(&host.lock); DeleteCriticalSection(&host.input_lock);

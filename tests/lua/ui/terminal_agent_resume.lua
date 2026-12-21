@@ -423,10 +423,12 @@ test.describe("Terminal agent resume", function()
   end)
 
   -- Starts the fake Pi in the default shell and waits until the record names it.
-  local function start_pi(exe, dir, view)
+  local function start_pi(exe, dir, view, session)
     view = ready(view or terminal.open { cwd = system.getcwd() })
     local cli = system.getcwd() .. "/tests/fixtures/fake-pi/dist/cli.js"
-    test.ok(view:write_input(string.format('& "%s" "%s" --session-dir "%s"\r', exe, cli, dir)))
+    local options = session and string.format('--session "%s" --model-events', session)
+      or string.format('--session-dir "%s"', dir)
+    test.ok(view:write_input(string.format('& "%s" "%s" %s\r', exe, cli, options)))
     test.ok(wait_for(view, function()
       local saved = record(view.session_id)
       return screen_text(view):find("FAKE_PI_READY", 1, true) and saved.interrupted_pid > 0
@@ -434,6 +436,46 @@ test.describe("Terminal agent resume", function()
     end), "Pi did not start: " .. screen_text(view))
     return view
   end
+
+  local function finish(view)
+    local state, host = view:get_state(), view.session:stats().host_pid
+    view:end_session()
+    require("terminal_native").finish_close_commands()
+    test.ok(wait_for(nil, function() return system.process_state(host) == "ended" end, 30))
+    return state
+  end
+
+  test.it("resumes only one writer when two saved Terminals revive the same conversation together", function()
+    test.skip_if(PLATFORM ~= "Windows", "ConPTY is Windows-specific")
+    local exe = find_runtime("node")
+    test.skip_if(not exe, "node is not installed")
+    terminal._set_native_for_tests(nil)
+    local dir = USERDIR .. "/simultaneous Pi revival"
+    system.mkdir(dir)
+    local first, second, a, b
+    local ok, err = pcall(function()
+      first = start_pi(exe, dir, terminal.TerminalView {cwd = system.getcwd()})
+      local one = finish(first)
+      local file = dir .. "/" .. session_file_name(dir)
+      second = start_pi(exe, dir, terminal.TerminalView {cwd = system.getcwd()}, file)
+      local two = finish(second)
+      a, b = terminal.from_state(one), terminal.from_state(two)
+      test.ok(wait_for(a, function()
+        b:service_session(true)
+        local count = #launches(dir)
+        return count > 3 or count == 3 and (record(one.session_id).recovery_agent == ""
+          or record(two.session_id).recovery_agent == "")
+      end, 30), "the two revivals did not resolve ownership")
+      test.equal(#launches(dir), 3, "both Terminals resumed the same conversation")
+    end)
+    if a then a:on_close() end
+    if b then b:on_close() end
+    if first then first:on_close() end
+    if second then second:on_close() end
+    require("terminal_native").finish_close_commands()
+    test.ok(test.remove_tree(dir))
+    test.ok(ok, err)
+  end)
 
   test.it("reports Pi on explicit revival and resumes the saved conversation without a Workspace Pane", function()
     test.skip_if(PLATFORM ~= "Windows", "ConPTY is Windows-specific")
@@ -543,13 +585,19 @@ test.describe("Terminal agent resume", function()
     system.mkdir(dir)
     local view, restored
     local ok, err = pcall(function()
-      view = start_pi(exe, dir)
+      view = start_pi(exe, dir, nil, dir .. "/previous.jsonl")
+      test.ok(view:write_input("new\r"))
+      local missing
+      test.ok(wait_for(view, function()
+        missing = record(view.session_id).recovery_agent:match("session=([^\r\n]+)")
+        return missing and not missing:find("previous.jsonl", 1, true)
+      end, 30))
       local state, host = view:get_state(), view.session:stats().host_pid
       view:end_session()
       require("terminal_native").finish_close_commands()
       test.ok(wait_for(nil, function() return system.process_state(host) == "ended" end), "End did not end the host")
       -- Pi writes its conversation file with the first reply. A Pi that never replied leaves none.
-      test.ok(os.remove(dir .. "/" .. session_file_name(dir)))
+      test.ok(os.remove(missing))
       restored = panes.place(function() return terminal.from_state(state) end, { placement = "current" })
       test.ok(wait_for(restored, function() return #launches(dir) == 2 end, 15),
         "revival did not start Pi again: " .. screen_text(restored))
@@ -557,6 +605,42 @@ test.describe("Terminal agent resume", function()
     end)
     if restored then restored:on_close() end
     if view then view:on_close() end
+    require("terminal_native").finish_close_commands()
+    test.ok(test.remove_tree(dir))
+    test.ok(ok, err)
+  end)
+
+  test.it("keeps recovery when the conversation cannot be inspected and retries on the next revival", function()
+    test.skip_if(PLATFORM ~= "Windows", "ConPTY is Windows-specific")
+    local exe = find_runtime("node")
+    test.skip_if(not exe, "node is not installed")
+    terminal._set_native_for_tests(nil)
+    local dir = USERDIR .. "/pi unavailable conversation"
+    system.mkdir(dir)
+    local original, blocked, restored
+    local ok, err = pcall(function()
+      original = start_pi(exe, dir, terminal.TerminalView {cwd = system.getcwd()})
+      local saved = record(original.session_id).recovery_agent
+      local state = finish(original)
+      local file = dir .. "/" .. session_file_name(dir)
+      test.ok(os.rename(file, file .. ".saved"))
+      system.mkdir(file) -- The path exists but isn't a readable conversation file.
+      blocked = terminal.from_state(state)
+      test.ok(wait_for(blocked, function()
+        return blocked.state == "running" and not blocked.agent_resume_session
+      end, 30), "the ownership check never finished")
+      finish(blocked)
+      test.equal(#launches(dir), 1)
+      test.equal(record(state.session_id).recovery_agent, saved, "an inconclusive check erased recovery")
+      test.ok(test.remove_tree(file))
+      test.ok(os.rename(file .. ".saved", file))
+      restored = terminal.from_state(state)
+      test.ok(wait_for(restored, function() return #launches(dir) == 2 end, 30))
+      test.equal(without_extension(launches(dir)[2])[2]:match("[^/\\]+$"), session_file_name(dir))
+    end)
+    if original then original:on_close() end
+    if blocked then blocked:on_close() end
+    if restored then restored:on_close() end
     require("terminal_native").finish_close_commands()
     test.ok(test.remove_tree(dir))
     test.ok(ok, err)
