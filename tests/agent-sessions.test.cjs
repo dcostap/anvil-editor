@@ -77,7 +77,19 @@ test("the Pi report names a conversation that Pi opens without writing", (t) => 
     const opened = read();
     handlers.session_shutdown();
     start("new", ${JSON.stringify(fresh)});
-    console.log(JSON.stringify({ opened, switched: read() }));
+    const switched = read();
+    // A scanner can prevent a report replacement even if Pi never writes the new conversation.
+    const fs = require("node:fs"), temp = process.env.ANVIL_TERMINAL_AGENT_REPORT + ".tmp";
+    fs.mkdirSync(temp);
+    start("resume", ${JSON.stringify(old)});
+    fs.rmdirSync(temp);
+    const deadline = Date.now() + 5000;
+    const check = () => {
+      const retried = read();
+      if (retried === switched && Date.now() < deadline) return setTimeout(check, 25);
+      console.log(JSON.stringify({ opened, switched, retried }));
+    };
+    check();
   `);
   const env = { ...process.env, ANVIL_TERMINAL_AGENT_REPORT: report,
     NODE_OPTIONS: `--require ${JSON.stringify(path.resolve(__dirname, "../data/tools/agent-sessions/pi.cjs"))}` };
@@ -85,11 +97,12 @@ test("the Pi report names a conversation that Pi opens without writing", (t) => 
   delete env.ANVIL_PI_STATUS;
   const result = spawnSync(process.execPath, [script], { env, cwd: root, encoding: "utf8", timeout: 30000 });
   assert.equal(result.status, 0, result.stderr);
-  const { opened, switched } = JSON.parse(result.stdout.trim().split(/\r?\n/).pop());
+  const { opened, switched, retried } = JSON.parse(result.stdout.trim().split(/\r?\n/).pop());
   assert.match(opened, new RegExp(`^pid=${"\\d+"}$`, "m"));
   assert.ok(opened.includes(`session=${old}\n`), opened);
   // A new conversation replaces the old one, so a revival does not resume the wrong conversation.
   assert.ok(switched.includes(`session=${fresh}\n`), switched);
+  assert.equal(retried, opened, "a transient report failure kept the previous conversation");
 });
 
 // Subagents whose results wake Pi, or a session move, continue after Pi's turn. While Pi waits for such work, its step

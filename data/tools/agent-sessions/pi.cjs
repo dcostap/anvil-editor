@@ -59,17 +59,23 @@ try { (() => {
     else if (args[i].startsWith("--session=")) explicit = args[i].slice(10);
   }
   if (explicit && /\.jsonl$/i.test(explicit)) explicit = path.resolve(explicit);
-  let current = null;
-  const save = (session) => {
+  let current = null, retry;
+  const save = (session, delay = 100) => {
+    // A later switch supersedes a pending retry, even if it returns to the last saved file.
+    clearTimeout(retry);
     if (session === current) return;
-    current = session;
     const lines = [`pid=${process.pid}`, `ppid=${process.ppid}`, `exe=${process.execPath}`];
     if (script) lines.push(`script=${script}`);
     lines.push(`session=${session}`);
     try {
       writeFileSync(report + ".tmp", lines.join("\n") + "\n");
       renameSync(report + ".tmp", report);
-    } catch {}
+      current = session;
+    } catch {
+      // A scanner can block replacement. A read-only /resume may never write another message.
+      retry = setTimeout(() => save(session, Math.min(delay * 2, 5000)), delay);
+      retry.unref();
+    }
   };
   if (explicit) save(explicit);
   // Pi can open a conversation and write nothing to it, such as after /resume or --continue.
