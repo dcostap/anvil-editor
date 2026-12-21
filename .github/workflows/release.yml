@@ -8,11 +8,11 @@ on:
         required: true
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   windows:
-    name: Windows x86_64
+    name: Windows x86_64 and Android
     runs-on: windows-2022
     defaults:
       run:
@@ -22,7 +22,7 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag }}
+          ref: refs/tags/${{ inputs.tag }}
 
       - name: Set up MSYS2
         uses: msys2/setup-msys2@v2
@@ -86,6 +86,65 @@ jobs:
             Remove-Item $key -ErrorAction SilentlyContinue
           }
 
+      - name: Stage Windows and Android binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-android
+          path: |
+            dist/anvil.exe
+            dist/anvil-companion.apk
+          if-no-files-found: error
+
+  linux:
+    name: Linux Machine x86_64
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake meson ninja-build pkg-config liblua5.4-dev libpcre2-dev libuchardet-dev ripgrep
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Build, test and package the Machine
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+          ANVIL_TEST_PI: '1'
+        run: |
+          npm install -g @earendil-works/pi-coding-agent@1.10.0
+          bash scripts/build-machine-linux.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-machine
+          path: dist/anvil-machine-linux-x86_64.tar.gz
+          if-no-files-found: error
+
+  publish:
+    name: Publish release
+    needs: [windows, linux]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Check all three assets before publishing
+        run: |
+          test -s dist/anvil.exe
+          test -s dist/anvil-companion.apk
+          test -s dist/anvil-machine-linux-x86_64.tar.gz
+
       - name: Add binaries to release
         uses: softprops/action-gh-release@v2.2.2
         with:
@@ -94,4 +153,5 @@ jobs:
           files: |
             dist/anvil.exe
             dist/anvil-companion.apk
+            dist/anvil-machine-linux-x86_64.tar.gz
           generate_release_notes: true

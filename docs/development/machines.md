@@ -8,7 +8,21 @@ See [Machines](../machines.md) for the design and remaining work. These notes de
 
 Use the Linux-only target for `anvil serve` and `anvil machine`. It uses the same Machine protocol, authentication, TLS implementation, Lua services, and worker threads as the desktop. It does not initialize video or require a display. The default build still targets the editor.
 
-The host launcher needs glibc 2.34 or later for `posix_spawn_file_actions_addclosefrom_np`. On Ubuntu 24.04, install `build-essential`, `cmake`, `git`, `meson`, `ninja-build`, `pkg-config`, `liblua5.4-dev`, `libpcre2-dev`, `libuchardet-dev`, and `ripgrep`. Use Zig 0.17.0 for the patched Ghostty subproject. Run these commands from the checkout. Use separate Linux build directories. Keep credentials and session state on the Linux filesystem, not a Windows mount.
+#### Install a release
+
+Download `anvil-machine-linux-x86_64.tar.gz` from [GitHub Releases](https://github.com/dcostap/anvil-editor/releases) on an x86-64 Ubuntu 24.04 host. Extract the whole archive: `bin/anvil` needs the adjacent `lib` and `share` trees. Node and Pi are separate installs.
+
+```sh
+sudo apt install liblua5.4-0 libpcre2-8-0 libuchardet0 ripgrep
+mkdir -p "$HOME/.local"
+tar -xzf anvil-machine-linux-x86_64.tar.gz -C "$HOME/.local"
+```
+
+#### Build from source
+
+The host launcher needs glibc 2.34 or later for `posix_spawn_file_actions_addclosefrom_np`. On Ubuntu 24.04, install `build-essential`, `cmake`, `curl`, `git`, `meson`, `ninja-build`, `pkg-config`, `liblua5.4-dev`, `libpcre2-dev`, `libuchardet-dev`, `xz-utils`, and `ripgrep`. From the checkout, `bash scripts/build-machine-linux.sh` fetches the pinned Zig toolchain, builds the server and tests the archive before putting it in `dist/`. The release job sets `ANVIL_TEST_PI=1` with Node 24 and Pi on `PATH`.
+
+For an incremental development build, use Zig 0.17.0 for the patched Ghostty subproject and separate Linux build directories. Keep credentials and session state on the Linux filesystem, not a Windows mount.
 
 ```sh
 meson subprojects download ghostty
@@ -19,6 +33,8 @@ meson install -C build-linux-machine
 ```
 
 Use the shared Ghostty library. With SIMD off, the static library can replace the server's `calloc` and `free` with weak stubs. The install copies the shared library into `lib/anvil`.
+
+#### Start and pair
 
 Start the server as the Linux user who owns the Projects. Install Node and Pi on that user's `PATH`. Run `pi` once to sign in on Linux. To serve a fixed Project list, name each Project folder. Anvil listens on loopback. Keep the listener private. Full control lets the paired device run commands as that Linux user, even outside the listed Projects.
 

@@ -49,7 +49,7 @@ Both the embedded runtime and Meson installs include the complete `licenses/` tr
 
 ### GitHub releases
 
-The release workflow (`.github/workflows/release.yml`) builds `anvil.exe` for Windows x86_64 and `anvil-companion.apk` for Android arm64 and x86_64. It uploads both files to the same GitHub Release after the build and signature checks pass. To release, push a tag, then start the workflow by hand:
+The release workflow (`.github/workflows/release.yml`) builds `anvil.exe` for Windows x86_64 and `anvil-companion.apk` for Android arm64 and x86_64. A parallel Ubuntu 24.04 job builds `anvil-machine-linux-x86_64.tar.gz` for a [Linux Machine without a desktop](machines.md#linux-without-a-desktop). Only the publish job has write access to the release. It waits for both builds, the APK signature check and the tests of the unpacked Linux archive. To release, push a tag, then start the workflow by hand:
 
 ```sh
 git tag -a v1.0.1 -m "Anvil 1.0.1"
@@ -58,13 +58,13 @@ git push origin v1.0.1
 gh workflow run release.yml --repo dcostap/anvil-editor --ref v1.0.1 -f tag=v1.0.1
 ```
 
-A tag push does not start the workflow. This repository is a fork, and GitHub records no push event for its tags. The run takes about 30 minutes. Use `gh run watch` to follow it, then `gh release view v1.0.1` to check that the release has `anvil.exe` and `anvil-companion.apk`.
+A tag push does not start the workflow. This repository is a fork, and GitHub records no push event for its tags. Use `gh run watch` to follow it, then `gh release view v1.0.1` to check that the release has all three files.
 
 Versions use `MAJOR.MINOR.PATCH`. Set the version in `meson.build` before you tag. The plugin API version (`mod_version` in `meson.build`) is separate.
 
 Plugins declare it in their `mod-version` header. Change it only when the plugin API changes.
 
-To retry a failed build, run the same `gh workflow run` command again. Do not commit release binaries; `*.exe` and `*.apk` are ignored.
+To retry a failed build, run the same `gh workflow run` command again. Do not commit release binaries; `*.exe`, `*.apk` and `*.tar.gz` are ignored.
 
 The workflow uses the same standalone script as the local Windows build. The executable is unsigned, so Windows SmartScreen can show a warning.
 
