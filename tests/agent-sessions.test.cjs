@@ -67,6 +67,7 @@ test("the Pi report names a conversation that Pi opens without writing", (t) => 
   // A fake interactive Pi loads its --extension and starts sessions as Pi does.
   const script = path.join(root, "pi.js");
   fs.writeFileSync(script, `
+    if (process.env.STOP_BEFORE_SESSION_START) process.exit(1);
     const handlers = {};
     const extension = process.argv.find((arg) => arg.endsWith("pi-status.cjs"));
     require(extension)({ on: (event, handler) => { handlers[event] = handler; } });
@@ -95,6 +96,11 @@ test("the Pi report names a conversation that Pi opens without writing", (t) => 
     NODE_OPTIONS: `--require ${JSON.stringify(path.resolve(__dirname, "../data/tools/agent-sessions/pi.cjs"))}` };
   delete env.ANVIL_TERMINAL_AGENT_OWNER;
   delete env.ANVIL_PI_STATUS;
+  const failed = { ...env, STOP_BEFORE_SESSION_START: "1" };
+  assert.equal(spawnSync(process.execPath, [script, "--session", old], { env: failed }).status, 1);
+  assert.ok(!fs.existsSync(report), "Pi claimed the conversation before opening it");
+  assert.equal(spawnSync(process.execPath, [script, "--no-extensions", "--session", old], { env: failed }).status, 1);
+  assert.ok(fs.readFileSync(report, "utf8").includes(`session=${old}\n`), "no explicit-session fallback without extensions");
   const result = spawnSync(process.execPath, [script], { env, cwd: root, encoding: "utf8", timeout: 30000 });
   assert.equal(result.status, 0, result.stderr);
   const { opened, switched, retried } = JSON.parse(result.stdout.trim().split(/\r?\n/).pop());
@@ -102,7 +108,11 @@ test("the Pi report names a conversation that Pi opens without writing", (t) => 
   assert.ok(opened.includes(`session=${old}\n`), opened);
   // A new conversation replaces the old one, so a revival does not resume the wrong conversation.
   assert.ok(switched.includes(`session=${fresh}\n`), switched);
-  assert.equal(retried, opened, "a transient report failure kept the previous conversation");
+  assert.ok(retried.includes(`session=${old}\n`), "a transient report failure kept the previous conversation");
+  const source = opened.match(/^source=(.+)$/m)?.[1];
+  assert.ok(source && retried.includes(`source=${source}\n`));
+  const revision = text => Number(text.match(/^revision=(\d+)$/m)?.[1]);
+  assert.ok(revision(opened) < revision(switched) && revision(switched) < revision(retried));
 });
 
 // Subagents whose results wake Pi, or a session move, continue after Pi's turn. While Pi waits for such work, its step

@@ -19,6 +19,13 @@ int main(void) {
   assert(!anvil_terminal_agent_matches("notpid=123\npid=123x\nppid=-123\n", 123));
   assert(!anvil_terminal_agent_matches("pid=4294967419\n", 123));
   assert(!anvil_terminal_agent_matches("pid=0\n", 0));
+  const char *saved = "pid=42\nppid=1\nexe=pi\nsource=first\nrevision=2\nsession=old.jsonl\n";
+  assert(anvil_terminal_agent_newer(saved, "pid=42\nppid=1\nexe=pi\nsource=first\nrevision=3\nsession=new.jsonl\n"));
+  assert(!anvil_terminal_agent_newer(saved, "pid=42\nppid=1\nexe=pi\nsource=first\nrevision=1\nsession=older.jsonl\n"));
+  assert(!anvil_terminal_agent_newer(saved, "pid=42\nppid=1\nexe=pi\nsource=other\nrevision=3\nsession=new.jsonl\n"));
+  assert(!anvil_terminal_agent_newer(saved, "pid=42\nppid=1\nexe=pi\nsource=first\nrevision=3\nsession="));
+  assert(!anvil_terminal_agent_newer(saved, NULL));
+  assert(!anvil_terminal_agent_newer("", ""));
   assert(anvil_terminal_recovery_parse("return {}", &recovery));
   assert(!recovery.pid && !recovery.command[0] && !recovery.agent[0]);
   assert(anvil_terminal_recovery_parse("\n  interrupted_command = \"\xff\",", &recovery));

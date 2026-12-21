@@ -12,4 +12,5 @@ typedef struct {
 /* Read only the recovery fields of the host's generated Lua record. Never execute it. */
 bool anvil_terminal_recovery_parse(const char *record, AnvilTerminalRecovery *recovery);
 bool anvil_terminal_agent_matches(const char *report, uint32_t pid);
+bool anvil_terminal_agent_newer(const char *saved, const char *report);
 #endif

@@ -1629,6 +1629,9 @@ static int f_terminal_new(lua_State *L) {
         }
         session->host_pid = (DWORD)pid;
         memcpy(session->id, id, sizeof(session->id));
+        lua_getfield(L, 1, "resume_pending");
+        session->revived = lua_toboolean(L, -1);
+        lua_pop(L, 1);
         session->initial_restore = true;
         session->preserve_grid = !has_size;
         started = true; /* The worker authenticates the pipe and waits for WELCOME. */

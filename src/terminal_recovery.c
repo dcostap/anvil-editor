@@ -68,3 +68,23 @@ bool anvil_terminal_agent_matches(const char *report, uint32_t pid) {
   }
   return false;
 }
+
+/* Only the selection may change. The prefix includes Pi's process-specific source,
+   both PIDs and the exact executable and script that the host already verified. */
+bool anvil_terminal_agent_newer(const char *saved, const char *report) {
+  const char *source = saved ? strstr(saved, "\nsource=") : NULL;
+  if (!source || !report) return false;
+  source += strlen("\nsource=");
+  const char *old = strchr(source, '\n');
+  if (!old || old == source || strncmp(old, "\nrevision=", 10)) return false;
+  old += 10;
+  size_t prefix = (size_t)(old - saved);
+  if (strncmp(saved, report, prefix)) return false;
+  const char *next = report + prefix;
+  uint32_t before, after;
+  if (!number(&old, &before) || !number(&next, &after) || after <= before ||
+      strncmp(next, "\nsession=", 9)) return false;
+  next += 9;
+  size_t length = strcspn(next, "\r\n\"");
+  return length && next[length] == '\n' && !next[length + 1];
+}

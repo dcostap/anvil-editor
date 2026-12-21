@@ -49,30 +49,44 @@ local function check_owner(directory, id, listed, wanted)
   end
   local record = read_record(directory .. id .. ".lua", id)
   if not record then return nil, "Cannot read Terminal Session " .. id end
-  if record.status == "exited" or record.resume_claimed ~= nil or record.busy == false then return end
+  if record.status == "exited" or record.resume_claimed ~= nil then return end
+  if record.busy == false and not report.session then return end
   if not listed then
     local saved = (record.recovery_agent or ""):match("\nsession=([^\r\n]+)")
     if not saved or conversation_key(saved) ~= wanted then return end
   end
   local state, pid = host_state(record), record.interrupted_pid
   if state == "ended" then return end
+  -- The record can be stale in either direction. A matching report from a live
+  -- process cannot be ignored just because the last checkpoint showed an idle shell.
+  local agent = tonumber(report.pid)
+  local created = record.recovery_agent == text and record.agent_created or nil
+  local live = agent and system.process_state(agent, created)
+  if live == "ended" and state == "running" then return end
   if state ~= "running" or record.status ~= "running" or record.busy ~= true
-      or not report.session or not tonumber(report.pid) or type(pid) ~= "number" then
+      or not report.session or not agent or type(pid) ~= "number" then
     return nil, "Cannot verify Pi ownership in Terminal Session " .. id
   end
-  if pid > 0 and (pid == tonumber(report.pid) or pid == tonumber(report.ppid)) then
-    -- The host checks the report's timestamp against this child's creation time.
-    if record.recovery_agent == nil or record.recovery_agent == text then return id end
-    return nil, "Waiting for the Pi report in Terminal Session " .. id
-  end
-  if record.agent_app == "pi" then return nil, "Waiting for the Pi process in Terminal Session " .. id end
+  if live == "running" and pid > 0 and (pid == agent or pid == tonumber(report.ppid)) then return id end
+  return nil, "Waiting for the Pi process in Terminal Session " .. id
 end
 
 local function check_resume(directory, payload)
   local except, conversation = payload.except, payload.agent_session
   if payload.exe then
     local record = read_record(directory .. except .. ".lua", except)
+    -- Queuing the decision does not mean the host received it. After acceptance
+    -- it keeps its claim until a verified report or the end of the command.
+    if record and not record.resume_pending then
+      if record.resume_claimed then return {pending = true} end
+      return {done = true, opened = record.resume_claimed == nil and (record.recovery_agent or "") ~= ""}
+    end
+    if payload.sent then return {pending = true} end
     if not record or not record.resume_claimed then return {error = "Waiting for the Pi launch claim"} end
+    -- The host may have recovered a newer selection than the pre-launch record.
+    -- Check and launch exactly the conversation for which it took the claim.
+    local saved = (record.recovery_agent or ""):match("\nsession=([^\r\n]+)")
+    if saved and saved ~= conversation then return {updated = record} end
   end
   local names, err = system.list_dir(directory)
   if not names then return {error = err or "Cannot list Terminal Sessions"} end

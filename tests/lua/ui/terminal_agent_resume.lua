@@ -20,6 +20,30 @@ local function record(id)
   return assert(load(text, "session record", "t", {}))()
 end
 
+local ffi, kernel
+if PLATFORM == "Windows" then
+  ffi = require "ffi"
+  ffi.cdef [[
+    void * __stdcall OpenProcess(unsigned long access, int inherit, unsigned long pid);
+    int __stdcall TerminateProcess(void *process, unsigned int code);
+    unsigned long __stdcall WaitForSingleObject(void *handle, unsigned long milliseconds);
+    int __stdcall CloseHandle(void *handle);
+    int __stdcall MultiByteToWideChar(unsigned int, unsigned long, const char *, int, wchar_t *, int);
+    void * __stdcall CreateFileW(const wchar_t *, unsigned long, unsigned long, void *, unsigned long, unsigned long, void *);
+  ]]
+  kernel = ffi.load("kernel32")
+end
+
+local function block_record(id)
+  local path = USERDIR .. "/terminal-sessions/" .. id .. ".lua"
+  local length = kernel.MultiByteToWideChar(65001, 0, path, -1, nil, 0)
+  local wide = ffi.new("wchar_t[?]", length)
+  test.equal(kernel.MultiByteToWideChar(65001, 0, path, -1, wide, length), length)
+  local handle = kernel.CreateFileW(wide, 0x80000000, 1, nil, 3, 128, nil)
+  test.ok(handle ~= ffi.cast("void *", -1))
+  return function() kernel.CloseHandle(handle) end
+end
+
 local function screen_text(view)
   local capture = view.session and view.session:text_capture()
   return capture and capture.text or ""
@@ -144,16 +168,6 @@ test.describe("Terminal agent resume", function()
       local cli = system.getcwd() .. "/tests/fixtures/fake-pi/dist/cli.js"
       local view = ready(terminal.open { cwd = system.getcwd(), shell = "cmd.exe /D /Q" })
       local state = view:get_state()
-      local ffi = require "ffi"
-      pcall(ffi.cdef, [[
-        void * __stdcall OpenProcess(unsigned long access, int inherit, unsigned long pid);
-        int __stdcall TerminateProcess(void *process, unsigned int code);
-        unsigned long __stdcall WaitForSingleObject(void *handle, unsigned long milliseconds);
-        int __stdcall CloseHandle(void *handle);
-        int __stdcall MultiByteToWideChar(unsigned int, unsigned long, const char *, int, wchar_t *, int);
-        void * __stdcall CreateFileW(const wchar_t *, unsigned long, unsigned long, void *, unsigned long, unsigned long, void *);
-      ]])
-      local kernel = ffi.load("kernel32")
       local handle = kernel.OpenProcess(0x100001, 0, view.session:stats().host_pid)
       local restored, held_record
       local ok, err = pcall(function()
@@ -164,13 +178,8 @@ test.describe("Terminal agent resume", function()
             and saved.interrupted_command and saved.interrupted_command:find("cli.js", 1, true)
         end), "Pi did not start: " .. screen_text(view))
         local first, current = session_file_name(dir)
-        local record_path = USERDIR .. "/terminal-sessions/" .. state.session_id .. ".lua"
-        local length = kernel.MultiByteToWideChar(65001, 0, record_path, -1, nil, 0)
-        local wide = ffi.new("wchar_t[?]", length)
-        test.equal(kernel.MultiByteToWideChar(65001, 0, record_path, -1, wide, length), length)
         -- Model a scanner that permits reads but blocks replacement of the record.
-        held_record = kernel.CreateFileW(wide, 0x80000000, 1, nil, 3, 128, nil)
-        test.ok(held_record ~= ffi.cast("void *", -1))
+        held_record = block_record(state.session_id)
         local function read_log()
           local file = assert(io.open(USERDIR .. "/logs/terminal-session-" .. state.session_id .. ".log", "rb"))
           local text = file:read("*a"); file:close(); return text
@@ -180,7 +189,7 @@ test.describe("Terminal agent resume", function()
         test.ok(wait_for(view, function()
           return read_log():find("failure: registry write Windows error=", log_start, true)
         end), "the locked record did not block its replacement")
-        kernel.CloseHandle(held_record); held_record = nil
+        held_record(); held_record = nil
         test.ok(wait_for(view, function()
           for _, name in ipairs(system.list_dir(dir)) do
             if name:match("%.jsonl$") and name ~= first then current = name end
@@ -200,7 +209,7 @@ test.describe("Terminal agent resume", function()
         local option = core.nag_view.options and core.nag_view.options[1]
         test.ok(not (option and option.rerun), "revival asked before resuming Pi")
       end)
-      if held_record and held_record ~= ffi.cast("void *", -1) then kernel.CloseHandle(held_record) end
+      if held_record then held_record() end
       if core.nag_view.options and core.nag_view.options[1] and core.nag_view.options[1].rerun then
         core.nag_view.hovered_item = 2; require("core.command").perform("core:select_dialog_entry")
       end
@@ -376,7 +385,6 @@ test.describe("Terminal agent resume", function()
     local cli = system.getcwd() .. "/tests/fixtures/fake-pi/dist/cli.js"
     local view = ready(terminal.open { cwd = system.getcwd(), shell = "cmd.exe /D /Q" })
     local state = view:get_state()
-    local kernel = require("ffi").load("kernel32")
     local handle = kernel.OpenProcess(0x100001, 0, view.session:stats().host_pid)
     local previous_quit = core.quit_request
     local restored
@@ -427,7 +435,7 @@ test.describe("Terminal agent resume", function()
     view = ready(view or terminal.open { cwd = system.getcwd() })
     local cli = system.getcwd() .. "/tests/fixtures/fake-pi/dist/cli.js"
     local options = session and string.format('--session "%s" --model-events', session)
-      or string.format('--session-dir "%s"', dir)
+      or string.format('--session-dir "%s" --model-events', dir)
     test.ok(view:write_input(string.format('& "%s" "%s" %s\r', exe, cli, options)))
     test.ok(wait_for(view, function()
       local saved = record(view.session_id)
@@ -444,6 +452,179 @@ test.describe("Terminal agent resume", function()
     test.ok(wait_for(nil, function() return system.process_state(host) == "ended" end, 30))
     return state
   end
+
+  local function recovery_case(name, folder, run)
+    test.it(name, function()
+      test.skip_if(PLATFORM ~= "Windows", "ConPTY is Windows-specific")
+      local exe = find_runtime("node")
+      test.skip_if(not exe, "node is not installed")
+      terminal._set_native_for_tests(nil)
+      local dir = USERDIR .. "/" .. folder
+      system.mkdir(dir)
+      local views, release = {}
+      local function open(state, shell)
+        local view = state and terminal.from_state(state) or terminal.TerminalView {cwd = system.getcwd(), shell = shell}
+        views[#views + 1] = view
+        return view
+      end
+      local function block(view)
+        release = block_record(view.session_id)
+        return function() release(); release = nil end
+      end
+      local ok, err = pcall(run, exe, dir, open, block)
+      if release then release() end
+      for _, view in ipairs(views) do view:on_close() end
+      require("terminal_native").finish_close_commands()
+      test.ok(test.remove_tree(dir))
+      test.ok(ok, err)
+    end)
+  end
+
+  recovery_case("tracks Pi ahead of a background shell child", "pi background", function(exe, dir, open)
+    local view = ready(open(nil, "cmd.exe /D /Q"))
+    local cli = system.getcwd() .. "/tests/fixtures/fake-pi/dist/cli.js"
+    test.ok(view:write_input(string.format('start "" /b ping.exe -n 90 127.0.0.1 >nul & "%s" "%s" --session-dir "%s"\r', exe, cli, dir)))
+    test.ok(wait_for(view, function() return record(view.session_id).recovery_agent ~= "" end, 20),
+      "the background child hid Pi")
+    local restored = open(finish(view))
+    test.ok(wait_for(restored, function() return #launches(dir) == 2 end, 30))
+    test.equal(without_extension(launches(dir)[2])[2]:match("[^/\\]+$"), session_file_name(dir))
+  end)
+
+  recovery_case("recovers a switch that reached the Pi report but not the host record", "pi switch crash", function(exe, dir, open, block)
+    local view = start_pi(exe, dir, open())
+    local state, first = view:get_state(), session_file_name(dir)
+    local unblock = block(view)
+    test.ok(view:write_input("new\r"))
+    local current
+    test.ok(wait_for(view, function()
+      local f = io.open(USERDIR .. "/terminal-sessions/" .. state.session_id .. ".agent", "rb")
+      if not f then return end
+      current = f:read("*a"):match("session=([^\r\n]+)"); f:close()
+      return current and not current:find(first, 1, true)
+    end, 30))
+    local host = kernel.OpenProcess(0x100001, 0, view.session:stats().host_pid)
+    test.ok(kernel.TerminateProcess(host, 99) ~= 0 and kernel.WaitForSingleObject(host, 5000) == 0)
+    kernel.CloseHandle(host); unblock(); view:detach_session()
+    local restored = open(state)
+    test.ok(wait_for(restored, function() return #launches(dir) == 2 end, 30))
+    test.equal(without_extension(launches(dir)[2])[2], current)
+  end)
+
+  recovery_case("keeps recovery if the automatic command fails before Pi starts", "pi failed launch", function(exe, dir, open)
+    local state = finish(start_pi(exe, dir, open()))
+    local saved = record(state.session_id).recovery_agent
+    local old = os.getenv("NODE_OPTIONS") or ""
+    system.setenv("NODE_OPTIONS", "--invalid-anvil-test-option")
+    local ok, failed = pcall(open, state)
+    system.setenv("NODE_OPTIONS", old)
+    test.ok(ok, failed)
+    test.ok(wait_for(failed, function()
+      local r = record(state.session_id)
+      return r.command_finished > 0 and not r.resume_claimed and screen_text(failed):find("not allowed", 1, true)
+    end, 30), "the failed resume did not release its claim")
+    finish(failed)
+    test.equal(record(state.session_id).recovery_agent, saved)
+    local restored = open(state)
+    test.ok(wait_for(restored, function() return #launches(dir) == 2 end, 30))
+    test.equal(without_extension(launches(dir)[2])[2]:match("[^/\\]+$"), session_file_name(dir))
+  end)
+
+  recovery_case("releases a fast failed cmd.exe launch without losing recovery", "pi failed cmd", function(exe, dir, open)
+    local original = ready(open(nil, "cmd.exe /D /Q"))
+    local cli = system.getcwd() .. "/tests/fixtures/fake-pi/dist/cli.js"
+    test.ok(original:write_input(string.format('"%s" "%s" --session-dir "%s"\r', exe, cli, dir)))
+    test.ok(wait_for(original, function() return record(original.session_id).recovery_agent ~= "" end, 30))
+    local state = finish(original)
+    local old = os.getenv("NODE_OPTIONS") or ""
+    system.setenv("NODE_OPTIONS", "--invalid-anvil-test-option")
+    local ok, failed = pcall(open, state)
+    system.setenv("NODE_OPTIONS", old)
+    test.ok(ok, failed)
+    test.ok(wait_for(failed, function() return screen_text(failed):find("not allowed", 1, true) end, 30))
+    test.ok(wait_for(failed, function() return not record(state.session_id).resume_claimed end, 10), "cmd kept the claim")
+    failed:detach_session()
+    local attached = ready(open(state))
+    local restored = open(finish(attached))
+    test.ok(wait_for(restored, function() return #launches(dir) == 2 end, 30))
+  end)
+
+  recovery_case("continues the pending ownership check after reattaching", "pi pending attach", function(exe, dir, open)
+    local state = finish(start_pi(exe, dir, open()))
+    local file = dir .. "/" .. session_file_name(dir)
+    test.ok(os.rename(file, file .. ".held")); test.ok(system.mkdir(file))
+    local pending = open(state)
+    test.ok(wait_for(pending, function()
+      return pending.state == "running" and record(state.session_id).resume_claimed and not pending.agent_resume_command
+    end, 30))
+    pending:detach_session()
+    test.ok(wait_for(nil, function() return not record(state.session_id).attached end, 30))
+    test.ok(test.remove_tree(file)); test.ok(os.rename(file .. ".held", file))
+    local attached = open(state)
+    test.ok(wait_for(attached, function() return #launches(dir) == 2 end, 20), "reattachment stranded Pi")
+    test.equal(without_extension(launches(dir)[2])[2]:match("[^/\\]+$"), session_file_name(dir))
+  end)
+
+  recovery_case("rechecks an undelivered resume after transport reconnect", "pi transport", function(exe, dir, open)
+    local state = finish(start_pi(exe, dir, open()))
+    local restored = open(state)
+    -- Simulate a queued write lost with the pipe before it reaches the host.
+    local write = restored.write_input
+    function restored:write_input(text, resume)
+      if not resume then return write(self, text, resume) end
+      self.write_input = nil
+      require("terminal_native")._break_transport_for_tests(self.session)
+      return true
+    end
+    test.ok(wait_for(restored, function() return restored.session:stats().attach_count > 1 end, 30))
+    test.ok(wait_for(restored, function() return #launches(dir) == 2 end, 15), "the queued launch was lost with the pipe")
+    test.equal(without_extension(launches(dir)[2])[2]:match("[^/\\]+$"), session_file_name(dir))
+  end)
+
+  recovery_case("does not discard recovery for a stale busy record after Pi exits", "pi stale owner", function(exe, dir, open, block)
+    local state = finish(start_pi(exe, dir, open()))
+    local other = start_pi(exe, dir, open(), dir .. "/" .. session_file_name(dir))
+    local unblock = block(other)
+    test.ok(other:write_input("exit\r"))
+    test.ok(wait_for(other, function() return other.busy == false end, 30))
+    local restored = open(state)
+    test.ok(wait_for(restored, function()
+      return #launches(dir) == 3 or record(state.session_id).recovery_agent == ""
+    end, 30))
+    unblock()
+    test.ok(wait_for(other, function() return record(other.session_id).recovery_agent == "" end, 30))
+    test.equal(#launches(dir), 3, "the other Pi was gone but its stale record blocked revival")
+  end)
+
+  recovery_case("holds the launch claim through detach until the live record is published", "pi blocked publication", function(exe, dir, open, block)
+    local one = finish(start_pi(exe, dir, open()))
+    local two = finish(start_pi(exe, dir, open(), dir .. "/" .. session_file_name(dir)))
+    local first = open(one)
+    -- Let the shell attach but don't let its View dispatch the resume yet.
+    test.ok(wait_for(nil, function()
+      local _, status = first.session:update()
+      return status.kind == "running" and not status.replaying and record(one.session_id).resume_claimed
+    end, 30))
+    local host = first.session:stats().host_pid
+    local unblock = block(first)
+    test.ok(wait_for(first, function()
+      local log = io.open(USERDIR .. "/logs/terminal-session-" .. one.session_id .. ".log", "rb")
+      if not log then return end
+      local text = log:read("*a"); log:close()
+      return #launches(dir) == 3 and text:find("live or new command released", 1, true)
+    end, 30))
+    first:detach_session()
+    local second = open(two)
+    test.ok(wait_for(second, function() return second.state == "running" end, 30))
+    local duplicate = wait_for(second, function() return #launches(dir) > 3 end, 3)
+    unblock()
+    local attached = ready(open(one))
+    test.equal(attached.session:stats().host_pid, host, "detach killed the host when it could not replace its record")
+    test.not_ok(duplicate, "the second Terminal wrote while the first Pi was live but not yet published")
+    test.ok(wait_for(second, function() return record(two.session_id).recovery_agent == "" end, 30))
+    test.equal(#launches(dir), 3)
+    test.equal(attached.session_id, one.session_id)
+  end)
 
   test.it("resumes only one writer when two saved Terminals revive the same conversation together", function()
     test.skip_if(PLATFORM ~= "Windows", "ConPTY is Windows-specific")
@@ -495,7 +676,10 @@ test.describe("Terminal agent resume", function()
       local control = require("core.control").new()
       local job = control:call("terminal", {action = "revive", terminal = id, request_id = "resume"}, "test")
       restored = panes.find(job.pane).current_view
-      test.ok(wait_for(restored, function() control:tick(); return #launches(dir) == 2 end, 30),
+      test.ok(wait_for(restored, function()
+        control:tick()
+        return #launches(dir) == 2 and control:call("operation_read", {operation = job.operation}, "test").status ~= "starting"
+      end, 30),
         "Pi did not resume: " .. tostring(restored.state) .. " " .. tostring(restored.launch_error) .. " " .. screen_text(restored))
       local result = control:call("operation_read", {operation = job.operation}, "test")
       test.equal(result.status, "ready")
@@ -562,9 +746,17 @@ test.describe("Terminal agent resume", function()
       local saved = record(state.session_id)
       test.equal(saved.interrupted_pid, 0)
       test.equal(saved.agent_app, "pi")
+      -- Drop the first Client before it can dispatch the legacy report.
+      restored = terminal.from_state(state)
+      test.ok(wait_for(nil, function()
+        local _, status = restored.session:update()
+        return status.kind == "running" and not status.replaying
+      end, 30))
+      restored:detach_session()
+      test.ok(wait_for(nil, function() return not record(state.session_id).attached end, 30))
       restored = panes.place(function() return terminal.from_state(state) end, { placement = "current" })
       test.ok(wait_for(restored, function() return #launches(dir) == 2 end, 15),
-        "revival did not resume Pi: " .. screen_text(restored))
+        "reattachment did not resume legacy Pi: " .. screen_text(restored))
       local resumed = without_extension(launches(dir)[2])
       test.equal(resumed[1], "--session")
       test.equal(resumed[2]:match("[^/\\]+$"), session_file_name(dir))
@@ -661,14 +853,6 @@ test.describe("Terminal agent resume", function()
     local shell = string.format('cmd.exe /D /Q /K if exist "%s" exit 7', (flag:gsub("/", "\\")))
     local view = ready(terminal.open { cwd = cwd, shell = shell })
     local state = view:get_state()
-    local ffi = require "ffi"
-    pcall(ffi.cdef, [[
-      void * __stdcall OpenProcess(unsigned long access, int inherit, unsigned long pid);
-      int __stdcall TerminateProcess(void *process, unsigned int code);
-      unsigned long __stdcall WaitForSingleObject(void *handle, unsigned long milliseconds);
-      int __stdcall CloseHandle(void *handle);
-    ]])
-    local kernel = ffi.load("kernel32")
     local handle = kernel.OpenProcess(0x100001, 0, view.session:stats().host_pid)
     local lost, restored
     local ok, err = pcall(function()

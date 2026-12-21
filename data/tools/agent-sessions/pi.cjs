@@ -42,12 +42,16 @@ try { (() => {
     "--no-extensions", "--export", "--list-models"]);
   const given = process.argv.slice(2);
   const options = given.indexOf("--") >= 0 ? given.slice(0, given.indexOf("--")) : given;
+  let reportsOpen = false;
   if (!subcommands.has(given[0]) && !options.some((arg) => skip.has(arg.split("=")[0]))) {
     // pi-device.cjs adds Device Tools only in a Terminal whose Project is on another Machine.
     for (const [name, flag] of [["pi-status.cjs", "ANVIL_PI_STATUS"], ["pi-control.cjs", "ANVIL_PI_CONTROL"],
         ["pi-device.cjs", "ANVIL_PI_DEVICE"]]) {
       const extension = path.join(__dirname, name);
-      if (process.env[flag] !== "0" && fs.existsSync(extension)) process.argv.splice(2, 0, "--extension", extension);
+      if (process.env[flag] !== "0" && fs.existsSync(extension)) {
+        process.argv.splice(2, 0, "--extension", extension);
+        if (name === "pi-status.cjs") reportsOpen = true;
+      }
     }
   }
 
@@ -59,17 +63,21 @@ try { (() => {
     else if (args[i].startsWith("--session=")) explicit = args[i].slice(10);
   }
   if (explicit && /\.jsonl$/i.test(explicit)) explicit = path.resolve(explicit);
-  let current = null, retry;
+  // The host can die between this atomic rename and its own checkpoint. A PID alone
+  // cannot distinguish a later switch from a different Pi that reused the PID.
+  const source = require("crypto").randomUUID();
+  let current = null, retry, revision = 0;
   const save = (session, delay = 100) => {
     // A later switch supersedes a pending retry, even if it returns to the last saved file.
     clearTimeout(retry);
     if (session === current) return;
     const lines = [`pid=${process.pid}`, `ppid=${process.ppid}`, `exe=${process.execPath}`];
     if (script) lines.push(`script=${script}`);
-    lines.push(`session=${session}`);
+    lines.push(`source=${source}`, `revision=${revision + 1}`, `session=${session}`);
     try {
       writeFileSync(report + ".tmp", lines.join("\n") + "\n");
       renameSync(report + ".tmp", report);
+      revision++;
       current = session;
     } catch {
       // A scanner can block replacement. A read-only /resume may never write another message.
@@ -77,7 +85,9 @@ try { (() => {
       retry.unref();
     }
   };
-  if (explicit) save(explicit);
+  // An argument is only intent: Pi can fail before opening the file. Use it as
+  // a fallback only when there will be no session_start notification.
+  if (explicit && !reportsOpen) save(explicit);
   // Pi can open a conversation and write nothing to it, such as after /resume or --continue.
   // pi-status.cjs names each conversation that Pi opens. Only the terminal's own Pi sets this.
   globalThis[Symbol.for("anvil.agent-session.report")] = (file) => {

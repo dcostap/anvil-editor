@@ -91,7 +91,8 @@ test.describe("Pi controls Anvil", function()
         return result.status == "completed" or result.status == "failed" or result.status == "interrupted"
       end, 120), "Pi task did not finish")
       local report = assert(io.open(USERDIR .. "/terminal-sessions/" .. ready.terminal .. ".agent", "rb"))
-      local executable = report:read("*a"):match("\nexe=([^\r\n]+)")
+      local original = report:read("*a")
+      local executable = original:match("\nexe=([^\r\n]+)")
       report:close()
       test.ok(executable and common.path_equals(executable, pi), "The terminal did not run the selected Pi")
       local diagnostic = io.open(root .. "/model-error.txt", "rb")
@@ -121,6 +122,21 @@ test.describe("Pi controls Anvil", function()
       local count = 0
       for _, pane in ipairs(panes.ordered()) do if not initial[pane.id] then count = count + 1 end end
       test.equal(count, 2, "The parent and child each need one visible Pane")
+      -- A real Pi must reopen the same transcript, not merely receive a --session argument.
+      local parent = panes.find(launched.pane).current_view
+      local state, host = parent:get_state(), parent.session:stats().host_pid
+      local conversation = assert(original:match("\nsession=([^\r\n]+)"))
+      parent:end_session()
+      local native = require "terminal_native"
+      native.finish_close_commands()
+      test.ok(wait(function() return system.process_state(host) == "ended" end, 30))
+      local restored = panes.place(function() return terminal.from_state(state) end, {placement = "new"})
+      test.ok(wait(function()
+        local text = native.read_session_record(state.session_id)
+        local saved = text and assert(load(text, "session record", "t", {}))()
+        return saved and saved.agent_created and saved.recovery_agent ~= original and
+          saved.recovery_agent:find("\nsession=" .. conversation .. "\n", 1, true)
+      end, 45), "Pi did not reopen its saved conversation: " .. tostring(restored.launch_error))
     end)
     runtime.stop()
     machine_server.stop(machine)

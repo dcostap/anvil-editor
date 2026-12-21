@@ -177,10 +177,23 @@ test.describe("Terminal Session records", function()
       local result = run_worker(payload)
       test.ok(result.error, "an unverified host allowed resume")
       test.is_nil(result.owner, "an unverified host claimed ownership")
-      local text = "pid=1234\nppid=1\nsession=" .. payload.agent_session .. "\n"
+      local pid, created = system.get_process_id(), system.get_process_creation_time()
+      local text = "pid=" .. pid .. "\nppid=1\nsession=" .. payload.agent_session .. "\n"
+      write(report, text)
       write(directory .. id .. ".lua", string.format("return {session_id=%q, host_pid=%d, host_creation_time=%q, "
-        .. "busy=true, status='running', interrupted_pid=1234, recovery_agent=%q}", id,
-        system.get_process_id(), system.get_process_creation_time(), text))
+        .. "busy=false, status='running', interrupted_pid=0, recovery_agent=''}", id, pid, created))
+      test.ok(run_worker(payload).error, "a stale idle record hid the live process in the report")
+      local function owner_record(agent_created)
+        write(directory .. id .. ".lua", string.format("return {session_id=%q, host_pid=%d, host_creation_time=%q, "
+          .. "busy=true, status='running', interrupted_pid=%d, recovery_agent=%q, agent_created=%q}", id,
+          pid, created, pid, text, agent_created))
+      end
+      owner_record("0000000000000001")
+      test.is_nil(run_worker(payload).owner, "a reused process ID claimed the conversation")
+      write(report, text .. "newer=1\n")
+      test.ok(run_worker(payload).error, "the old process identity authorized a launch over a newer report")
+      write(report, text)
+      owner_record(created)
       test.equal(run_worker(payload).owner, id)
       test.ok(os.remove(report))
       test.ok(run_worker(payload).error, "a missing report hid a running owner")

@@ -99,12 +99,13 @@ struct TerminalHost {
      Keep that interrupted command until it is still live or the user starts another command. */
   struct {
     AnvilTerminalRecovery saved;
+    char agent_created[ANVIL_PROCESS_TIME_LENGTH + 1];
     unsigned long session_generation, command_generation;
     unsigned long resume_generation, resume_session_generation;
     DWORD resume_pid;
     HANDLE claim;
     char claim_name[64];
-    bool held, starting, resuming;
+    bool held, starting, resuming, resume_ended;
   } recovery;
   unsigned long command_generation;
   /* The last older process that named the shell's reused ID as its parent. It is logged once. */
@@ -211,6 +212,8 @@ static bool registry_host_live(TerminalHost *host) {
   DWORD error;
   HANDLE process = anvil_process_open(pid, wanted, &error);
   if (process) CloseHandle(process);
+  else if (error != ERROR_PROCESS_ABORTED)
+    host_log(host, "revival: cannot verify previous host pid=%lu Windows error=%lu", pid, (unsigned long)error);
   return error != ERROR_PROCESS_ABORTED;
 }
 
@@ -242,6 +245,39 @@ static bool live_agent_matches(const TerminalHost *host, const char *report, con
   const FILETIME *created = &host->interrupted_created;
   return report && (created->dwLowDateTime || created->dwHighDateTime) &&
     CompareFileTime(created, written) <= 0 && anvil_terminal_agent_matches(report, host->interrupted_pid);
+}
+
+/* Ownership is about Pi itself, not the host or a launcher that can outlive it. */
+static void save_agent(TerminalHost *host, const char *report, const FILETIME *written) {
+  if (!live_agent_matches(host, report, written)) return;
+  if (host->recovery.agent_created[0] && !strcmp(host->recovery.saved.agent, report)) return;
+  strcpy(host->recovery.saved.agent, report);
+  host->recovery.agent_created[0] = 0;
+  DWORD pid;
+  if (sscanf(report, "pid=%lu", &pid) != 1) return;
+  FILETIME created = host->interrupted_created;
+  if (pid != host->interrupted_pid) {
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    FILETIME unused;
+    if (!process) return;
+    bool ok = GetProcessTimes(process, &created, &unused, &unused, &unused) != FALSE;
+    CloseHandle(process);
+    if (!ok || CompareFileTime(&created, written) > 0) return;
+  }
+  snprintf(host->recovery.agent_created, sizeof(host->recovery.agent_created), "%08lx%08lx",
+    created.dwHighDateTime, created.dwLowDateTime);
+}
+
+/* Keep the exact report used by the process probe. Reopening the report during
+   the next registry write can fail after the probe has released recovery. */
+static void checkpoint_command(TerminalHost *host, const char *report, const FILETIME *written) {
+  if (host->recovery.saved.pid != host->interrupted_pid ||
+      host->recovery.command_generation != host->command_generation) host->recovery.saved.agent[0] = 0;
+  strcpy(host->recovery.saved.command, host->interrupted_command);
+  strcpy(host->recovery.saved.input, host->interrupted_input);
+  host->recovery.saved.pid = host->interrupted_pid;
+  host->recovery.command_generation = host->command_generation;
+  save_agent(host, report, written);
 }
 
 /* A scan cannot see another automatic launch until its first process probe. Keep a
@@ -308,20 +344,14 @@ static bool write_registry(TerminalHost *host) {
     unsigned long generation = anvil_session_end_generation();
     if (anvil_session_end_pending() || generation != host->recovery.session_generation) host->recovery.held = true;
     host->recovery.session_generation = generation;
-    if (!host->recovery.held) {
-      bool same_command = host->recovery.saved.pid == host->interrupted_pid &&
-        host->recovery.command_generation == host->command_generation;
-      strcpy(host->recovery.saved.command, host->interrupted_command);
-      strcpy(host->recovery.saved.input, host->interrupted_input);
-      host->recovery.saved.pid = host->interrupted_pid;
-      host->recovery.command_generation = host->command_generation;
-      if (!same_command) host->recovery.saved.agent[0] = 0;
-      if (live_agent_matches(host, report, &written)) strcpy(host->recovery.saved.agent, report);
-    }
+    if (!host->recovery.held) checkpoint_command(host, report, &written);
     registry_string(file, "interrupted_command", host->recovery.saved.command);
     fprintf(file, "  interrupted_pid = %lu,\n", (unsigned long)host->recovery.saved.pid);
     registry_string(file, "recovery_agent", host->recovery.saved.agent);
+    if (host->recovery.saved.agent[0] && host->recovery.agent_created[0])
+      registry_string(file, "agent_created", host->recovery.agent_created);
     claiming = host->recovery.starting && host->recovery.claim_name[0];
+    if (claiming && !host->recovery.resuming) fputs("  resume_pending = true,\n", file);
     if (host->recovery.starting) fprintf(file, "  resume_claimed = %s,\n", claiming && host->recovery.claim ? "true" : "false");
     AgentRecord agent = host->agent, step = host->step;
     char model[sizeof(host->agent_model)];
@@ -662,6 +692,14 @@ static void apply_mark(TerminalHost *host) {
     if (text[5] != '?') apply_status(host, text + 5);
     return;
   }
+  /* cmd.exe has no OSC 133 integration. Its resume line emits this after the
+     program exits, including when a failed startup fits between two probes. */
+  if (!strncmp(text, "7502;", 5) && !strcmp(text + 5, host->id)) {
+    EnterCriticalSection(&host->lock);
+    if (host->recovery.resuming) host->recovery.resume_ended = true;
+    LeaveCriticalSection(&host->lock);
+    return;
+  }
   if (!host->pty.shell_integration || strncmp(text, "133;", 4) || !strchr("ABCD", text[4]) || !text[4] ||
       (text[5] && text[5] != ';')) return;
   char tag[48]; int tag_length = snprintf(tag, sizeof(tag), "anvil=%s", host->nonce);
@@ -976,6 +1014,10 @@ static void reap_client(HostClient *client) {
     InterlockedExchange(&host->editor_request, 0); host->editor_client = -1;
   }
   bool attached = any_attached(host);
+  if (!attached && host->recovery.claim && host->recovery.starting && !host->recovery.resuming) {
+    CloseHandle(host->recovery.claim);
+    host->recovery.claim = NULL;
+  }
   /* The others learn that this Client left. */
   if (attached && !host->stop) send_roles(host, NULL);
   client->used = false;
@@ -1175,16 +1217,14 @@ static bool shell_busy(TerminalHost *host, char *command, size_t capacity, DWORD
   /* `ProcessIdList` is declared with one element. Index past it through a plain pointer. */
   const ULONG_PTR *members = (const ULONG_PTR *)((const char *)list + offsetof(JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList));
   bool busy = false, unknown = false;
-  /* Store PowerShell can start Pi outside its job. Check the report's process and launcher as
-     additional candidates, not as proof. Both still need a live direct child of this shell.
-     The last candidate is the command that an earlier probe found. Then a failed report read
-     cannot remove a Pi that still runs. */
+  /* Prefer a verified Pi or its launcher over arbitrary background children. Store PowerShell
+     can start Pi outside its job. A failed report read must not demote a still-live Pi. */
   DWORD reported = 0, launcher = 0, hint_pid = 0;
   if (report && sscanf(report, "pid=%lu\nppid=%lu", &reported, &launcher) == 2) hint_pid = reported;
   DWORD count = list->NumberOfProcessIdsInList;
   for (DWORD index = 0; index < count + 3; index++) {
-    bool hint = index >= count && index < count + 2, known = index == count + 2;
-    DWORD child = known ? host->interrupted_pid : hint ? hint_pid : (DWORD)members[index];
+    bool hint = index < 2, known = index == 2;
+    DWORD child = known ? host->interrupted_pid : hint ? hint_pid : (DWORD)members[index - 3];
     if (hint) hint_pid = 0;
     if (!child || child == pid) continue;
     HANDLE process;
@@ -1196,7 +1236,7 @@ static bool shell_busy(TerminalHost *host, char *command, size_t capacity, DWORD
       process = anvil_process_open(child, expected, &error);
       if (!process) { if (error != ERROR_PROCESS_ABORTED) unknown = true; continue; }
     } else {
-      process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | (index >= count ? SYNCHRONIZE : 0), FALSE, child);
+      process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | (hint || known ? SYNCHRONIZE : 0), FALSE, child);
       /* A member that ended after the list was read is gone. Any other failure hides a possible child. */
       if (!process) { if (!hint && GetLastError() != ERROR_INVALID_PARAMETER) unknown = true; continue; }
     }
@@ -1515,22 +1555,25 @@ int anvil_terminal_host_main(int argc, char **argv) {
     if (!revival_lock || registry_host_live(&host)) { error = ERROR_PIPE_BUSY; goto cleanup; }
     char *record = read_text(host.record_path, 1024 * 1024);
     bool recovery_ok = record && anvil_terminal_recovery_parse(record, &host.recovery.saved);
+    bool legacy_pi = recovery_ok && !host.recovery.saved.pid && strstr(record, "\n  busy = true,") &&
+      strstr(record, "\n  agent_app = \"pi\",");
     free(record);
     if (!recovery_ok) { error = ERROR_INVALID_DATA; goto cleanup; }
-    if (!host.recovery.saved.has_agent) {
-      host.recovery.saved.agent[0] = 0;
-      char *report = read_text(host.agent_report_path, sizeof(host.recovery.saved.agent));
-      if (anvil_terminal_agent_matches(report, host.recovery.saved.pid)) strcpy(host.recovery.saved.agent, report);
-      free(report);
-    } else if (!anvil_terminal_agent_matches(host.recovery.saved.agent, host.recovery.saved.pid)) {
-      host.recovery.saved.agent[0] = 0;
+    char *report = read_text(host.agent_report_path, sizeof(host.recovery.saved.agent));
+    /* Preserve the legacy selection across another host death or Client detach.
+       The replacement shell has no live Pi status to authorize a second fallback. */
+    DWORD pid;
+    if (legacy_pi && report && sscanf(report, "pid=%lu", &pid) == 1) host.recovery.saved.pid = pid;
+    if (report && (legacy_pi || !host.recovery.saved.has_agent || anvil_terminal_agent_newer(host.recovery.saved.agent, report))) {
+      strcpy(host.recovery.saved.agent, report);
     }
+    if (!anvil_terminal_agent_matches(host.recovery.saved.agent, host.recovery.saved.pid)) host.recovery.saved.agent[0] = 0;
     if (host.recovery.saved.agent[0]) claim_name(&host, host.recovery.saved.agent);
-    else if (!host.recovery.saved.pid) {
-      /* Older hosts could save Pi's status without its child PID. */
-      char *report = read_text(host.agent_report_path, sizeof(host.recovery.saved.agent));
-      claim_name(&host, report);
-      free(report);
+    free(report);
+    if (host.recovery.claim_name[0]) {
+      char marker[64];
+      snprintf(marker, sizeof(marker), "\033]7502;%s\007", host.id);
+      SetEnvironmentVariableA("ANVIL_PI_RESUME_END", marker);
     }
     try_claim(&host);
     host.recovery.held = host.recovery.starting = true;
@@ -1591,7 +1634,9 @@ int anvil_terminal_host_main(int argc, char **argv) {
       host_log(&host, "moved to another Project");
       if (!save_snapshot(&host, false)) write_registry(&host);
     }
-    if (InterlockedExchange(&host.activate_requested, 0)) {
+    /* DETACH also confirms adoption of a prepared shell. An ordinary live host
+       already has a record: a blocked replacement must retry, not kill Pi. */
+    if (InterlockedExchange(&host.activate_requested, 0) && host.prepared) {
       host.prepared = false;
       busy_probe_at = 0;
       EnterCriticalSection(&host.lock); host.status_pending = true; LeaveCriticalSection(&host.lock);
@@ -1744,15 +1789,22 @@ int anvil_terminal_host_main(int argc, char **argv) {
       /* Use this fresh process probe, not cached busy state, when a canceled shutdown releases recovery. */
       bool release = command_pid || host.command_running || host.command_generation != host.recovery.command_generation;
       if (host.recovery.starting) {
-        if (try_claim(&host)) command_changed = true;
-        release = host.command_generation != host.recovery.command_generation;
+        if (attached && try_claim(&host)) command_changed = true;
+        release = reported || host.command_generation != host.recovery.command_generation;
         if (host.recovery.resuming) {
           bool completed = host.command_generation >= host.recovery.resume_generation &&
             !host.command_running && host.command_finished > 0;
-          if (host.recovery.resume_pid && !command_pid && !busy) completed = true;
-          release = reported || host.command_generation > host.recovery.resume_generation ||
-            (host.recovery.resume_pid && command_pid && host.recovery.resume_pid != command_pid) ||
-            (completed && anvil_session_end_generation() == host.recovery.resume_session_generation);
+          if ((host.recovery.resume_pid || host.recovery.resume_ended) && !command_pid && !busy) completed = true;
+          release = reported || host.command_generation > host.recovery.resume_generation;
+          /* A prompt after a failed launch is not evidence that Pi opened and closed
+             the conversation. Keep it until the user starts a different command. */
+          if (!release && completed && anvil_session_end_generation() == host.recovery.resume_session_generation) {
+            host.recovery.resuming = false;
+            host.recovery.claim_name[0] = 0;
+            host.recovery.command_generation = host.command_generation;
+            command_changed = true;
+            host_log(&host, "Pi resume command ended without a verified report; keep recovery");
+          }
           if (command_pid && !host.recovery.resume_pid &&
               (!host.pty.shell_integration || host.command_generation >= host.recovery.resume_generation))
             host.recovery.resume_pid = command_pid;
@@ -1764,8 +1816,10 @@ int anvil_terminal_host_main(int argc, char **argv) {
         command_changed = true;
         host_log(&host, "Windows session recovery: live or new command released the interrupted command");
       }
-      if (!host.recovery.held && reported &&
-          strcmp(report, host.recovery.saved.agent)) command_changed = true;
+      if (!host.recovery.held && reported && (strcmp(report, host.recovery.saved.agent) || !host.recovery.agent_created[0])) {
+        checkpoint_command(&host, report, &written);
+        command_changed = true;
+      }
       bool busy_changed = host.busy != busy;
       if (busy_changed) {
         host.busy = busy;

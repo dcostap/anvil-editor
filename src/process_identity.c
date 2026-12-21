@@ -36,7 +36,11 @@ static DWORD inaccessible_state(DWORD pid, const char *time) {
     NTSTATUS status = query(SystemProcessInformation, bytes, capacity, &length);
     if ((ULONG)status == 0xc0000004u) { /* STATUS_INFO_LENGTH_MISMATCH */
       free(bytes);
-      capacity = length > capacity ? length : capacity * 2;
+      /* Threads can start between the size query and the snapshot. Allocating
+         exactly the reported length can exhaust every retry during startup. */
+      if (length > 16 * 1024 * 1024) return ERROR_ACCESS_DENIED;
+      capacity = length > capacity ? length + 65536 : capacity * 2;
+      if (capacity > 16 * 1024 * 1024) capacity = 16 * 1024 * 1024;
       continue;
     }
     DWORD result = ERROR_ACCESS_DENIED;

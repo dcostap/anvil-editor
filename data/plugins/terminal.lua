@@ -351,8 +351,7 @@ end
 -- with Pi, so the report then counts without the process check.
 local function agent_resume_report(record)
   local pid = record.interrupted_pid
-  local identified = type(pid) == "number" and pid > 0 and type(record.interrupted_command) == "string"
-    and record.interrupted_command ~= ""
+  local identified = type(pid) == "number" and pid > 0
   if not identified and not (record.busy == true and record.agent_app == "pi") then return nil end
   local text = record.recovery_agent
   if text == nil or (not identified and text == "") then
@@ -481,6 +480,7 @@ function TerminalView:start_session(options)
     self.record_project = record.movable and record.project_path or nil
     native_options.cols, native_options.rows = nil, nil
     native_options.session_id = record.session_id
+    native_options.resume_pending = record.resume_pending
     native_options.pane_attach = record.pane_attach
     if record.pane_identity then native_options.shared_id = self.shared_id end
     native_options.host_pid = record.host_pid
@@ -498,6 +498,7 @@ function TerminalView:start_session(options)
     session, start_error = self:new_remote_session(native_options, options.session_id, options.restore)
   elseif not session then
     session, start_error, transport_error = native.new(native_options)
+    if session and record and record.resume_pending then self:restore_interrupted_command(record) end
   end
   -- Only a proven host exit permits revival under the saved ID.
   if record and not session and transport_error == 1067 then
@@ -1095,6 +1096,9 @@ function TerminalView:run_command_line(text, resume_agent)
     -- Unlike --%, this also preserves literal %ENVIRONMENT_VARIABLE% arguments.
     text = "Start-Process -FilePath " .. quote(exe)
       .. (args ~= "" and " -ArgumentList " .. quote(args) or "") .. " -NoNewWindow -Wait"
+  elseif resume_agent then
+    local name = common.basename(shell:match('^%s*"([^"]+)"') or shell:match("^%s*(%S+)") or "")
+    if name == "cmd" or name == "cmd.exe" then text = text .. " & echo %ANVIL_PI_RESUME_END%" end
   end
   return self:write_input(text .. "\r", resume_agent)
 end
@@ -1110,31 +1114,50 @@ end
 -- Any other interrupted command returns to the new prompt as typed input. Enter runs it again.
 function TerminalView:return_interrupted_command()
   local resume, conversation, text = self.agent_resume_command, self.agent_resume_session, self.interrupted_input
-  -- Keep the conversation pending until the ownership check decides whether Pi can resume.
+  -- Keep the conversation pending until the host publishes the outcome, not just
+  -- until the Client queues its decision. Devices use this for revival readiness.
   self.agent_resume_command, self.interrupted_input = nil, nil
   if resume then
     -- Another Terminal can have the conversation open, such as after /resume or a host restore.
     -- Two Pi processes must not write one session file.
     local session, deadline = self.session, system.get_time() + 10
+    local sent_on, fresh
     local function failed(reason)
       session:defer_agent()
       self.agent_resume_session = nil
       core.error("Terminal Session %s could not resume Pi: %s. Kept the saved conversation.", self.session_id, reason)
     end
     local check
+    local function retry()
+      core.add_thread(function() coroutine.yield(0.25); check() end)
+    end
     local function finish(result)
-      if self.session ~= session or self.state ~= "running" or system.is_session_ending() then return end
-      if result.error then
-        if system.get_time() >= deadline then return failed(result.error) end
-        core.add_thread(function() coroutine.yield(0.25); check() end)
+      if self.session ~= session then return end
+      if self.state ~= "running" or system.is_session_ending() then return check() end
+      if result.updated then
+        resume, conversation = agent_resume_report(result.updated)
+        if not resume then return failed("Invalid updated Pi report") end
+        self.agent_resume_session = conversation
+        return check()
+      end
+      if result.error or result.pending then
+        if system.get_time() >= deadline then return failed(result.error or "Waiting for Pi to open its conversation") end
+        return retry()
+      end
+      if result.done then
+        self.agent_resume_session = nil
+        if result.opened then self.pi_conversation = not fresh end
         return
       end
-      self.agent_resume_session = nil
+      -- A write can be lost with the pipe. Only a new attachment may retry it,
+      -- and only if the host still has not accepted a decision.
+      sent_on, fresh = self.attach_count, result.fresh
+      deadline = system.get_time() + 30
       if result.owner then
         if not session:resume_agent() then return failed("Could not notify the shell") end
         core.log_quiet("Terminal Session %s did not resume its Pi session: Terminal Session %s has it open",
           self.session_id, result.owner)
-        return
+        return retry()
       end
       -- A new Pi has no file until its first reply. Never replay the original arguments:
       -- they may name another conversation, continue one or submit a prompt.
@@ -1142,16 +1165,18 @@ function TerminalView:return_interrupted_command()
       local command = '"' .. resume.exe .. '"' .. (resume.script and ' "' .. resume.script .. '"' or "")
         .. ' ' .. option .. ' "' .. (result.fresh or conversation) .. '"'
       if not self:run_command_line(command, true) then return failed("Could not send the command") end
-      self.pi_conversation = not result.fresh
       core.log_quiet("Terminal Session %s %s", self.session_id,
-        result.fresh and "Pi had no saved conversation; started it again" or "resumed its Pi session")
+        result.fresh and "requested a fresh Pi" or "requested Pi resume")
+      retry()
     end
     function check()
-      if self.session ~= session or self.state ~= "running" or system.is_session_ending() then return end
+      if self.session ~= session then return end
+      if self.state == "reconnecting" or system.is_session_ending() then return retry() end
+      if self.state ~= "running" then return end
       local job, err = require("core.worker_pool").system():submit {
         kind = "core.workers.terminal_sessions", priority = "interactive",
         payload = {userdir = USERDIR, agent_session = conversation, except = self.session_id,
-          exe = resume.exe, script = resume.script},
+          exe = resume.exe, script = resume.script, sent = sent_on ~= nil and sent_on == self.attach_count},
         on_result = function(message) finish(message.payload) end,
         on_error = function(message) finish({error = tostring(message.error)}) end,
       }
@@ -3240,6 +3265,7 @@ function TerminalView:detach_session()
   if self.vt_trace_path then self:stop_vt_trace() end
   self.session:detach()
   self.session = nil
+  self.agent_resume_command, self.agent_resume_session, self.interrupted_input = nil, nil, nil
   self.running, self.state = false, "detached"
   if core.request_workspace_save then core.request_workspace_save("terminal detach") end
   core.log_quiet("Terminal session %d detached: id=%s", self.log_id, tostring(self.session_id))
@@ -3278,6 +3304,7 @@ function TerminalView:reattach_session()
     options.scrollback_lines = terminal_config.scrollback_lines
     options.project_path = self:record_project_path()
     options.session_id, options.host_pid = record.session_id, record.host_pid
+    options.resume_pending = record.resume_pending
     options.pane_attach = record.pane_attach
     if record.pane_identity then options.shared_id = self.shared_id end
     options.host_creation_time, options.pipe_name = record.host_creation_time, record.pipe_name
@@ -3289,6 +3316,7 @@ function TerminalView:reattach_session()
     return false
   end
   self.record_project = record.movable and record.project_path or nil
+  if record.resume_pending then self:restore_interrupted_command(record) end
   self:adopt_session(session)
   self.existing_host = true
   core.log_quiet("Terminal Session %s reattached", tostring(self.session_id))
