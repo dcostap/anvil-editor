@@ -166,7 +166,7 @@ Pane Close ends each Terminal through the same End path when it saves the Pane f
 
 A Reopen during End waits on the attach worker for the old host to exit, then uses normal disk revival. The UI thread never waits. The Terminal keeps its ID and saved screen.
 
-Pi resumes its saved conversation through normal revival. Automatic cleanup removes a session only when its host has ended and its `.closed` marker is older than 30 days. End does not start this period. A Workspace can keep a Terminal waiting for revival indefinitely, with or without a Snooze. Run `ui/terminal_session_cleanup.lua`, `ui/reopen_pane.lua`, `ui/terminal_revival.lua`, `ui/terminal_agent_resume.lua` and `anvil:sidebar-scan` after changes.
+Pi resumes its saved conversation through normal revival. Automatic cleanup removes a session only when its host has ended and its `.closed` marker is older than 30 days. It also removes a Terminal log when its session has no record and the log is older than 7 days. End does not start this period. A Workspace can keep a Terminal waiting for revival indefinitely, with or without a Snooze. Run `ui/terminal_session_cleanup.lua`, `ui/reopen_pane.lua`, `ui/terminal_revival.lua`, `ui/terminal_agent_resume.lua` and `anvil:sidebar-scan` after changes.
 
 ## Shell commands and Project moves
 

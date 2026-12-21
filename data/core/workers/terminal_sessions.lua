@@ -103,5 +103,19 @@ return { run = function(payload, ctx)
       if mutex ~= nil then kernel.CloseHandle(mutex) end
     end
   end
+  -- A session's log can outlive its record, so a failed session can be examined. Session logs use the same limit.
+  if not payload.id then
+    local logs = payload.userdir .. "/logs/"
+    local oldest = os.time() - 7 * 24 * 60 * 60
+    for _, name in ipairs(system.list_dir(logs) or {}) do
+      if ctx.cancelled() then break end
+      local id = name:match("^terminal%-session%-([0-9a-f]+)%.log$")
+      if id and #id == 32 then
+        local info = system.get_file_info(logs .. name)
+        local _, _, reason = system.get_file_info(directory .. id .. ".lua")
+        if info and info.modified < oldest and reason == "not_found" then os.remove(logs .. name) end
+      end
+    end
+  end
   ctx.send { type = "result", payload = { removed = removed } }
 end }
