@@ -38,7 +38,7 @@ end
 if PLATFORM == "Windows" then
   SERVICES[#SERVICES + 1] = "core.serve_terminal"
   for _, name in ipairs({"terminal.list", "terminal.attach", "terminal.read", "terminal.write", "terminal.detach",
-      "terminal.start", "pi.new", "pi.start", "terminal.snooze", "terminal.close", "pi.models", "pi.configure", "pi.image", "pi.compact",
+      "terminal.start", "pi.new", "pi.start", "terminal.revive", "terminal.snooze", "terminal.close", "pi.models", "pi.configure", "pi.image", "pi.compact",
       "projects.fold"}) do
     FEATURES[#FEATURES + 1] = name
   end
@@ -52,7 +52,7 @@ local MAX_SAVES, PAIRING_TIME, PAIRING_ATTEMPTS, MAX_NAME = 1024, 300, 5, 100
 -- A View device only reads. These methods need Full control.
 local FULL_CONTROL = {["projects.add"] = true, ["files.transfer"] = true, ["layout.set"] = true, ["files.write"] = true, ["files.put_temp"] = true, ["clipboard.set"] = true, ["files.mkdir"] = true, ["files.move"] = true,
   ["files.copy"] = true, ["files.delete"] = true, ["pairing.start"] = true, ["devices.list"] = true, ["devices.revoke"] = true,
-  ["terminal.start"] = true, ["pi.new"] = true, ["pi.start"] = true, ["terminal.snooze"] = true, ["projects.fold"] = true, ["terminal.close"] = true, ["pi.models"] = true, ["pi.configure"] = true,
+  ["terminal.start"] = true, ["pi.new"] = true, ["pi.start"] = true, ["terminal.revive"] = true, ["terminal.snooze"] = true, ["projects.fold"] = true, ["terminal.close"] = true, ["pi.models"] = true, ["pi.configure"] = true,
   ["pi.image"] = true, ["pi.compact"] = true, ["sharing.set"] = true, ["external.register"] = true, ["external.post"] = true, ["chat.read"] = true,
   ["chat.recipients"] = true, ["chat.send"] = true, ["chat.reply"] = true, ["ports.open"] = true, ["ports.read"] = true,
   ["ports.write"] = true, ["ports.close"] = true, ["work.set"] = true, ["exec.start"] = true, ["exec.read"] = true,
@@ -693,8 +693,7 @@ local function start_pairing(client, id, params)
 end
 
 -- `loaded` marks a Project that a desktop Window shows. `activity` is its last activity in Unix seconds.
--- `projects.list {sessions}` lists the Projects. With `sessions`, each Project has its running Terminal Sessions as
--- `terminal.list` gives them, from one pass over the session records.
+-- `projects.list {sessions, deferred}` optionally includes saved sessions as well as running ones.
 -- The Projects that the desktop Sidebar folds, from its saved state. Each Window saves its own folds. A Project folds
 -- when a Window folds it.
 local function sidebar_folds()
@@ -714,7 +713,7 @@ end
 
 local function list_projects(client, id, params)
   local state, folds, list = shell_state(), sidebar_folds(), {}
-  local sessions = params.sessions == true and server.sessions_by_project and server.sessions_by_project()
+  local sessions = params.sessions == true and server.sessions_by_project and server.sessions_by_project(nil, params.deferred == true)
   for i, project in ipairs(projects()) do
     local key = common.path_compare_key(project.path)
     list[i] = {path = project.path, scratch = project.scratch, loaded = state.loaded[key], activity = state.activity[key],

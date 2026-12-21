@@ -160,6 +160,36 @@ test.describe("Remote Terminal Session", function()
     test.is_nil(result.projects[1].sessions)
   end)
 
+  test.it("offers ended sessions on request without waking them or exposing closed Panes", function(context)
+    local host = context.local_session:stats().host_pid
+    context.local_session:stop()
+    context.local_session = nil
+    require("terminal_native").finish_close_commands()
+    wait_until(function() return system.process_state(host) == "ended" end, "The host did not end")
+    local function sessions(deferred)
+      local err, result = call(context.owner, "projects.list", {sessions = true, deferred = deferred})
+      test.is_nil(err)
+      for _, project in ipairs(result.projects) do
+        if common.path_equals(project.path, context.project) then return project.sessions end
+      end
+    end
+    local saved = sessions(true)
+    test.equal(#saved, 1)
+    test.equal(saved[1].id, context.id)
+    test.ok(saved[1].deferred)
+    test.is_nil(saved[1].busy)
+    test.equal(#sessions(false), 0)
+    local _, live = call(context.owner, "terminal.list", {project = context.project})
+    test.equal(#live.sessions, 0)
+    local args = {project = context.project, terminal = context.id}
+    test.equal(call(context.owner, "terminal.revive", args).code, "not_loaded")
+    local marker = USERDIR .. PATHSEP .. "terminal-sessions" .. PATHSEP .. context.id .. ".closed"
+    assert(io.open(marker, "wb")):close()
+    context.restore = function() os.remove(marker) end
+    test.equal(#sessions(true), 0)
+    test.equal(call(context.owner, "terminal.revive", args).code, "not_found")
+  end)
+
   test.it("shows the Machine's screen, and typing takes control", function(context)
     local err, result = call(context.owner, "terminal.list", {project = context.project})
     test.is_nil(err)
@@ -695,6 +725,7 @@ test.describe("Remote Terminal Session", function()
     local denied = call(context.device, "agent_send", {project = context.project, terminal = context.id,
       instance = "old", text = "must not arrive", request_id = "view-only"})
     test.equal(denied.code, "forbidden")
+    test.equal(call(context.device, "terminal.revive", {project = context.project, terminal = context.id}).code, "forbidden")
 
     context.viewer = remote_session()
     machine_terminal.connect(context.device, context.viewer, context.id)

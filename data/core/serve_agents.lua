@@ -16,7 +16,7 @@ local function publish(path, value)
 end
 
 -- `open_ids` lists the Terminal Session records without a closed marker.
-function M.new(server, live_record, open_ids)
+function M.new(server, live_record, open_ids, saved_session)
   -- One Control for each Project, keyed by its path. It holds the Project's Pi conversations.
   local controls, registered = {}, {}
   local pending = {}
@@ -259,23 +259,27 @@ function M.new(server, live_record, open_ids)
       server.reply(client, id, {result = {}}, json.encode(value))
     end, function() return client.dead end, "work:" .. client.device .. ":" .. params.caller)
   end
-  -- `pi.new {project}` opens a Terminal in a new Pane of the Project and types `pi`, as the Sidebar's New Pi does.
-  -- A Project that no desktop Window shows loads first, without focus. The desktop keeps its focus. The reply gives
-  -- the Terminal Session's ID; Pi connects a few seconds later.
-  methods["pi.new"] = function(client, id, params)
+  -- New Pi and revival both load the Project without focus, then wait for its shell before answering.
+  local function start_terminal(client, id, params, revive)
     local root = server.project_root(params.project)
     if not root then return server.fail(client, id, "outside_project", "This Machine has no such Project") end
+    if revive and not saved_session(params.terminal, root) then
+      return server.fail(client, id, "not_found", "This Project has no such Terminal Session")
+    end
     if not hub then return server.fail(client, id, "disabled", "Agent control is disabled") end
     core.add_thread(function()
       local function editor(name, args)
         local done, ok, value
         hub:editor_call(root, name, args, function(a, b) done, ok, value = true, a, b end, function() return client.dead end)
-        while not done do coroutine.yield(.05) end
+        while not done and not client.dead do coroutine.yield(.05) end
         return ok, value
       end
       -- One request ID for every try, so a try whose reply was lost does not open a second Pane.
       local request = net.random_token()
-      local function start() return editor("terminal_start", {cwd = root, request_id = request}) end
+      local function start()
+        if revive then return editor("terminal", {action = "revive", terminal = params.terminal, request_id = request}) end
+        return editor("terminal_start", {cwd = root, request_id = request})
+      end
       local ok, result = start()
       -- Only a Project without a desktop Window loads. Another failure is the answer.
       if not ok and not client.dead and not tostring(result):find("not loaded", 1, true) then
@@ -290,7 +294,8 @@ function M.new(server, live_record, open_ids)
         local loading, err
         hub:editor_call(window.project, "project", {action = "open", path = root, request_id = net.random_token()},
           function(a, b) done, loading, err = false, a, b end, function() return client.dead end)
-        while done do coroutine.yield(.05) end
+        while done and not client.dead do coroutine.yield(.05) end
+        if client.dead then return end
         if not loading then return server.fail(client, id, "not_loaded", tostring(err)) end
         local deadline = system.get_time() + 20
         repeat
@@ -307,7 +312,10 @@ function M.new(server, live_record, open_ids)
       end
       if client.dead then return end
       if not ok or result.status ~= "ready" then
-        return server.fail(client, id, "failed", ok and result.error or result or "The Terminal did not start")
+        return server.fail(client, id, "failed", (not ok and result or result.error) or "The Terminal did not start")
+      end
+      if revive then
+        return server.reply(client, id, {result = {terminal = result.terminal, pi = result.pi == true}})
       end
       local typed, err = editor("terminal", {action = "input", terminal = result.terminal, text = "pi\r",
         request_id = net.random_token()})
@@ -316,6 +324,8 @@ function M.new(server, live_record, open_ids)
       server.reply(client, id, {result = {terminal = result.terminal}})
     end)
   end
+  methods["pi.new"] = function(client, id, params) return start_terminal(client, id, params, false) end
+  methods["terminal.revive"] = function(client, id, params) return start_terminal(client, id, params, true) end
   -- `terminal.snooze {project, terminal, seconds}` snoozes the Terminal's Pane in the loaded Project, as the Sidebar
   -- does. Without `seconds`, it removes the Snooze.
   methods["terminal.snooze"] = function(client, id, params)

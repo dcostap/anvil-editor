@@ -1126,13 +1126,15 @@ end
 -- Any other interrupted command returns to the new prompt as typed input. Enter runs it again.
 function TerminalView:return_interrupted_command()
   local resume, conversation, text = self.agent_resume_command, self.agent_resume_session, self.interrupted_input
-  self.agent_resume_command, self.agent_resume_session, self.interrupted_input = nil, nil, nil
+  -- Keep the conversation pending until the ownership check decides whether Pi can resume.
+  self.agent_resume_command, self.interrupted_input = nil, nil
   if resume then
     -- Another Terminal can have the conversation open, such as after /resume or a host restore.
     -- Two Pi processes must not write one session file.
     local session = self.session
     local function finish(owner)
       if self.session ~= session or self.state ~= "running" then return end
+      self.agent_resume_session = nil
       if owner then
         session:resume_agent()
         core.log_quiet("Terminal Session %s did not resume its Pi session: Terminal Session %s has it open",
@@ -4023,6 +4025,9 @@ function M.open_session(id, options)
   end
   if not record then record, err = session_record(id) end
   if not record then return nil, err end
+  if open.project and not common.path_equals(open.project, record.project_path) then
+    return nil, "Terminal Session belongs to another Project"
+  end
   if system.get_file_info(closed_session_path(id)) then return nil, "Terminal Pane is closed" end
   return M.open(open)
 end

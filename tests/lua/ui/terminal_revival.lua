@@ -71,6 +71,43 @@ test.describe("Terminal revival", function()
     test.ok(ok, err)
   end)
 
+  test.it("lets a Machine Client revive only the requested Terminal without selecting its Pane", function()
+    test.skip_if(PLATFORM ~= "Windows", "ConPTY is Windows-specific")
+    terminal._set_native_for_tests(nil)
+    local restored = terminal.from_state(ended_shell(), nil, "workspace")
+    local other = terminal.from_state(ended_shell(), nil, "workspace")
+    local runtime = require "core.control_runtime"
+    local machine = dofile("tests/fixtures/machine_server.lua")
+    local active, server, client
+    local ok, err = pcall(function()
+      local pane = panes.create {factory = function() return restored end, focus = false}
+      panes.create {factory = function() return other end, focus = false}
+      active = panes.create {factory = function() return require("core.view")() end}
+      runtime.start()
+      local project, id = core.root_project().path, restored.session_id
+      server = machine.start(USERDIR, {project})
+      client = require("core.machine_client").new(machine.discovery_path(USERDIR))
+      test.ok(wait_for(nil, function() return client.state == "ready" end))
+      local failure, result
+      client:request("terminal.revive", {project = project, terminal = id}, nil, function(e, r) failure, result = e, r end)
+      test.ok(wait_for(restored, function() return failure or result end, 45), "Revival did not answer")
+      test.ok(result, failure and failure.message)
+      test.equal(result.terminal, id)
+      test.equal(result.pi, false)
+      test.equal(restored.state, "running")
+      test.equal(pane.current_view, restored)
+      test.equal(other.state, "deferred")
+      test.equal(panes.active(), active)
+    end)
+    if client then client:close() end
+    machine.stop(server)
+    runtime.stop()
+    restored:on_close()
+    other:on_close()
+    if active then panes.close(active) end
+    test.ok(ok, err)
+  end)
+
   test.it("revives a restored Workspace Terminal when its Pane shows", function()
     test.skip_if(PLATFORM ~= "Windows", "ConPTY is Windows-specific")
     terminal._set_native_for_tests(nil)

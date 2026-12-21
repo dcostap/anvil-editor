@@ -188,6 +188,52 @@ class MachinesTest {
         rule.onNodeWithContentDescription("Loading projects").assertDoesNotExist()
     }
 
+    @Test
+    fun resumesAnOffloadedConversationOnTap() = fakeMachine {
+        reply(request("hello"), """{"level":"full","features":["terminal.list","terminal.revive","terminal.attach"]}""")
+        val list = request("projects.list")
+        assertEquals(true, params.optBoolean("deferred"))
+        repeated["projects.list"] = """{"projects":[{"path":"Garden","sessions":[{"id":"t1","title":"Plant roses","deferred":true}]}]}"""
+        reply(list, repeated.getValue("projects.list"))
+        rule.waitUntil(20_000) { rule.onAllNodes(hasText("Offloaded")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("Plant roses").performClick()
+        val revive = request("terminal.revive")
+        assertEquals("Garden", params.getString("project"))
+        assertEquals("t1", params.getString("terminal"))
+        repeated["projects.list"] = """{"projects":[{"path":"Garden","sessions":[{"id":"t1","title":"Plant roses","agent_app":"pi"}]}]}"""
+        reply(revive, """{"terminal":"t1","pi":true}""")
+        val transcript = request("agent_transcript")
+        assertEquals("t1", params.getString("terminal"))
+        reply(transcript, "{}", """{"instance":"resumed","messages":[]}""")
+        rule.waitUntil(20_000) { rule.onAllNodes(hasText("Message Pi")).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    @Test
+    fun retriesAnOffloadedShellAndAttachesToItsOriginalId() = fakeMachine {
+        repeated["projects.list"] = """{"projects":[{"path":"Garden","sessions":[{"id":"t2","title":"Seedlings","deferred":true}]}]}"""
+        reply(request("hello"), """{"level":"full","features":["terminal.list","terminal.revive","terminal.attach"]}""")
+        rule.waitUntil(20_000) { rule.onAllNodes(hasText("Seedlings")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("Seedlings").performClick()
+        val first = request("terminal.revive")
+        rule.onNodeWithText("Resuming…").assertExists()
+        fail(first, "not_loaded", "Open Anvil on the desktop first")
+        rule.waitUntil(10_000) { rule.onAllNodes(hasText("Open Anvil on the desktop first")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("Seedlings").performTouchInput { longClick() }
+        rule.onNodeWithText("Resume").performClick()
+        reply(request("terminal.revive"), """{"terminal":"t2","pi":false}""")
+        request("terminal.attach")
+        assertEquals("t2", params.getString("id"))
+    }
+
+    @Test
+    fun explainsWhyViewAccessCannotResumeASession() = fakeMachine {
+        repeated["projects.list"] = """{"projects":[{"path":"Garden","sessions":[{"id":"t2","title":"Seedlings","deferred":true}]}]}"""
+        reply(request("hello"), """{"level":"view","features":["terminal.list","terminal.revive","terminal.attach"]}""")
+        rule.waitUntil(20_000) { rule.onAllNodes(hasText("Seedlings")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("Seedlings").performClick()
+        rule.onNodeWithText("Full control", substring = true).assertExists()
+    }
+
     // Sessions that work at the same time keep their places on home, while their activity times trade
     // and their steps change. The Machine lists the most recent first.
     @Test
