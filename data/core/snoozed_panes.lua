@@ -8,9 +8,11 @@ local storage = require "core.storage"
 
 local snoozed_panes = {}
 local deferred = setmetatable({}, {__mode = "k"})
+-- Counts the changes that follow a new saved time. Times that a worker read before such a change are old.
+local changes = 0
 
 function snoozed_panes.wait_for_wake(view)
-  deferred[view] = true
+  deferred[view], changes = true, changes + 1
 end
 
 -- How often, in seconds, this Project compares the Snooze times with the clock.
@@ -26,6 +28,7 @@ function snoozed_panes.session(pane)
 end
 
 local function changed()
+  changes = changes + 1
   if core.request_workspace_save then core.request_workspace_save("snooze") end
 end
 
@@ -46,9 +49,9 @@ function snoozed_panes.wake(target)
   return true
 end
 
-function snoozed_panes.read_times()
-  local ok, times, err = pcall(storage.load, "sidebar", "snoozes")
-  if not ok or err or times ~= nil and type(times) ~= "table" then
+-- Returns nil for times that cannot be used.
+local function checked_times(times, err)
+  if err or times ~= nil and type(times) ~= "table" then
     core.log_quiet("Snoozed Panes: times not read: %s", tostring(err or times))
     return nil
   end
@@ -62,6 +65,13 @@ function snoozed_panes.read_times()
   return times
 end
 
+-- Reads on the UI thread. The regular check uses `refresh`, because a slow disk must not stop the UI.
+function snoozed_panes.read_times()
+  local ok, times, err = pcall(storage.load, "sidebar", "snoozes")
+  if not ok then times, err = nil, times end
+  return checked_times(times, err)
+end
+
 -- The Sidebar owns the saved deadline. Do not publish a wake until it removes that deadline.
 local wake_requests = setmetatable({}, {__mode="k"})
 function snoozed_panes.allow_shared_wake(pane,root)
@@ -69,7 +79,10 @@ function snoozed_panes.allow_shared_wake(pane,root)
   if not session then return true end
   local times = snoozed_panes.read_times()
   if not times then return false end
-  if (times[session] or 0) <= os.time() then wake_requests[pane] = nil; return true end
+  if (times[session] or 0) <= os.time() then
+    wake_requests[pane], changes = nil, changes + 1
+    return true
+  end
   if (wake_requests[pane] or 0) <= system.get_time() then
     local path = require("core.machine_project").root_key(root)
     system.pane_request("sidebar",path,require("core.json").encode({action="snooze",path=path,pane=pane.id,session=session}))
@@ -79,8 +92,8 @@ function snoozed_panes.allow_shared_wake(pane,root)
 end
 
 -- Wakes the Snoozed Panes whose time has come, oldest Snooze first. An unreadable file wakes nothing.
-function snoozed_panes.check()
-  local times = snoozed_panes.read_times()
+function snoozed_panes.check(times)
+  times = times or snoozed_panes.read_times()
   if not times then return 0 end
   local now, due = os.time(), {}
   -- The View can wait in history, or its saved Pane flag can be missing.
@@ -122,13 +135,30 @@ function snoozed_panes.check()
   return count
 end
 
+-- Reads the saved times in a worker, then checks them. Runs in a coroutine.
+function snoozed_panes.refresh()
+  local before, finished, result = changes, false, nil
+  local function done() finished = true end
+  local job = require("core.worker_pool").system():submit {
+    kind = "storage_load", priority = "background",
+    payload = {userdir = USERDIR, module = "sidebar", keys = {"snoozes"}},
+    on_result = function(message) result = message.payload end,
+    on_complete = done, on_error = done, on_cancelled = done,
+  }
+  while job and not finished do coroutine.yield(0.05) end
+  -- The next check reads again after a change that these times can miss.
+  if not result or changes ~= before then return end
+  local times = checked_times(result.values.snoozes, result.errors.snoozes)
+  if times then snoozed_panes.check(times) end
+end
+
 -- Starts the check in a Project that the shell hosts. Only the shell's Sidebar sets Snoozes.
 function snoozed_panes.start()
   if snoozed_panes.started or not system.is_hosted_surface() then return end
   snoozed_panes.started = true
   core.add_thread(function()
     while true do
-      core.try(snoozed_panes.check)
+      core.try(snoozed_panes.refresh)
       coroutine.yield(INTERVAL)
     end
   end)

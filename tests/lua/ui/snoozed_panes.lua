@@ -34,6 +34,21 @@ local function report_item(pane)
   end
 end
 
+-- Runs one check of the saved times as the Project does, with `during` between its request and its result.
+local function refresh(during)
+  local snoozed_panes, worker_pool = require "core.snoozed_panes", require "core.worker_pool"
+  worker_pool.system()
+  local check = coroutine.create(snoozed_panes.refresh)
+  local deadline = system.get_time() + 30
+  while coroutine.status(check) ~= "dead" and system.get_time() < deadline do
+    test.ok(coroutine.resume(check))
+    if during then during(); during = nil end
+    worker_pool.system():drain()
+    coroutine.yield(0.01)
+  end
+  test.equal(coroutine.status(check), "dead", "the check did not finish")
+end
+
 local function members(pane) return layout.leaves(pane.group.root) end
 
 test.describe("Snoozed Panes", function()
@@ -225,6 +240,47 @@ test.describe("Snoozed Panes", function()
     local ok, err = pcall(require("core.snoozed_panes").check)
     system.load_file = load_file
     test.ok(ok, err)
+    test.ok(report_item(t).snoozed, "a failed read woke the Pane")
+  end)
+
+  test.it("checks the saved times without a file call on the UI thread", function()
+    local blocking_calls = require "core.blocking_calls"
+    file()
+    local due, later = terminal("due"), terminal("later")
+    snooze(due); snooze(later)
+    storage.save("sidebar", "snoozes", {due = os.time() - 10, later = os.time() + 3600})
+    refresh() -- Loads the modules that the check needs.
+    snooze(due)
+    blocking_calls.start()
+    local ok, err = pcall(refresh)
+    local callers = blocking_calls.callers()
+    blocking_calls.stop()
+    test.ok(ok, err)
+    for _, caller in ipairs(callers) do
+      test.not_ok(caller.stack:find("snoozed_panes", 1, true), caller.name .. " at " .. caller.stack)
+    end
+    test.is_nil(report_item(due).snoozed)
+    test.ok(report_item(later).snoozed)
+  end)
+
+  test.it("does not undo a Snooze or a wake that comes while the saved times are read", function()
+    file()
+    local t = terminal("t")
+    refresh(function() snooze(t) end)
+    test.ok(report_item(t).snoozed, "times from before the Snooze woke the Pane")
+    storage.save("sidebar", "snoozes", {t = os.time() + 3600})
+    refresh(function() request {action = "unsnooze", pane = t.id} end)
+    test.is_nil(report_item(t).snoozed, "times from before the wake hid the Pane")
+  end)
+
+  test.it("keeps a Snoozed Pane when the worker cannot read its saved times", function()
+    file()
+    local t = terminal("t")
+    snooze(t)
+    local path = USERDIR .. PATHSEP .. "storage" .. PATHSEP .. "sidebar" .. PATHSEP .. "snoozes"
+    storage.save("sidebar", "snoozes", {})
+    local broken = assert(io.open(path, "wb")); broken:write("return {"); broken:close()
+    refresh()
     test.ok(report_item(t).snoozed, "a failed read woke the Pane")
   end)
 
