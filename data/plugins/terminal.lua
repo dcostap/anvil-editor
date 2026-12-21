@@ -370,6 +370,12 @@ local function agent_resume_command(record)
     return nil
   end
   local session = report.session
+  -- Pi writes its conversation file with the first reply. Without one, there is nothing to resume: start Pi again.
+  if identified and session and session:find("%.jsonl$") and not system.get_file_info(session)
+      and report.exe and system.get_file_info(report.exe) then
+    core.log_quiet("Terminal Session %s Pi had no saved conversation; start it again", record.session_id)
+    return record.interrupted_command, nil
+  end
   local parts = { report.exe, report.script, "--session", session }
   if not session or not (session:find("^[%x%-]+$") or (session:find("%.jsonl$") and system.get_file_info(session)))
       or not report.exe or not system.get_file_info(report.exe)
@@ -403,6 +409,13 @@ function TerminalView:new(options, wait_for_pane)
   self.find = TerminalFind(self)
   self.scrollable = true
   self.cursor = "arrow"
+  if fs.machine then
+    -- The pointer or the output can move while a folder listing loads. Check the current cell again.
+    self.link_lookup = { on_ready = function()
+      local cell = self.hover_cell
+      if self.session and cell then self:hover_point_at(cell.col, cell.row) end
+    end }
+  end
   self:refresh_cell_metrics()
   self.cols, self.rows = 80, 24
   self.color_cache = {}
@@ -1113,13 +1126,15 @@ end
 -- Any other interrupted command returns to the new prompt as typed input. Enter runs it again.
 function TerminalView:return_interrupted_command()
   local resume, conversation, text = self.agent_resume_command, self.agent_resume_session, self.interrupted_input
-  self.agent_resume_command, self.agent_resume_session, self.interrupted_input = nil, nil, nil
+  -- Keep the conversation pending until the ownership check decides whether Pi can resume.
+  self.agent_resume_command, self.interrupted_input = nil, nil
   if resume then
     -- Another Terminal can have the conversation open, such as after /resume or a host restore.
     -- Two Pi processes must not write one session file.
     local session = self.session
     local function finish(owner)
       if self.session ~= session or self.state ~= "running" then return end
+      self.agent_resume_session = nil
       if owner then
         session:resume_agent()
         core.log_quiet("Terminal Session %s did not resume its Pi session: Terminal Session %s has it open",
@@ -1129,6 +1144,7 @@ function TerminalView:return_interrupted_command()
         core.log_quiet("Terminal Session %s resumed its Pi session", tostring(self.session_id))
       end
     end
+    if not conversation then return finish(nil) end
     require("core.worker_pool").system():submit {
       kind = "core.workers.terminal_sessions", priority = "interactive",
       payload = { userdir = USERDIR, agent_session = conversation, except = self.session_id },
@@ -1516,6 +1532,9 @@ end
 -- The text of a link's target: its URI, or its path and line.
 local function link_target_text(point)
   if point and point.heading then return point.path .. "#" .. point.heading end
+  if point and point.target_end_line then
+    return string.format("%s:%d-%d", point.path, point.target_line, point.target_end_line)
+  end
   return point and not point.image and (point.uri or (point.target_line
     and string.format("%s:%d", point.path, point.target_line) or point.path))
 end
@@ -2352,8 +2371,7 @@ local function local_path_from_uri(uri)
   elseif path:match("^/[A-Za-z]:") then
     path = path:sub(2)
   end
-  local info = text_poi_locations.file_info(path)
-  return info and (info.type == "file" or info.type == "dir") and path or nil
+  return path
 end
 
 local supported_uri_scheme = system_link.scheme
@@ -2388,18 +2406,6 @@ local function open_terminal_uri(view, uri)
   return system_link.open(uri, nil, client)
 end
 
-function TerminalView:activate_uri(uri)
-  local scheme = supported_uri_scheme(uri)
-  if scheme == "http" or scheme == "https" or scheme == "mailto" then
-    return open_terminal_uri(self, uri)
-  elseif scheme == "file" then
-    local path = local_path_from_uri(uri)
-    if not path then return false end
-    return self:activate_point_of_interest({ path = path })
-  end
-  return false
-end
-
 -- The target of an OSC 8 link: a URI to open, or a local file or folder. `cwd(view)` gives the
 -- folder for a link without a URI scheme. Only such a link reads it.
 local function hyperlink_point(view, uri, cwd)
@@ -2409,19 +2415,43 @@ local function hyperlink_point(view, uri, cwd)
   end
   if view.host then return end
   if type(uri) ~= "string" or uri == "" or #uri > 32768 or uri:find("[%z%c]") then return end
-  -- Split before decoding: %23 belongs to the file name, not the heading.
+  -- Split before decoding: %23 belongs to the file name, not the line range or heading.
   local base, fragment = uri:match("^([^#]+)#(.*)$")
-  if not base or not require("core.markdown.vault_index").is_markdown(base) then base, fragment = uri, nil end
-  local heading = fragment and unescape_link_path(fragment)
-  if fragment and not heading then return end
+  local first, last, heading
+  if fragment then
+    first, last = fragment:match("^L([1-9]%d*)%-L([1-9]%d*)$")
+    first = tonumber(first or fragment:match("^L([1-9]%d*)$"))
+    last = tonumber(last)
+    if first then
+      if first > 2147483647 or last and (last < first or last > 2147483647) then return end
+    elseif require("core.markdown.vault_index").is_markdown(base) then
+      heading = unescape_link_path(fragment)
+      if not heading then return end
+    else
+      base = uri
+    end
+  else
+    base = uri
+  end
   local path
   if scheme == "file" then
     path = local_path_from_uri(base)
   else
     local target = unescape_link_path(base)
-    path = target and text_poi_locations.resolve_path(target, cwd(view), { dirs = true })
+    path = target and text_poi_locations.candidate_path(target, cwd(view))
   end
-  if path then return { kind = "terminal-location", path = path, heading = heading ~= "" and heading or nil } end
+  local info, pending = text_poi_locations.file_info(path, view.link_lookup)
+  if pending or info and (info.type == "file" or info.type == "dir") then
+    return { kind = "terminal-location", path = path, target_line = first, target_end_line = last,
+      heading = heading ~= "" and heading or nil, pending_folder = pending }
+  end
+end
+
+function TerminalView:activate_uri(uri)
+  local scheme = supported_uri_scheme(uri)
+  if not scheme then return false end
+  if scheme ~= "file" then return open_terminal_uri(self, uri) end
+  return self:activate_point_of_interest(hyperlink_point(self, uri, self.get_cwd))
 end
 
 local PLAIN_URI_PATTERNS = {
@@ -2523,12 +2553,12 @@ function TerminalView:point_of_interest_at(col, row, explicit_only)
   if uri_point then return uri_point end
   if self.host then return nil end
   for _, candidate in ipairs(text_poi_locations.extract_candidates(data.text, 128)) do
-    local point = text_poi_locations.resolve_candidate(
-      candidate, self:get_cwd(), "terminal-location"
-    )
-    if point then
-      local hit, first_col, last_col = covers(candidate.col, candidate.col2)
-      if hit then
+    local hit, first_col, last_col = covers(candidate.col, candidate.col2)
+    if hit then
+      local point = text_poi_locations.resolve_candidate(
+        candidate, self:get_cwd(), "terminal-location", self.link_lookup
+      )
+      if point then
         point.col, point.end_col, point.row = first_col, last_col, row
         point.generation = data.generation
         return point
@@ -2540,7 +2570,7 @@ function TerminalView:point_of_interest_at(col, row, explicit_only)
     value = value:gsub("[%.,;%)]+$", "")
     local hit, first_col, last_col = covers(first, first + #value)
     if hit then
-      local info = text_poi_locations.file_info(value)
+      local info = text_poi_locations.file_info(value, self.link_lookup)
       if not info or (info.type ~= "file" and info.type ~= "dir") then return nil end
       return {
         kind = "terminal-location", path = common.normalize_path(value),
@@ -2557,7 +2587,8 @@ local function same_point(a, b)
       and a.x == b.x and a.y == b.y and a.width == b.width and a.height == b.height
   end
   return a and b and a.kind == b.kind and a.uri == b.uri and a.path == b.path
-    and a.target_line == b.target_line and a.target_col == b.target_col and a.heading == b.heading
+    and a.target_line == b.target_line and a.target_end_line == b.target_end_line
+    and a.target_col == b.target_col and a.heading == b.heading
     and a.generation == b.generation and a.col == b.col and a.row == b.row
 end
 
@@ -2590,6 +2621,8 @@ function TerminalView:hover_point_at(col, row)
   self.hover_cell = { col = col, row = row, ctrl = keymap.modkeys.ctrl == true }
   self.hover_point = self.hover_x and self:mouse_point_at(self.hover_x, self.hover_y)
     or self:point_of_interest_at(col, row, not keymap.modkeys.ctrl)
+  -- An explicit link owns its click immediately. Show the target only after the Machine confirms it.
+  if self.hover_point and self.hover_point.pending_folder then self.hover_point = nil end
   self.cursor = self.hover_point and "hand" or "arrow"
   set_link_tooltip(self, self.hover_point)
   core.redraw = true
@@ -2625,7 +2658,26 @@ local function open_location(view, point, opts)
   if not point.path or view.host then return false end
   opts = opts or {}
   local pane = opts.pane or panes.pane_for_view(view)
+  if point.pending_folder then
+    -- Keep only the last click. A late reply must not replace another View or take focus back.
+    local owner, active = panes.pane_for_view(view), core.active_view
+    local function ready()
+      if view.pending_location ~= ready then return end
+      view.pending_location = nil
+      if core.active_view == active and owner and owner.current_view == view and panes.pane_for_view(view) == owner then
+        open_location(view, point, opts)
+      end
+    end
+    if not require("core.machine_folders").list(point.pending_folder, ready) then
+      view.pending_location = ready
+      return true
+    end
+  end
   local info = text_poi_locations.file_info(point.path)
+  if point.pending_folder and not info then
+    core.warn("Could not open the link: %s", point.path)
+    return false
+  end
   if info and info.type == "dir" then
     core.log_quiet("Terminal folder link: opening a File Tree at %s", point.path)
     return require("plugins.filetree").open_path(point.path, {
@@ -2645,6 +2697,8 @@ local function open_location(view, point, opts)
     focus = opts.preserve_focus ~= true,
     line = point.target_line or 1,
     col = point.target_col or 1,
+    line2 = point.target_end_line,
+    col2 = point.target_end_line and math.huge,
   })
   if editor then editor.__markdown_link_waiting = nil end
   if editor and point.heading and not fs.on_machine(point.path) then
@@ -2679,6 +2733,7 @@ end
 
 function TerminalView:activate_point_of_interest(point, opts)
   if not point then return false end
+  self.pending_location = nil
   if point.image then
     -- The drawn canvas holds only the placement's crop, such as the rows that Pi shows.
     local image = self.session and self.session:image(point.id)
@@ -2829,6 +2884,7 @@ function TerminalTextCaptureView:get_point_of_interest_at(line, col)
 end
 
 function TerminalTextCaptureView:activate_point_of_interest(point, opts, x, y)
+  self.pending_location = nil
   if point.uri then
     local target = hyperlink_point(self, point.uri, capture_root)
     if not target then
@@ -3969,6 +4025,9 @@ function M.open_session(id, options)
   end
   if not record then record, err = session_record(id) end
   if not record then return nil, err end
+  if open.project and not common.path_equals(open.project, record.project_path) then
+    return nil, "Terminal Session belongs to another Project"
+  end
   if system.get_file_info(closed_session_path(id)) then return nil, "Terminal Pane is closed" end
   return M.open(open)
 end

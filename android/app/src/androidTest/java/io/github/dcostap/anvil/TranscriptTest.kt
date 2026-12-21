@@ -9,6 +9,14 @@ import org.junit.runner.RunWith
 // How `agent_transcript` entries become the text and tool rows of a conversation.
 @RunWith(AndroidJUnit4::class)
 class TranscriptTest {
+    @Test
+    fun findsImagePathsInProseAndSkipsUrls() {
+        val text = "See `src/a.PNG` and C:\\art\\b.webp, https://example.com/web.jpg, ./a.gif and src/a.PNG. Then ../z.jpeg."
+        assertEquals(listOf("src/a.PNG", "C:\\art\\b.webp", "./a.gif", "../z.jpeg"), imagePaths(text))
+        assertEquals(emptyList<String>(), imagePaths("image.pn.md5xjpg image.pngx https://site/dir/image.webp"))
+        assertEquals(listOf("a.png"), imagePaths("a".repeat(8192) + " a.png"))
+    }
+
     private fun entry(id: String, role: String, text: String, time: String? = null, vararg extra: Pair<String, Any>) =
         JSONObject().put("id", id).put("role", role).put("text", text).also { entry ->
             time?.let { entry.put("timestamp", it) }
@@ -40,6 +48,16 @@ class TranscriptTest {
         assertEquals(listOf(true, false), calls.map { it.output?.failed })
     }
 
+    @Test
+    fun distinguishesABackgroundTransferFromAFailedCommand() {
+        val results = blocks(listOf(
+            entry("r1", "toolResult", "", null, "tool_name" to "bash", "interrupted" to "timeout"),
+            entry("r2", "toolResult", "", null, "tool_name" to "bash_bg_wait", "process_failed" to true),
+        )).filterIsInstance<Output>()
+        assertEquals(listOf(false, true), results.map { it.failed })
+        assertEquals(listOf("Moved to background after timeout", null), results.map { it.interruption })
+    }
+
     // A Pi from before `tool_call_ids` sends no call IDs. Its results show on their own, in the order Pi wrote them.
     @Test
     fun showsResultsWithoutCallIDsOnTheirOwn() {
@@ -53,17 +71,18 @@ class TranscriptTest {
     }
 
     @Test
-    fun marksTheTextThatEndsEachTurnAndHidesRepeatedModels() {
+    fun keepsSeparateAnswersWithoutAnotherUserMessageAndHidesRepeatedModels() {
         val shown = blocks(listOf(
             entry("m1", "model", "openai/gpt"),
             entry("u1", "user", "Go"),
             entry("a1", "assistant", "Looking.\n→ bash {\"command\":\"ls\"}"),
             entry("a2", "assistant", "Found it."),
             entry("m2", "model", "openai/gpt"),
+            entry("a3", "assistant", "One more thing."),
             entry("u2", "user", "Thanks"),
         )).filterIsInstance<Prose>()
-        assertEquals(listOf("model", "user", "assistant", "assistant", "user"), shown.map { it.role })
-        assertEquals(listOf(false, true, false, true, true), shown.map { it.last })
+        assertEquals(listOf("model", "user", "assistant", "assistant", "assistant", "user"), shown.map { it.role })
+        assertEquals(listOf("Found it.", "One more thing."), shown.filter { it.role == "assistant" && it.endsEntry }.map { it.text })
     }
 
     @Test
@@ -165,7 +184,7 @@ class TranscriptTest {
             "</read-files>\n<modified-files>\nC:\\garden\\roses.txt\n</modified-files>"
         assertEquals("## Goal\n1. Make the **roses** grow.\n\n### Read files\n\n- C:\\garden\\plan.md\n\n### Changed files\n\n" +
             "- C:\\garden\\roses.txt", summaryMarkdown(text))
-        assertEquals("Make the **roses** grow.", summaryPreview(text))
+        assertEquals("Make the **roses** grow.", summaryPreview(summaryMarkdown(text)))
         assertEquals("Plain words", summaryPreview("Plain words"))
     }
 }

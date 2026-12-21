@@ -441,6 +441,24 @@ test("Pi exposes paged conversation text and live parallel tools without startin
     assert.deepEqual(detailed.messages[2].tool_call_ids, ["call-a"], "Each call line has its ID, so a reader can pair results");
     assert.equal(detailed.messages[3].tool_call_id, "call-a");
     assert.equal(detailed.messages[3].text.length, 400, "Each tool result has its own cap");
+    const tool = entries[5].message;
+    assert.equal(detailed.messages[3].interrupted, undefined);
+    tool.details = {background: {reason: "steer", id: "bg-3"}};
+    assert.equal((await read({entry_id: "tool", include_tools: true})).messages[0].interrupted, "steer");
+    tool.toolName = "bash_bg_wait";
+    tool.details = {timedOut: true, runningIds: ["bg-3"]};
+    assert.equal((await read({entry_id: "tool", include_tools: true})).messages[0].interrupted, "timeout");
+    tool.details = {interruptedBySteer: true};
+    assert.equal((await read({entry_id: "tool", include_tools: true})).messages[0].interrupted, "steer");
+    tool.details = {processes: [{status: "failed"}]};
+    assert.equal((await read({entry_id: "tool", include_tools: true})).messages[0].process_failed, true);
+    tool.details = {processes: [{status: "killed"}]};
+    assert.equal((await read({entry_id: "tool", include_tools: true})).messages[0].interrupted, "stopped");
+    tool.toolName = "bash_bg_start";
+    tool.details = {process: {status: "failed"}};
+    assert.equal((await read({entry_id: "tool", include_tools: true})).messages[0].process_failed, true);
+    tool.toolName = "bash";
+    delete tool.details;
     assert.ok(!JSON.stringify(detailed).includes("PRIVATE") && !JSON.stringify(detailed).includes("HIDDEN"));
     // The default text names each entry once and does not escape tool JSON a second time.
     const rendered = (await read({format: "text", before: "agent", include_tools: true, tool_chars: 100})).text;
@@ -551,7 +569,10 @@ test("Pi lists its models, switches model and thinking for Anvil, and shares ima
       handlers.set(name, async (...args) => { await previous?.(...args); return fn(...args); });
     }, registerTool() {}, registerMcpServer() {}, unregisterMcpServer() {}, events: {emit() {}},
     getThinkingLevel: () => "high", appendEntry() {}, sendMessage() {},
-    sendUserMessage(content) { delivered.push(content); },
+    sendUserMessage(content) {
+      delivered.push(content);
+      setImmediate(() => handlers.get("before_agent_start")({systemPromptOptions: {sections: {}}}, ctx));
+    },
     async setModel(model) { switched.push(model.id); ctx.model = model; return true; },
     setThinkingLevel(level) { switched.push(level); }};
   const server = http.createServer(async (req, res) => {
@@ -633,8 +654,8 @@ test("Pi runs commands and compactions for the phone, and reports its context an
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "anvil-pi-commands-"));
   const old = process.env.ANVIL_TERMINAL_AGENT_REPORT;
   process.env.ANVIL_TERMINAL_AGENT_REPORT = path.join(dir, "terminal-sessions", "phone.agent");
-  const handlers = new Map(), bodies = [], delivered = [], compactions = [], listeners = new Map();
-  let commands = [], requests = [], latest, idle = true;
+  const handlers = new Map(), bodies = [], delivered = [], compactions = [], listeners = new Map(), sent = [];
+  let commands = [], requests = [], latest, idle = true, slowStart = false;
   const replies = new Map();
   const cost = (input, cacheWrite, cacheRead) => ({input, cacheWrite, cacheRead, output: 0, total: input + cacheWrite + cacheRead});
   const assistant = (id, minute, usage, model = "opus") => ({id, type: "message",
@@ -657,10 +678,15 @@ test("Pi runs commands and compactions for the phone, and reports its context an
       handlers.set(name, async (...args) => { await previous?.(...args); return fn(...args); });
     }, registerTool() {}, registerMcpServer() {}, unregisterMcpServer() {},
     events: {emit(name, data) { listeners.get(name)?.(data); }, on(name, fn) { listeners.set(name, fn); }},
-    getThinkingLevel: () => "high", appendEntry() {}, sendMessage() {}, getSettings: () => ({compaction: {enabled: true}}),
+    getThinkingLevel: () => "high", appendEntry() {}, sendMessage(message, options) { sent.push([message.customType, options]); },
+    getSettings: () => ({compaction: {enabled: true}}),
     getCommands: () => [{name: "hello", description: "Say hello", source: "extension"}, {name: "legacy", description: "No source"},
       {name: "plan", description: "Plan the work", source: "prompt"}, {name: "skill:review", description: "Review code", source: "skill"}],
-    sendUserMessage(content, options) { delivered.push([content, options]); }};
+    sendUserMessage(content, options) {
+      delivered.push([content, options]);
+      // Pi starts the turn after its input handlers and auth check.
+      if (!slowStart) setImmediate(() => handlers.get("before_agent_start")({systemPromptOptions: {sections: {}}}, ctx));
+    }};
   const server = http.createServer(async (req, res) => {
     let body = "";
     for await (const chunk of req) body += chunk;
@@ -766,6 +792,22 @@ test("Pi runs commands and compactions for the phone, and reports its context an
     await until(() => replies.has("read-c"));
     assert.equal("limits" in replies.get("read-c").result.context, false);
 
+    const background = async (id, selected) => {
+      requests = [{id, options: {format: "json", include_partial: true, background: selected}}];
+      await until(() => replies.has(id));
+      return replies.get(id).result.background;
+    };
+    assert.equal(await background("vanilla", ""), undefined);
+    const job = {id: "bg-4", title: "Run tests", command: "npm test", cwd: "Garden", elapsedMs: 12000,
+      status: "running", preview: "tests passed", fullOutputPath: "private"};
+    pi.events.on("background-processes:read", request => { request.processes = [job]; });
+    assert.equal(await background("ordinary", undefined), undefined);
+    const summary = {id: job.id, title: job.title, elapsed_ms: job.elapsedMs};
+    assert.deepEqual(await background("list", ""), [summary]);
+    assert.deepEqual(await background("inspect", job.id), [{...summary, command: job.command, cwd: job.cwd, preview: job.preview}]);
+    job.status = "done";
+    assert.equal(await background("finished", job.id), undefined);
+
     // The chosen model can do all the work in an earlier extension's session_before_compact handler.
     commands = [{id: "compact-slow", action: "compact", instance: latest.instance, provider: "local", model: "slow"}];
     assert.equal((await receipt("compact-slow")).status, "accepted");
@@ -801,6 +843,23 @@ test("Pi runs commands and compactions for the phone, and reports its context an
     compactions.at(-1).onError(new Error("Cancelled"));
     await until(() => delivered.length >= 6);
     assert.deepEqual(delivered.slice(5), [["resume", {deliverAs: "steer"}]]);
+
+    // After compaction, the phone's message starts the turn and an agent message steers it. Pi looks idle while it
+    // prepares the phone's turn, and the agent message must not start a turn of its own meanwhile.
+    slowStart = true;
+    assert.equal((await human("plain-2", "/compact")).status, "accepted");
+    assert.equal((await human("first", "fix the build")).status, "accepted");
+    commands = [{id: "agent-after", action: "send", text: "Tests are red", sender: {name: "calm-heron", terminal: "t2"}}];
+    assert.equal((await receipt("agent-after")).status, "pending");
+    compactions.at(-1).onComplete();
+    await until(() => delivered.length >= 7);
+    assert.deepEqual(delivered.at(-1), ["fix the build", {deliverAs: "steer"}]);
+    await new Promise(resolve => setTimeout(resolve, 1200));
+    assert.equal(sent.length, 0, "The agent message waits until the phone's turn starts");
+    idle = false;
+    await handlers.get("before_agent_start")({systemPromptOptions: {sections: {}}}, ctx);
+    await until(() => sent.length >= 1);
+    assert.deepEqual(sent[0], ["anvil-steering", {triggerTurn: true, deliverAs: "steer"}]);
   } finally {
     await handlers.get("session_shutdown")?.({reason: "quit"}, ctx);
     await new Promise(resolve => server.close(resolve));

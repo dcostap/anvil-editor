@@ -159,7 +159,7 @@ An active turn can answer a steering request without ending its other work. If t
 | `diff_open` | Open a Git diff in a new Pane or split, with Diff Notes on its lines. |
 | `code_open` | Open a Code Tour of editable file ranges, with optional notes. |
 | `terminal_start` | Open a shell, optionally with a structured executable and argument list. |
-| `terminal` | Read terminal text, send literal input, or close a Terminal View. |
+| `terminal` | Read terminal text, send literal input, revive a saved session, or close a Terminal View. |
 | `pi_start` | Start an independent interactive Pi with explicit model choices. |
 | `operation_read` | Read launch or diff progress and readiness. |
 | `agent_send` | Steer active work or start a turn when idle. Message an External Agent. |
@@ -197,6 +197,8 @@ The Tour uses the real Buffers, including unsaved text. Edits and saves work as 
 ```
 
 For `terminal_start`, readiness describes the shell, not the optional program. Read its Terminal output to check program startup. `pi_start` also waits for Pi's control connection.
+
+Use `terminal` with `action: "revive"`, the Terminal ID and a `request_id` to resume a saved Terminal Session without selecting it. Check `operation_read` for shell readiness. The ID stays the same. A closed Pane must be reopened on the desktop.
 
 ## Identity and limits
 

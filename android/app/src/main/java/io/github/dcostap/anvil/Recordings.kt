@@ -42,13 +42,14 @@ import java.io.File
 import java.text.DateFormat
 import java.util.Date
 
+// `chat` is the Machine and Terminal whose draft gets the take when it stops. Home has none.
 @Composable
-internal fun RecordButton() {
+internal fun RecordButton(chat: Pair<String, String>? = null) {
     val context = LocalContext.current
     if (RecordingService.take != null || !context.packageManager.hasSystemFeature(PackageManager.FEATURE_MICROPHONE)) return
     val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            runCatching { RecordingService.start(context) }.onFailure { Toast.makeText(context, "Cannot start recording", Toast.LENGTH_LONG).show() }
+            runCatching { RecordingService.start(context, chat) }.onFailure { Toast.makeText(context, "Cannot start recording", Toast.LENGTH_LONG).show() }
         } else Toast.makeText(context, "Microphone access is off", Toast.LENGTH_LONG).show()
     }
     IconButton(onClick = {
@@ -144,15 +145,6 @@ internal fun RecordingsButton(swarm: Swarm) {
 }
 
 @Composable
-internal fun RecentRecording(attach: (Uri) -> Unit) {
-    val latest = library()?.firstOrNull() ?: return
-    if (System.currentTimeMillis() - latest.time > 10 * 60000) return
-    val context = LocalContext.current
-    DropdownMenuItem({ Text(age(latest.time), color = MaterialTheme.colorScheme.primary) }, { attach(context.audioUri(latest)) },
-        leadingIcon = { Icon(painterResource(R.drawable.ic_plus), null, Modifier.size(20.dp)) })
-}
-
-@Composable
 internal fun RecordingsSheet(dismiss: () -> Unit, attach: (Uri) -> Unit, preview: File? = null) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -176,7 +168,8 @@ internal fun RecordingsSheet(dismiss: () -> Unit, attach: (Uri) -> Unit, preview
     selected?.let { file ->
         MenuSheet(age(file.time), { selected = null }, listOf(
             MenuItem("Share", R.drawable.ic_share) {
-                val intent = Intent(Intent.ACTION_SEND).setType("audio/mp4").putExtra(Intent.EXTRA_STREAM, context.audioUri(file))
+                val type = if (file.extension == "ogg") "audio/ogg" else "audio/mp4"
+                val intent = Intent(Intent.ACTION_SEND).setType(type).putExtra(Intent.EXTRA_STREAM, context.audioUri(file))
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 context.startActivity(Intent.createChooser(intent, null))
             },
@@ -214,6 +207,20 @@ internal fun AudioAttachment(file: Attachment, transcribing: String?, transcribe
         if (transcribe != null && transcribing == null) add(MenuItem("Transcribe", R.drawable.ic_mic) { transcribe(file) })
         add(MenuItem("Remove", R.drawable.ic_close, action = remove))
     })
+}
+
+// An audio file of a sent message. A recording that this phone still has plays here. Another file shows its name.
+@Composable
+internal fun SentAudio(id: String, name: String, modifier: Modifier) {
+    val context = LocalContext.current
+    val file = remember(name, RecordingService.revision) {
+        context.recordings().recordingFor(name)
+    }
+    if (file == null) { FileChip(name, modifier.height(44.dp).widthIn(max = 240.dp)); return }
+    Row(modifier.widthIn(max = 320.dp).fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(18.dp))
+        .padding(end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Player(id, name, file = file)
+    }
 }
 
 // Release the previous player when another row starts, the row leaves the screen, or recording starts.

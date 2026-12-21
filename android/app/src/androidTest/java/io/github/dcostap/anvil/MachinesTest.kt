@@ -1,6 +1,7 @@
 package io.github.dcostap.anvil
 
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
@@ -174,13 +175,63 @@ class MachinesTest {
         repeatedBytes["agent_transcript"] = "{\"instance\":\"i1\",\"messages\":[]}"
         reply(request("hello"), "{\"level\":\"full\",\"features\":[\"terminal.list\"]}")
         rule.waitUntil(20_000) { rule.onAllNodes(hasText("π - Plant roses")).fetchSemanticsNodes().isNotEmpty() }
+        fun below(action: String, text: String) = rule.onNodeWithContentDescription(action).fetchSemanticsNode().boundsInRoot.top >
+            rule.onNodeWithText(text).fetchSemanticsNode().boundsInRoot.bottom
+        assertEquals(BOTTOM_BARS, below("Search", "π - Plant roses"))
         rule.onNodeWithText("π - Plant roses").performClick()
         rule.waitUntil(20_000) { rule.onAllNodes(hasText("Message Pi")).fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(BOTTOM_BARS, below("Back", "Message Pi"))
         // The Machine stops answering the list. Home still shows the last one.
         repeated.remove("projects.list")
         rule.onNodeWithContentDescription("Back").performClick()
         rule.waitUntil(5_000) { rule.onAllNodes(hasText("π - Plant roses")).fetchSemanticsNodes().isNotEmpty() }
         rule.onNodeWithContentDescription("Loading projects").assertDoesNotExist()
+    }
+
+    @Test
+    fun resumesAnOffloadedConversationOnTap() = fakeMachine {
+        reply(request("hello"), """{"level":"full","features":["terminal.list","terminal.revive","terminal.attach"]}""")
+        val list = request("projects.list")
+        assertEquals(true, params.optBoolean("deferred"))
+        repeated["projects.list"] = """{"projects":[{"path":"Garden","sessions":[{"id":"t1","title":"Plant roses","deferred":true}]}]}"""
+        reply(list, repeated.getValue("projects.list"))
+        rule.waitUntil(20_000) { rule.onAllNodes(hasText("Offloaded")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("Plant roses").performClick()
+        val revive = request("terminal.revive")
+        assertEquals("Garden", params.getString("project"))
+        assertEquals("t1", params.getString("terminal"))
+        repeated["projects.list"] = """{"projects":[{"path":"Garden","sessions":[{"id":"t1","title":"Plant roses","agent_app":"pi"}]}]}"""
+        reply(revive, """{"terminal":"t1","pi":true}""")
+        val transcript = request("agent_transcript")
+        assertEquals("t1", params.getString("terminal"))
+        reply(transcript, "{}", """{"instance":"resumed","messages":[]}""")
+        rule.waitUntil(20_000) { rule.onAllNodes(hasText("Message Pi")).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    @Test
+    fun retriesAnOffloadedShellAndAttachesToItsOriginalId() = fakeMachine {
+        repeated["projects.list"] = """{"projects":[{"path":"Garden","sessions":[{"id":"t2","title":"Seedlings","deferred":true}]}]}"""
+        reply(request("hello"), """{"level":"full","features":["terminal.list","terminal.revive","terminal.attach"]}""")
+        rule.waitUntil(20_000) { rule.onAllNodes(hasText("Seedlings")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("Seedlings").performClick()
+        val first = request("terminal.revive")
+        rule.onNodeWithText("Resuming…").assertExists()
+        fail(first, "not_loaded", "Open Anvil on the desktop first")
+        rule.waitUntil(10_000) { rule.onAllNodes(hasText("Open Anvil on the desktop first")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("Seedlings").performTouchInput { longClick() }
+        rule.onNodeWithText("Resume").performClick()
+        reply(request("terminal.revive"), """{"terminal":"t2","pi":false}""")
+        request("terminal.attach")
+        assertEquals("t2", params.getString("id"))
+    }
+
+    @Test
+    fun explainsWhyViewAccessCannotResumeASession() = fakeMachine {
+        repeated["projects.list"] = """{"projects":[{"path":"Garden","sessions":[{"id":"t2","title":"Seedlings","deferred":true}]}]}"""
+        reply(request("hello"), """{"level":"view","features":["terminal.list","terminal.revive","terminal.attach"]}""")
+        rule.waitUntil(20_000) { rule.onAllNodes(hasText("Seedlings")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("Seedlings").performClick()
+        rule.onNodeWithText("Full control", substring = true).assertExists()
     }
 
     // Sessions that work at the same time keep their places on home, while their activity times trade
@@ -566,6 +617,26 @@ class MachinesTest {
     }
 
     @Test
+    fun keepsReplyControlsWhenSteeringStartsMoreWork() = fakeMachine {
+        val answer = "The roses are ready."
+        val time = java.time.Instant.now()
+        val clock = android.text.format.DateFormat.getTimeFormat(InstrumentationRegistry.getInstrumentation().targetContext)
+        val entries = """[{"id":"a","role":"assistant","text":"$answer","timestamp":"$time","stop_reason":"stop"},
+            {"id":"b","role":"custom","custom_type":"anvil-steering","text":"Check again"},
+            {"id":"c","role":"assistant","text":"Checking.\n→ read {\"path\":\"garden\"}","stop_reason":"toolUse"}]"""
+        pages["agent_transcript"] = { """{"instance":"i1","active_turn":true,"messages":$entries}""" }
+        openPi(features = "\"terminal.list\",\"audio.speak\",\"audio.cancel\"")
+        rule.waitUntil(10000) { rule.onAllNodes(hasText("Checking.")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText(clock.format(java.util.Date.from(time))).assertExists()
+        rule.onNodeWithContentDescription("Copy").assertExists()
+        rule.onNodeWithContentDescription("Read aloud").performClick()
+        val speech = request("audio.speak")
+        assertEquals(answer, payload.decodeToString().trim())
+        fail(speech, "audio_failed", "Cannot generate speech")
+        rule.waitUntil(10000) { SpeechService.current == null }
+    }
+
+    @Test
     fun readsOnlyTheReplyAndReplaysItFromCache() = fakeMachine {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val notifications = context.getSystemService(android.app.NotificationManager::class.java)
@@ -649,19 +720,33 @@ class MachinesTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val folder = context.recordings()
         val previous = folder.listFiles().orEmpty().toSet()
+        val audio = context.getSystemService(android.media.AudioManager::class.java)
+        val changes = java.util.concurrent.ConcurrentLinkedQueue<Int>()
+        val music = android.media.AudioFocusRequest.Builder(android.media.AudioManager.AUDIOFOCUS_GAIN)
+            .setOnAudioFocusChangeListener { changes.add(it) }.build()
+        assertEquals(android.media.AudioManager.AUDIOFOCUS_REQUEST_GRANTED, audio.requestAudioFocus(music))
         try {
             rule.onNodeWithContentDescription("Record audio").performClick()
             rule.waitUntil(20000) { (RecordingService.take?.elapsed ?: 0) > 2500 }
+            assertEquals(android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, changes.poll())
             context.stopService(android.content.Intent(context, RecordingService::class.java))
-            rule.waitUntil(20000) { RecordingService.take == null }
-            val saved = folder.listFiles().orEmpty().filter { it !in previous && it.extension == "m4a" && it.length() > 0 }
+            rule.waitUntil(20000) { RecordingService.take == null && changes.isNotEmpty() }
+            assertEquals(android.media.AudioManager.AUDIOFOCUS_GAIN, changes.poll())
+            val saved = folder.listFiles().orEmpty().filter { it !in previous && it.name.matches(recordingName) && it.length() > 0 }
             assertEquals(1, saved.size)
-            val media = android.media.MediaMetadataRetriever()
+            val media = android.media.MediaExtractor()
             try {
                 media.setDataSource(saved.single().path)
-                assertEquals("yes", media.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO))
+                val track = media.getTrackFormat(0)
+                assertEquals("audio/opus", track.getString(android.media.MediaFormat.KEY_MIME))
+                assertEquals(1, track.getInteger(android.media.MediaFormat.KEY_CHANNEL_COUNT))
+                assertEquals("ogg", saved.single().extension)
             } finally { media.release() }
-        } finally { folder.listFiles().orEmpty().filterNot { it in previous }.forEach { it.delete() } }
+        } finally {
+            audio.abandonAudioFocusRequest(music)
+            context.stopService(android.content.Intent(context, RecordingService::class.java))
+            folder.listFiles().orEmpty().filterNot { it in previous }.forEach { it.delete() }
+        }
     }
 
     @Test
@@ -706,6 +791,10 @@ class MachinesTest {
             rule.waitUntil(10000) { rule.onAllNodesWithContentDescription("Pause recording").fetchSemanticsNodes().isNotEmpty() }
             rule.onNodeWithContentDescription("Back").performClick()
             rule.waitUntil(10000) { rule.onAllNodes(hasText("π - Plant roses")).fetchSemanticsNodes().isNotEmpty() }
+            rule.waitForIdle()
+            val pause = rule.onNodeWithContentDescription("Pause recording").fetchSemanticsNode().boundsInRoot
+            val home = rule.onNodeWithText("π - Plant roses").fetchSemanticsNode().boundsInRoot
+            assertEquals(BOTTOM_BARS, pause.top > home.bottom)
             rule.onNodeWithContentDescription("Pause recording").performClick()
             val notifications = context.getSystemService(android.app.NotificationManager::class.java)
             fun action(title: String) = notifications.activeNotifications.flatMap { it.notification.actions.orEmpty().toList() }
@@ -714,13 +803,12 @@ class MachinesTest {
             action("Resume")!!.actionIntent.send()
             rule.waitUntil(10000) { action("Pause") != null }
             action("Stop")!!.actionIntent.send()
-            rule.waitUntil(10000) { RecordingService.take == null && folder.listFiles().orEmpty().any { it !in previous && it.extension == "m4a" } }
-            rule.onNodeWithText("π - Plant roses").performClick()
-            rule.onNodeWithContentDescription("Attach").performClick()
-            rule.onNodeWithText("Recordings").performClick()
-            rule.waitUntil(10000) { rule.onAllNodes(hasText("Just now")).fetchSemanticsNodes().isNotEmpty() }
-            rule.onNodeWithText("Just now").performClick()
+            rule.waitUntil(10000) { RecordingService.take == null && folder.listFiles().orEmpty().any { it !in previous && it.extension == "ogg" } }
+            // The composer's microphone started the take, so its conversation opens with the take in the draft.
+            rule.waitUntil(10000) { rule.onAllNodes(hasText("Message Pi")).fetchSemanticsNodes().isNotEmpty() }
             rule.waitUntil(10000) { rule.onAllNodesWithContentDescription("Audio actions").fetchSemanticsNodes().isNotEmpty() }
+            assertEquals(1, rule.onAllNodesWithContentDescription("Audio actions").fetchSemanticsNodes().size)
+            val take = folder.listFiles().orEmpty().single { it !in previous && it.extension == "ogg" }
             rule.onNodeWithContentDescription("Audio actions").performClick()
             rule.onNodeWithText("Transcribe").performClick()
             val first = request("audio.transcribe")
@@ -743,13 +831,27 @@ class MachinesTest {
             rule.waitUntil(10000) { rule.onAllNodes(hasText("Keep this\n\nBuenos días")).fetchSemanticsNodes().isNotEmpty() }
             rule.onNodeWithContentDescription("Audio actions").assertDoesNotExist()
             rule.onNodeWithContentDescription("Attach").performClick()
+            rule.onNodeWithText("Recordings").performClick()
+            rule.waitUntil(10000) { rule.onAllNodes(hasText("Just now")).fetchSemanticsNodes().isNotEmpty() }
             rule.onNodeWithText("Just now").performClick()
             rule.waitUntil(10000) { rule.onAllNodesWithContentDescription("Audio actions").fetchSemanticsNodes().isNotEmpty() }
             tapSend()
-            reply(request("audio.attach"), """{"path":"/tmp/anvil-pastes/a/voice.mp3"}""")
+            // The Machine converts the Ogg to an MP3 with the same base name.
+            val mp3 = take.nameWithoutExtension + ".mp3"
+            reply(request("audio.attach"), """{"path":"/tmp/anvil-pastes/a/$mp3"}""")
             val send = request("chat.send")
-            assertEquals("Keep this\n\nBuenos días\n\n@\"/tmp/anvil-pastes/a/voice.mp3\"", params.getString("text"))
+            assertEquals("Keep this\n\nBuenos días\n\n@\"/tmp/anvil-pastes/a/$mp3\"", params.getString("text"))
             reply(send, "{}")
+            // Pi's entry names the Machine's MP3. The phone plays its own Ogg.
+            val label = "[Audio: $mp3 #0123456789ab]"
+            val entry = JSONObject().put("id", "u1").put("role", "user").put("text", "Keep this\n\nBuenos días\n\n$label")
+                .put("timestamp", java.time.Instant.now().toString())
+            repeatedBytes["agent_transcript"] = JSONObject().put("instance", "i1").put("messages", org.json.JSONArray().put(entry)).toString()
+            rule.waitUntil(20000) { rule.onAllNodes(hasText("Sent")).fetchSemanticsNodes().isEmpty() &&
+                rule.onAllNodes(hasText("Keep this\n\nBuenos días")).fetchSemanticsNodes().isNotEmpty() }
+            rule.onNodeWithContentDescription("Play recording").performClick()
+            rule.waitUntil(10000) { rule.onAllNodesWithContentDescription("Pause playback").fetchSemanticsNodes().isNotEmpty() }
+            rule.onNodeWithContentDescription("Pause playback").performClick()
         } finally { folder.listFiles().orEmpty().filterNot { it in previous }.forEach { it.delete() } }
     }
 
@@ -772,6 +874,34 @@ class MachinesTest {
     }
 
     @Test
+    fun showsTheAudioSendBeforeTheUploadFinishes() = fakeMachine {
+        val history = (1..20).joinToString(",") { """{"id":"u$it","role":"user","text":"Question $it"}""" }
+        openPi("[$history]", "\"terminal.list\",\"files.put_temp\",\"audio.input\",\"audio.attach\"")
+        val link = Swarm.of(InstrumentationRegistry.getInstrumentation().targetContext).links.first()
+        rule.runOnIdle {
+            link.attach("t1", Attachment("take", "voice-123.ogg", "audio/ogg", ByteArray(4 * 1024 * 1024)))
+            link.chat("t1").list.requestScrollToItem(14)
+        }
+        rule.waitUntil(10000) { rule.onAllNodesWithContentDescription("Newest messages").fetchSemanticsNodes().isNotEmpty() }
+        rule.waitForIdle()
+        rule.mainClock.autoAdvance = false
+        try {
+            tapSend()
+            repeat(2) { rule.mainClock.advanceTimeByFrame() }
+            rule.onNodeWithContentDescription("Audio actions").assertDoesNotExist()
+            rule.onNodeWithText("Sending").assertIsDisplayed()
+            rule.onNodeWithText("Sent").assertDoesNotExist()
+        } finally { rule.mainClock.autoAdvance = true }
+        val upload = request("audio.attach")
+        rule.onNode(hasSetTextAction()).performTextReplacement("Next question")
+        fail(upload, "forbidden", "Denied")
+        rule.waitUntil(10000) { rule.onAllNodes(hasText("Edit")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("Edit").performClick()
+        rule.onNodeWithContentDescription("Audio actions").assertExists()
+        rule.onNode(hasSetTextAction()).assert(hasText("Next question"))
+    }
+
+    @Test
     fun sendsNativeAudioWithoutAnEncoder() = fakeMachine {
         openPi(features = "\"terminal.list\",\"files.put_temp\",\"audio.input\"")
         val link = Swarm.of(InstrumentationRegistry.getInstrumentation().targetContext).links.first()
@@ -790,19 +920,19 @@ class MachinesTest {
     fun sendsTheOriginalWhenConversionFailsOrIsBusy() = fakeMachine {
         openPi(features = "\"terminal.list\",\"files.put_temp\",\"audio.input\",\"audio.attach\"")
         val link = Swarm.of(InstrumentationRegistry.getInstrumentation().targetContext).links.first()
-        val errors = listOf("busy", "audio_failed")
+        val files = mapOf("busy" to "busy.m4a", "audio_failed" to "audio_failed.ogg")
         rule.runOnIdle {
-            for (name in errors) link.attach("t1", Attachment(name, "$name.m4a", "audio/mp4", byteArrayOf(1, 2)))
+            for ((id, name) in files) link.attach("t1", Attachment(id, name, if (name.endsWith(".ogg")) "audio/ogg" else "audio/mp4", byteArrayOf(1, 2)))
         }
         tapSend()
-        for (error in errors) {
+        for ((error, name) in files) {
             fail(request("audio.attach"), error, "Cannot convert")
             val upload = request("files.put_temp")
-            assertEquals("$error.m4a", params.getString("name"))
-            reply(upload, """{"path":"/tmp/anvil-pastes/a/$error.m4a"}""")
+            assertEquals(name, params.getString("name"))
+            reply(upload, """{"path":"/tmp/anvil-pastes/a/$name"}""")
         }
         val send = request("chat.send")
-        assertEquals(errors.joinToString("\n\n") { "@\"/tmp/anvil-pastes/a/$it.m4a\"" }, params.getString("text"))
+        assertEquals(files.values.joinToString("\n\n") { "@\"/tmp/anvil-pastes/a/$it\"" }, params.getString("text"))
         reply(send, "{}")
     }
 
@@ -870,6 +1000,34 @@ class MachinesTest {
         rule.onNodeWithText("water(rose)").assertExists()
     }
 
+    @Test
+    fun keepsRunningCommandsPinnedAfterAnInterruptedWait() = fakeMachine {
+        val running = java.util.concurrent.atomic.AtomicBoolean(true)
+        val history = (1..15).joinToString(",") { """{"id":"u$it","role":"user","text":"Question $it"}""" }
+        pages["agent_transcript"] = { args ->
+            val details = if (args.optString("background") == "bg-3")
+                ""","command":"npm test","cwd":"Garden","preview":"42 passed"""" else ""
+            val jobs = if (!running.get() || !args.has("background")) "" else
+                ""","background":[{"id":"bg-3","title":"Running tests","elapsed_ms":42000$details},{"id":"bg-4","title":"Server","elapsed_ms":5000}]"""
+            """{"instance":"i1","messages":[$history,
+                {"id":"c","role":"assistant","text":"→ bash_bg_wait {\"ids\":[\"bg-3\"]}","tool_call_ids":["wait"]},
+                {"id":"r","role":"toolResult","tool_name":"bash_bg_wait","tool_call_id":"wait","interrupted":"steer","text":"Still running"}]$jobs}"""
+        }
+        openPi(features = "\"terminal.list\",\"pi.background\"")
+        rule.waitUntil(10000) { rule.onAllNodes(hasText("bash_bg_wait")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithContentDescription("Wait interrupted").assertExists()
+        rule.onNodeWithText("Running tests").assertIsDisplayed()
+        rule.runOnIdle { Swarm.of(rule.activity).links.first().chat("t1").list.requestScrollToItem(10) }
+        rule.waitUntil(10000) { rule.onAllNodesWithContentDescription("Newest messages").fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("Running tests").performClick()
+        rule.waitUntil(10000) { rule.onAllNodes(hasText("42 passed")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("npm test").assertExists()
+        rule.onNodeWithText("bg-3").assertExists()
+        running.set(false)
+        rule.waitUntil(10000) { rule.onAllNodes(hasText("Running tests")).fetchSemanticsNodes().isEmpty() }
+        rule.onNodeWithText("42 passed").assertDoesNotExist()
+    }
+
     // Each tool call is its own row, with its first argument. An image in a result shows under its row, and a tap opens it.
     @Test
     fun showsEachToolCallOnItsOwnRowWithItsImage() = fakeMachine {
@@ -920,6 +1078,41 @@ class MachinesTest {
         rule.onNodeWithContentDescription("Shown").assertExists()
         rule.onNodeWithText("Pair a Machine").performClick()
         rule.onNodeWithTag("host").assertExists()
+    }
+
+    @Test
+    fun opensAndClosesALargeCompaction() = fakeMachine {
+        val summary = buildString {
+            append("## Goal\nKeep the roses.\n\n## Progress\n")
+            for (i in 1..240) {
+                if (i % 20 == 1) append("\n### Checks $i\n\n")
+                append("- [x] **Step $i**: checked `src/roses$i.kt` and verified that watering on schedule works after restarting.\n")
+            }
+            append("\n1. First line\n   continuation\n2. Last line\n")
+            append("\n<modified-files>\nGarden/final.kt\n</modified-files>")
+        }
+        val history = (1..8).joinToString(",") { """{"id":"u$it","role":"user","text":"Question $it"}""" }
+        val page = """{"instance":"i1","messages":[$history,{"id":"c","role":"compaction_summary","tokens_before":362898,"text":${JSONObject.quote(summary)}},{"id":"a","role":"assistant","text":"Done."}]}"""
+        pages["agent_transcript"] = { if (it.has("after")) """{"instance":"i1","messages":[]}""" else page }
+        repeated["files.locate"] = "{}"
+        repeatedBytes["files.locate"] = (1..40).joinToString(",", "[", "]") { """{"text":"src/roses$it.kt","path":"Garden/src/roses$it.kt"}""" }
+        openPi(features = "\"terminal.list\",\"files.locate\"")
+        rule.waitUntil(10000) { rule.onAllNodes(hasText("Context compacted")).fetchSemanticsNodes().isNotEmpty() }
+        rule.waitForIdle()
+        val card = rule.onNodeWithText("Context compacted")
+        fun top() = card.fetchSemanticsNode().boundsInRoot.top
+        val start = top()
+        card.performClick()
+        assertEquals("Unfolded", start, top(), 2f)
+        rule.onNodeWithText("363k tokens before compaction").assertExists()
+        rule.onNodeWithText("First line\n   continuation", useUnmergedTree = true).assertExists()
+        val last = rule.onNodeWithText("Garden/final.kt", useUnmergedTree = true)
+        last.assertExists()
+        card.performClick()
+        assertEquals("Folded", start, top(), 2f)
+        last.assertDoesNotExist()
+        card.performClick()
+        last.performScrollTo().assertIsDisplayed()
     }
 
     // A tool row that opens or closes keeps its top in place in each frame, and the rows above it do not move.
@@ -1028,8 +1221,11 @@ class MachinesTest {
     fun showsQueuedMessagesAndCompletedCompaction() = fakeMachine {
         openPi()
         repeatedBytes["agent_transcript"] = """{"instance":"i1","messages":[],"active_turn":true,
-            "context":{"window":400000,"compacting":true}}"""
+            "context":{"window":400000,"percent":90.7,"compacting":true}}"""
         rule.waitUntil(10_000) { rule.onAllNodes(hasText("Compacting")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("Working").assertDoesNotExist()
+        rule.onNodeWithText("Compacting").assertIsDisplayed()
+        rule.onNodeWithText("90.7%/400k").assertIsDisplayed()
         rule.onNode(hasSetTextAction()).performTextReplacement("Continue the work")
         tapSend()
         reply(request("chat.send"), "{}")
@@ -1039,12 +1235,35 @@ class MachinesTest {
             {"id":"c","role":"compaction_summary","tokens_before":362898,"text":"## Goal\nKeep the roses.\n\nWater each morning.","timestamp":"$now"},
             {"id":"m","role":"user","text":"Continue the work","timestamp":"$now"}]}"""
         rule.waitUntil(10_000) { rule.onAllNodes(hasText("Context compacted")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("Compacting").assertDoesNotExist()
+        rule.onNodeWithText("Working").assertIsDisplayed()
         rule.onNodeWithText("Queued until compaction finishes").assertDoesNotExist()
         rule.onNodeWithText("Continue the work").assertExists()
         rule.onNodeWithText("Keep the roses.").assertExists()
         rule.onNodeWithText("Context compacted").performClick()
         rule.onNodeWithText("363k tokens before compaction").assertExists()
         rule.onNodeWithText("Water each morning.", substring = true).assertExists()
+    }
+
+    // The user scrolls the conversation while Pi finishes its turn. The list stays where the user's finger holds it.
+    @Test
+    fun keepsTheScrollPositionWhilePiFinishesItsTurn() = fakeMachine {
+        val now = java.time.Instant.now()
+        fun entry(index: Int) = """{"id":"m$index","role":"assistant","text":"Step $index\n\n${"Water the roses. ".repeat(12)}","timestamp":"$now"}"""
+        val earlier = (1..12).joinToString(",") { entry(it) }
+        openPi("[$earlier]")
+        repeatedBytes["agent_transcript"] = """{"instance":"i1","active_turn":true,"messages":[$earlier]}"""
+        rule.waitUntil(10_000) { rule.onAllNodes(hasText("Working")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithContentDescription("Newest messages").assertDoesNotExist()
+        rule.onNodeWithText("Step 12", substring = true).performTouchInput { down(center); moveBy(androidx.compose.ui.geometry.Offset(0f, 400f)) }
+        rule.waitUntil(10_000) { rule.onAllNodesWithContentDescription("Newest messages").fetchSemanticsNodes().isNotEmpty() }
+        repeatedBytes["agent_transcript"] = """{"instance":"i1","active_turn":false,"messages":[$earlier,${entry(13)}]}"""
+        rule.waitUntil(10_000) { rule.onAllNodes(hasText("Working")).fetchSemanticsNodes().isEmpty() }
+        rule.waitForIdle()
+        rule.onNodeWithContentDescription("Newest messages").assertExists()
+        rule.onNodeWithText("Step 12", substring = true).performTouchInput { up() }
+        rule.waitForIdle()
+        rule.onNodeWithContentDescription("Newest messages").assertExists()
     }
 
     @Test

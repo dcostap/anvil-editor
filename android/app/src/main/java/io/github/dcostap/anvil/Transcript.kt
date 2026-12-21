@@ -13,9 +13,23 @@ import org.json.JSONObject
 
 sealed interface Block { val key: String }
 
+// Only the selected process carries the command and recent output. These are live, not transcript entries.
+internal data class BackgroundCommand(val id: String, val title: String, val seconds: Long,
+    val command: String?, val cwd: String, val preview: String)
+
+internal fun JSONObject.backgroundCommands(): List<BackgroundCommand> {
+    val rows = optJSONArray("background") ?: return emptyList()
+    return (0 until rows.length()).mapNotNull { index ->
+        val row = rows.optJSONObject(index) ?: return@mapNotNull null
+        val id = row.optString("id").ifBlank { return@mapNotNull null }
+        BackgroundCommand(id, row.optString("title").ifBlank { id }, row.optLong("elapsed_ms") / 1000,
+            row.opt("command") as? String, row.optString("cwd"), row.optString("preview"))
+    }
+}
+
 // Text from the user, the assistant, or another sender. `message` is its entry, for "Read more", time and copy.
-// `last` is true for the last text before the user speaks again, or the newest text.
-data class Prose(override val key: String, val role: String, val text: String, val message: JSONObject, val last: Boolean = false) : Block
+// An assistant entry can end in text or a tool call. A later entry never changes which it was.
+data class Prose(override val key: String, val role: String, val text: String, val message: JSONObject, val endsEntry: Boolean = true) : Block
 
 // A tool call, or a result without its call. Each shows as its own row.
 sealed interface Step : Block
@@ -29,7 +43,8 @@ data class Call(override val key: String, val id: String, val name: String, val 
     val parsed: JSONObject? get() = try { JSONObject(arguments) } catch (_: Exception) { null }
 
     // The name and summary that the folded row shows.
-    val view: ToolView get() = (if (name == "agy_action") parsed?.let(::agyView) else null) ?: ToolView(name, summary)
+    val bridgeView: ToolView? get() = if (name == "agy_action") parsed?.let(::agyView) else null
+    val view: ToolView get() = bridgeView ?: ToolView(name, summary)
 
     // The first text argument on one line, for the folded row.
     val summary: String get() {
@@ -76,7 +91,13 @@ private fun agyView(args: JSONObject): ToolView {
 
 data class Output(override val key: String, val message: JSONObject) : Step {
     val name: String get() = message.optString("tool_name")
-    val failed: Boolean get() = message.optBoolean("is_error")
+    val failed: Boolean get() = message.optBoolean("is_error") || message.optBoolean("process_failed")
+    val interruption: String? get() = when (message.optString("interrupted")) {
+        "steer" -> if (name == "bash") "Moved to background" else "Wait interrupted"
+        "timeout" -> if (name == "bash") "Moved to background after timeout" else "Wait timed out"
+        "stopped" -> "Command stopped"
+        else -> null
+    }
     val text: String get() = message.optString("text")
     val seconds: Double? get() = if (message.has("duration_ms")) message.optDouble("duration_ms") / 1000 else null
     // The start of the result on one line, for the folded row.
@@ -134,17 +155,20 @@ fun summaryMarkdown(text: String): String {
 }
 
 // The first line of a summary that is not a heading, such as its first goal, for a closed summary.
-fun summaryPreview(text: String): String = summaryMarkdown(text).lineSequence().map { it.trim() }
+fun summaryPreview(markdown: String): String = markdown.lineSequence().map { it.trim() }
     .firstOrNull { it.isNotEmpty() && !it.startsWith("#") }?.replace(Regex("""^(\d+\.|[-*])\s+"""), "").orEmpty()
 
 // Image files that a text names, as written, such as "out/chart.png" or "C:\shots\a.jpg". Web addresses do not count.
-private val IMAGE_PATH = Regex("""(?:[A-Za-z]:[\\/])?[\w.\-\\/]*[\w\-]\.(?:png|jpe?g|gif|webp)\b""", RegexOption.IGNORE_CASE)
+// Try each run of path characters once. Retrying at every character makes long identifiers quadratic.
+private val IMAGE_PATH = Regex("""(?:[A-Za-z]:[\\/]|(?<![\w.\-\\/]))[\w.\-\\/]*[\w\-]\.(?:png|jpe?g|gif|webp)\b""", RegexOption.IGNORE_CASE)
+private val URL = Regex("""(?<!\w)\w+://\S+""")
 fun imagePaths(text: String): List<String> =
-    IMAGE_PATH.findAll(text.replace(Regex("""\w+://\S+"""), " ")).map { it.value }.distinct().take(4).toList()
+    IMAGE_PATH.findAll(if ("://" in text) text.replace(URL, " ") else text).map { it.value }.distinct().take(4).toList()
 
 private val callLine = Regex("""^→ (\S+) (\{.*)$""")
 
-fun String.oneLine(): String = trim().replace(Regex("""\s+"""), " ")
+private val WHITESPACE = Regex("""\s+""")
+fun String.oneLine(): String = trim().replace(WHITESPACE, " ")
 
 // A path in the Project `root` as a path from the root, such as "src\main.c". Other text stays.
 fun String.inside(root: String): String {
@@ -169,22 +193,22 @@ fun blocks(messages: List<JSONObject>): List<Block> {
             }
             "assistant" -> {
                 // Pi's notice for a cache miss goes before the reply that paid for it.
-                message.optJSONObject("cache_miss")?.let { blocks += Prose("$id:cache", "cache_miss", cacheMissText(it), message) }
+                message.optJSONObject("cache_miss")?.let { blocks += Prose("$id:cache", "cache_miss", cacheMissText(it), message, endsEntry = false) }
                 val ids = message.optJSONArray("tool_call_ids")
                 var calls = 0
                 val prose = StringBuilder()
                 var part = 0
-                fun flush() {
-                    if (prose.isNotBlank()) blocks += Prose("$id:${part++}", role, prose.toString().trim('\n'), message)
+                fun flush(endsEntry: Boolean) {
+                    if (prose.isNotBlank()) blocks += Prose("$id:${part++}", role, prose.toString().trim('\n'), message, endsEntry)
                     prose.clear()
                 }
                 for ((index, line) in message.optString("text").lines().withIndex()) {
                     val call = callLine.matchEntire(line)
                     if (call == null) { prose.appendLine(line); continue }
-                    flush()
+                    flush(endsEntry = false)
                     blocks += Call("$id:call:$index", ids?.optString(calls++).orEmpty(), call.groupValues[1], call.groupValues[2], message)
                 }
-                flush()
+                flush(endsEntry = true)
             }
             // A model or thinking change shows only when it changes something.
             "model", "thinking_level" -> {
@@ -196,14 +220,8 @@ fun blocks(messages: List<JSONObject>): List<Block> {
             else -> blocks += Prose(id, role, message.optString("text"), message)
         }
     }
-    blocks.removeAll { it is Call && it.view.hidden && it.output?.failed != true }
-    // Mark the text that ends each turn: the last user or assistant text before the user speaks again.
-    var turnEnd = true
-    for (index in blocks.indices.reversed()) {
-        val block = blocks[index] as? Prose ?: continue
-        if (block.role == "user") { blocks[index] = block.copy(last = true); turnEnd = true }
-        else if (block.role == "assistant" && turnEnd) { blocks[index] = block.copy(last = true); turnEnd = false }
-    }
+    // Only the bridge hides calls. Don't parse every tool's JSON to find those few rows.
+    blocks.removeAll { it is Call && it.output?.failed != true && it.bridgeView?.hidden == true }
     return blocks
 }
 

@@ -130,9 +130,7 @@ fun ContextMeter(context: PiContext, modifier: Modifier = Modifier, open: () -> 
         horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         limit?.let { Text("${if (it.label == "Weekly") "7d" else "5h"} ${it.percent}%", color = it.tone(), fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold, maxLines = 1) }
-        if (context.compacting) Text("Compacting", style = LocalTextStyle.current.copy(brush = shimmer(MaterialTheme.colorScheme.onSurfaceVariant)),
-            fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-        else Text(context.label, color = context.tone(), fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+        Text(context.label, color = context.tone(), fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1)
     }
 }
 

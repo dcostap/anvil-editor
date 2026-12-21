@@ -85,7 +85,12 @@ function terminal.new(server)
         and terminal_link.host_alive(record.host_pid, record.host_creation_time)
         and not system.get_file_info(closed_marker(id)) then return record end
   end
-  local agents, observe = require("core.serve_agents").new(server, live_record, open_ids)
+  local function saved_session(id, root)
+    local record = read_record(id)
+    return record and (record.status == "running" or record.status == "exited")
+      and common.path_equals(record.project_path, root) and not system.get_file_info(closed_marker(id))
+  end
+  local agents, observe = require("core.serve_agents").new(server, live_record, open_ids, saved_session)
 
   local function find_record(client, id, params)
     local record = read_record(params.id)
@@ -145,10 +150,8 @@ function terminal.new(server)
     end
   end
 
-  -- The running Terminal Sessions of each Project by path key, newest first, with the record fields that the Project
-  -- Sidebar shows. With `root`, only that Project's sessions. Each call reads every session record, so a Client
-  -- that lists all Projects gets them from one call.
-  local function scan(root)
+  -- Only `projects.list` opts into saved sessions. Attach, Follow and remote desktop lists require a live host.
+  local function scan(root, deferred)
     local only, projects = root and common.path_compare_key(root), {}
     -- The Project Sidebar saves each Snooze time by Terminal Session. A past time is no Snooze.
     local ok, snoozes = pcall(storage.load, "sidebar", "snoozes")
@@ -156,10 +159,18 @@ function terminal.new(server)
     for _, id in ipairs(open_ids()) do
       local record = read_record(id)
       local key = record and common.path_compare_key(record.project_path)
-      if record and record.status == "running" and (not only or key == only)
+      local session
+      if record and (not only or key == only) and record.status == "running"
           and terminal_link.host_alive(record.host_pid, record.host_creation_time) then
-        local session = {id = record.session_id}
+        session = {id = id}
         for _, field in ipairs(LISTED) do session[field] = record[field] end
+      elseif deferred and record and (record.status == "running" or record.status == "exited") then
+        -- No stale command, step or attention state. Pi can have a recovery report but no current status.
+        session = {id = id, deferred = true, title = record.title, activity = record.activity,
+          agent_app = record.agent_app or (record.recovery_agent or "") ~= "" and "pi" or nil,
+          agent_model = record.agent_model}
+      end
+      if session then
         -- A Client copies the Agent Address with this name, as the Sidebar does.
         session.agent_name = agent_name.for_terminal(record.session_id)
         local snoozed = tonumber(snoozes[record.session_id])

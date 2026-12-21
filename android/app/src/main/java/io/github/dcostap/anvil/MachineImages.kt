@@ -115,7 +115,7 @@ fun ImageViewer(image: ImageBitmap, close: () -> Unit) {
         Image(image, null, Modifier.fillMaxSize().graphicsLayer {
             scaleX = scale; scaleY = scale; translationX = offset.x; translationY = offset.y
         }, contentScale = ContentScale.Fit)
-        Box(Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(12.dp).size(40.dp).clip(CircleShape)
+        Box(Modifier.align(if (BOTTOM_BARS) Alignment.BottomEnd else Alignment.TopEnd).statusBarsPadding().padding(12.dp).size(40.dp).clip(CircleShape)
             .background(Color.White.copy(alpha = 0.16f)).press(CircleShape, onClick = close)
             .semantics { contentDescription = "Close" }, contentAlignment = Alignment.Center) {
             Icon(painterResource(R.drawable.ic_close), null, Modifier.size(18.dp), tint = Color.White)

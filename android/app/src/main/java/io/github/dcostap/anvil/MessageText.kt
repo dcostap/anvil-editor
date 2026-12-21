@@ -76,7 +76,10 @@ fun MessageText(text: String, modifier: Modifier = Modifier, links: List<FileLin
     val tap = remember { { link: FileLink -> opening(link) } }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         for (part in parts) when (part) {
-            is Part.Text -> Paragraph(remember(part, colors, links) { renderMarkdown(part.text, colors, links, tap) })
+            is Part.Text -> {
+                val styled = remember(part, colors) { renderMarkdown(part.text, colors) }
+                Paragraph(remember(styled, colors, links) { styled.withFileLinks(colors, links, tap) })
+            }
             is Part.Code -> CodeBlock(part.code, language = part.language, wrap = false)
             is Part.Table -> Table(part, links, tap)
             Part.Rule -> HorizontalDivider(Modifier.padding(vertical = 4.dp), color = colors.outlineVariant)
@@ -186,7 +189,7 @@ internal fun speechText(text: String): String {
     }.joinToString("\n\n").trim()
 }
 
-fun renderMarkdown(text: String, colors: ColorScheme, links: List<FileLink> = emptyList(), open: (FileLink) -> Unit = {}): AnnotatedString {
+fun renderMarkdown(text: String, colors: ColorScheme): AnnotatedString {
     val spans = if (text.length <= 100_000) MarkdownStyles.spans(text) else emptyList()
     val drop = BooleanArray(text.length)
     val bullet = BooleanArray(text.length)
@@ -228,8 +231,18 @@ fun renderMarkdown(text: String, colors: ColorScheme, links: List<FileLink> = em
                 else styles[span.kind] ?: continue
             if (at[span.end] > at[span.start]) addStyle(style, at[span.start], at[span.end])
         }
-        val link = TextLinkStyles(SpanStyle(color = colors.primary, textDecoration = TextDecoration.Underline))
-        for ((found, range) in linkRanges(shown, links)) {
+    }
+}
+
+// File locations arrive after the text. Reuse its Markdown styles and only rebuild paragraphs containing a link.
+private fun AnnotatedString.withFileLinks(colors: ColorScheme, links: List<FileLink>, open: (FileLink) -> Unit): AnnotatedString {
+    if (links.isEmpty()) return this
+    val ranges = linkRanges(text, links)
+    if (ranges.isEmpty()) return this
+    val link = TextLinkStyles(SpanStyle(color = colors.primary, textDecoration = TextDecoration.Underline))
+    return buildAnnotatedString {
+        append(this@withFileLinks)
+        for ((found, range) in ranges) {
             addLink(LinkAnnotation.Clickable(found.path, link) { open(found) }, range.first, range.last + 1)
         }
     }
@@ -240,7 +253,7 @@ fun renderMarkdown(text: String, colors: ColorScheme, links: List<FileLink> = em
 private fun Char.inPath() = isLetterOrDigit() || this in "_-/\\"
 
 // Where each link shows in `text`. A longer path wins over a shorter one that it holds.
-fun linkRanges(text: CharSequence, links: List<FileLink>): List<kotlin.Pair<FileLink, IntRange>> {
+fun linkRanges(text: String, links: List<FileLink>): List<kotlin.Pair<FileLink, IntRange>> {
     val found = mutableListOf<kotlin.Pair<FileLink, IntRange>>()
     for (link in links.sortedByDescending { it.text.length }) {
         if (link.text.isEmpty()) continue
@@ -266,20 +279,22 @@ private val ITEM = Regex("""^(\s*)(•|\d{1,3}[.)])\s+""")
 
 private fun lines(text: AnnotatedString): List<Line> {
     val lines = mutableListOf<Line>()
+    var offset = 0
     var start = 0
-    for (raw in text.text.split('\n')) {
-        val line = text.subSequence(start, start + raw.length)
-        start += raw.length + 1
+    var depth = 0
+    var marker: String? = null
+    for (raw in text.text.splitToSequence('\n')) {
         val item = ITEM.find(raw)
-        val previous = lines.lastOrNull()
-        lines += when {
-            item != null -> Line(item.groupValues[1].length / 2, item.groupValues[2], line.subSequence(item.value.length, line.length))
-            // An indented line under an item continues it. Other lines join the text before them.
-            previous != null && (previous.marker == null || raw.startsWith(" ")) ->
-                Line(previous.depth, previous.marker, previous.text + AnnotatedString("\n") + line).also { lines.removeAt(lines.lastIndex) }
-            else -> Line(0, null, line)
+        // Slice once per item, not once per continuation line. Keep spans across line breaks intact.
+        if (item != null || marker != null && !raw.startsWith(" ")) {
+            if (offset > 0) lines += Line(depth, marker, text.subSequence(start, offset - 1))
+            depth = (item?.groupValues?.get(1)?.length ?: 0) / 2
+            marker = item?.groupValues?.get(2)
+            start = offset + (item?.value?.length ?: 0)
         }
+        offset += raw.length + 1
     }
+    lines += Line(depth, marker, text.subSequence(start, text.length))
     return lines
 }
 
@@ -304,8 +319,11 @@ private fun Paragraph(text: AnnotatedString) {
 @Composable
 private fun Table(table: Part.Table, links: List<FileLink>, open: (FileLink) -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val rows = remember(table, colors, links) {
-        (listOf(table.header) + table.rows).map { row -> row.map { renderMarkdown(it, colors, links, open) } }
+    val styled = remember(table, colors) {
+        (listOf(table.header) + table.rows).map { row -> row.map { renderMarkdown(it, colors) } }
+    }
+    val rows = remember(styled, colors, links) {
+        if (links.isEmpty()) styled else styled.map { row -> row.map { it.withFileLinks(colors, links, open) } }
     }
     val line = colors.outlineVariant
     val shape = RoundedCornerShape(10.dp)

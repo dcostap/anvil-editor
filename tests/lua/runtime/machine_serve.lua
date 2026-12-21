@@ -142,6 +142,33 @@ test.describe("Machine server", function()
     client.socket:close()
   end)
 
+  test.it("converts Opus and older AAC recordings to MP3 without losing their names", function(context)
+    local ffmpeg = os.getenv("ANVIL_TEST_FFMPEG")
+    test.skip_if(not ffmpeg, "Set ANVIL_TEST_FFMPEG to the FFmpeg executable")
+    local extension = context.root .. PATHSEP .. "extensions" .. PATHSEP .. "audio-input"
+    test.ok(common.mkdirp(extension))
+    write_file(extension .. "/index.ts", "")
+    stop_server(context)
+    context.server, context.discovery = machine_server.start(context.user, {context.project},
+      {PI_CODING_AGENT_DIR = context.root, TEMP = context.root, PATH = common.dirname(ffmpeg)})
+    local client = connect(context.discovery)
+    call(client, "hello", {protocol = 1, token = context.discovery.token})
+    for _, format in ipairs({{"ogg", "libopus"}, {"m4a", "aac"}}) do
+      local name = "voice-123." .. format[1]
+      local path = context.root .. PATHSEP .. name
+      local proc = assert(process.start({ffmpeg, "-v", "error", "-f", "lavfi", "-i", "sine=duration=0.25", "-c:a", format[2], path}))
+      test.equal(proc:wait(30000, 0.01), 0)
+      local file = assert(io.open(path, "rb"))
+      local bytes = file:read("*a")
+      file:close()
+      local reply = call(client, "audio.attach", {name = name}, bytes)
+      test.ok(reply.result, reply.error and reply.error.code)
+      test.equal(common.basename(reply.result.path), "voice-123.mp3")
+      test.ok(system.get_file_info(reply.result.path).size > 0)
+    end
+    client.socket:close()
+  end)
+
   test.it("offers speech with a private key even without Pi and refuses empty or oversized text", function(context)
     test.skip_if(PLATFORM ~= "Windows", "The speech credential uses Windows DPAPI")
     stop_server(context)

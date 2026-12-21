@@ -33,6 +33,10 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Scaffold
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -79,7 +83,21 @@ fun Modifier.press(shape: Shape = RectangleShape, onLongClick: (() -> Unit)? = n
         onClick = onClick)
 }
 
-// Top bars are lower on a short window, such as a phone in landscape, so the content keeps more of the height.
+// Set false to put the toolbars and the app-wide media controls back at the top.
+internal const val BOTTOM_BARS = true
+internal val screenCorners = if (BOTTOM_BARS) RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp)
+    else RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+
+// Search and other panels sit on the content side of the toolbar at either edge.
+@Composable
+internal fun AppScaffold(toolbar: @Composable () -> Unit, panel: @Composable () -> Unit = {},
+    snackbarHost: @Composable () -> Unit = {}, content: @Composable (PaddingValues) -> Unit) {
+    Scaffold(containerColor = MaterialTheme.colorScheme.background, snackbarHost = snackbarHost,
+        topBar = { if (!BOTTOM_BARS) Column { toolbar(); panel() } },
+        bottomBar = { if (BOTTOM_BARS) Column { panel(); toolbar() } }, content = content)
+}
+
+// Bars are lower on a short window, such as a phone in landscape, so the content keeps more of the height.
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun barHeight(): Dp = if (LocalConfiguration.current.screenHeightDp < 480) 52.dp else TopAppBarDefaults.TopAppBarExpandedHeight

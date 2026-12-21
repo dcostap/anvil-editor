@@ -21,11 +21,12 @@ local function report(path)
 end
 
 local fetch
-fetch = function(path)
+fetch = function(path, listeners)
   local folder = key(path)
   -- A listing that started before a change can miss it, so it lists again after it.
   if loading[folder] then again[folder] = true return end
-  loading[folder], folder_paths[folder] = true, common.normalize_path(path)
+  listeners = listeners or {}
+  loading[folder], folder_paths[folder] = listeners, common.normalize_path(path)
   fs.list_dir(path, function(err, entries)
     loading[folder] = nil
     if err then core.log_quiet("Machine folder listing failed: %s: %s", path, tostring(err.message or err.code)) end
@@ -33,9 +34,10 @@ fetch = function(path)
     listings[folder] = entries or {}
     if again[folder] then
       again[folder] = nil
-      return fetch(path)
+      return fetch(path, listeners)
     end
     report(path)
+    for ready in pairs(listeners) do ready() end
   end)
 end
 
@@ -64,13 +66,16 @@ local function root_of(path)
 end
 
 -- Returns the entries of the folder as `system.list_dir_info` does, or nil while the listing loads.
-function machine_folders.list(path)
+-- If the listing is pending, call `on_ready` once when it arrives.
+function machine_folders.list(path, on_ready)
   local root = root_of(path)
   if root then subscribe(root) end
   local folder = key(path)
-  local listing = listings[folder]
-  if listing == nil and not loading[folder] then fetch(path) end
-  return listing
+  if listings[folder] == nil then
+    if not loading[folder] then fetch(path) end
+    if on_ready and loading[folder] then loading[folder][on_ready] = true end
+  end
+  return listings[folder]
 end
 
 -- The listed entry of a path (`{name, type, size, modified}`), or nil when its folder has no listing here.

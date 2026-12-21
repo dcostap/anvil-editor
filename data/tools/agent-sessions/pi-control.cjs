@@ -7,6 +7,8 @@ const path = require("node:path");
 const { randomUUID } = require("node:crypto");
 const ENTRY = "anvil-control";
 const MCP_USED = "anvil-mcp-used";
+// The longest time that a user message waits for its turn to start before Anvil sends Pi more messages.
+const START_WAIT = 10000;
 // Project Chat: at most this many messages wait for Anvil, and one exchange carries at most CHAT_BATCH bytes of them.
 const CHAT_QUEUE = 64, CHAT_BATCH = 128 * 1024;
 const LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
@@ -273,6 +275,7 @@ module.exports = function (pi) {
   let compactRequest, compactionError;
   const compacting = () => Boolean(compactRequest) || inspect.compacting();
   const deferred = [];
+  let starting = 0;
   const busy = () => deferred.length > 0 || compacting() || !ctx.isIdle();
   // The last usage limits that an extension reported, or undefined.
   let limits;
@@ -308,6 +311,25 @@ module.exports = function (pi) {
       percent: usage?.percent ?? null, auto: pi.getSettings?.()?.compaction?.enabled !== false,
       compacting: compacting(), ...(compactionError ? {error: compactionError} : {}), ...(limits ? {limits} : {})};
   }
+  // Only a live Companion read asks the optional extension. Reading must not consume a completion or run a tool.
+  function background(id) {
+    const request = {id};
+    pi.events?.emit?.("background-processes:read", request);
+    if (!Array.isArray(request.processes)) return;
+    const jobs = [];
+    for (const job of request.processes) {
+      if (job?.status !== "running" || !/^bg-\d{1,12}$/.test(job.id)) continue;
+      const row = {id: job.id, title: clean(job.title).slice(0, 80), elapsed_ms: job.elapsedMs};
+      if (id === job.id) {
+        row.command = job.command.slice(0, 8192);
+        row.cwd = clean(job.cwd).slice(0, 1024);
+        row.preview = job.preview?.slice(-4096);
+      }
+      jobs.push(row);
+      if (jobs.length === 64) break;
+    }
+    return jobs.length ? jobs : undefined;
+  }
   // A message that names a command runs it, as in Pi's editor. Returns false for other text, such as "/etc/hosts".
   // Other commands, such as an extension's, run only in Pi's Terminal. The phone opens its own sheets for the useful ones.
   function runCommand(text) {
@@ -319,6 +341,7 @@ module.exports = function (pi) {
     if (known && !REMOTE_SOURCES.has(known.source)) throw new Error(`Pi runs /${name} only in its Terminal`);
     if (known) {
       if (busy()) throw new Error(`Pi runs /${name} only while idle. Send it again when Pi finishes.`);
+      starting = Date.now();
       pi.sendUserMessage(text.trim(), {expandPromptTemplates: true});
       return true;
     }
@@ -371,8 +394,11 @@ module.exports = function (pi) {
   const party = sender => sender && {name: sender.name, terminal: sender.terminal, instance: sender.instance,
     external: sender.external, project: sender.project, machine: sender.machine, other_project: sender.other_project};
 
-  // Pi can still be busy without a live run inside session_compact, or while another extension compacts.
-  const blocked = () => compacting() || (!ctx.isIdle() && "signal" in ctx && !ctx.signal);
+  // Pi can still be busy without a live run inside session_compact, or while another extension compacts. A user
+  // message that starts a turn first runs Pi's input handlers and auth check, and Pi looks idle meanwhile. Until its
+  // run starts, a later message would start a run of its own instead of steering it.
+  const blocked = () => compacting() || (!ctx.isIdle() && "signal" in ctx && !ctx.signal)
+    || ctx.isIdle() && Date.now() - starting < START_WAIT;
 
   // Pi queues typed input during compaction, but rejects extension prompts. A device needs a receipt now, not
   // after a long compaction. Keep messages in arrival order and decide whether to steer only at delivery.
@@ -419,6 +445,7 @@ module.exports = function (pi) {
         }
         const context = command.answer_time ? `In reply to your answer at ${new Date(command.answer_time * 1000).toISOString()}:\n\n` : "";
         const steering = !ctx.isIdle();
+        if (!steering) starting = Date.now();
         pi.sendUserMessage(withPastedImages(context + command.text, ctx.model), {deliverAs: "steer"});
         request = command.id; // Project Chat posted this message itself.
         // A typed steer ends a tool's wait through Pi's input event. This message does not fire it.
@@ -595,10 +622,16 @@ module.exports = function (pi) {
           let result, error;
           try {
             result = inspect.transcript(ctx, request.options, busy());
-            if (request.options?.format === "json" && !request.options.overview) result.context = contextStatus();
+            if (request.options?.format === "json" && !request.options.overview) {
+              result.context = contextStatus();
+              if (request.options.include_partial && typeof request.options.background === "string") {
+                result.background = background(request.options.background);
+              }
+            }
             // Match Anvil's reply limit, including metadata and JSON escaping.
             if (Buffer.byteLength(JSON.stringify({id: request.id, result})) > 256 * 1024) {
-              throw new Error("Transcript reply is too large");
+              delete result.background;
+              if (Buffer.byteLength(JSON.stringify({id: request.id, result})) > 256 * 1024) throw new Error("Transcript reply is too large");
             }
           } catch (err) {
             result = undefined;
@@ -679,6 +712,7 @@ module.exports = function (pi) {
     updateFooter();
   });
   pi.on("before_agent_start", event => {
+    starting = 0;
     if (stopped) return;
     const name = agentName ? ` Your Agent Name is ${agentName}. The user and other agents use it to name you.` : "";
     const text = INSTRUCTIONS + addressInstructions + name;
@@ -724,6 +758,7 @@ module.exports = function (pi) {
     stopped = true;
     compactRequest = undefined;
     deferred.length = 0;
+    starting = 0;
     usedMcp = false;
     updateFooter();
     clearTimeout(timer);

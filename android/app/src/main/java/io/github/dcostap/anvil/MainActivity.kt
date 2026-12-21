@@ -44,6 +44,8 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -86,7 +88,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -131,12 +132,13 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) receive(intent)
         setContent {
             MaterialTheme(colorScheme = if (isSystemInDarkTheme()) DarkColors else LightColors) {
-                val inset = if (RecordingService.take != null || SpeechService.current != null || SpeechService.error != null)
+                val inset = if (BOTTOM_BARS) Modifier.safeDrawingPadding()
+                else if (RecordingService.take != null || SpeechService.current != null || SpeechService.error != null)
                     Modifier.statusBarsPadding() else Modifier
                 Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).then(inset)) {
-                    RecordingBar()
-                    SpeechBar()
-                    Companion(swarm)
+                    if (!BOTTOM_BARS) { RecordingBar(); SpeechBar() }
+                    Box(Modifier.weight(1f)) { Companion(swarm) }
+                    if (BOTTOM_BARS) { RecordingBar(); SpeechBar() }
                 }
                 preview?.let { file ->
                     RecordingsSheet({ preview = null }, { receive(Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, it)) }, preview = file)
@@ -279,11 +281,13 @@ private fun Companion(swarm: Swarm) {
     // The conversation that shows is seen, so its Followed Session gives no alert.
     val viewing = (shown as? Screen.Chat)?.let { "${it.link.record.machine}/${it.terminal.id}" }
     SideEffect { swarm.viewing = viewing }
-    // A tap on a Followed Session's notification opens its conversation over home.
+    // A tap on a Followed Session's notification, or a recording for a conversation, opens that conversation over home.
     LaunchedEffect(swarm.opening) {
         val follow = swarm.opening ?: return@LaunchedEffect
         swarm.opening = null
         val link = swarm.links.firstOrNull { it.record.machine == follow.machine } ?: return@LaunchedEffect
+        val top = stack.last()
+        if (top is Screen.Chat && top.link == link && top.terminal.id == follow.terminal) return@LaunchedEffect
         if (stack.size > 1) stack.removeRange(1, stack.size)
         if (link.level != "full") return@LaunchedEffect
         val project = link.projects?.firstOrNull { it.path == follow.project } ?: Project(follow.project, false, emptyList())
@@ -396,10 +400,9 @@ private fun MachinesScreen(swarm: Swarm, folds: List<String>, toggle: (String) -
     fun open(link: MachineLink, project: Project, terminal: Terminal) = actions.open(link, project, terminal)
     var now by remember { mutableStateOf(System.currentTimeMillis() / 1000) }
     LaunchedEffect(Unit) { while (true) { delay(1000); now = System.currentTimeMillis() / 1000 } }
-    Scaffold(
-        containerColor = colors.background,
+    AppScaffold(
         snackbarHost = { SnackbarHost(snackbar) },
-        topBar = { Column { TopAppBar(expandedHeight = barHeight(), title = { MachineSwitcher(links, shown, { pick(it.record.machine) }, pair) }, actions = {
+        toolbar = { TopAppBar(expandedHeight = barHeight(), title = { MachineSwitcher(links, shown, { pick(it.record.machine) }, pair) }, actions = {
             if (selected == null) {
                 RecordingsButton(swarm)
                 RecordButton()
@@ -407,16 +410,17 @@ private fun MachinesScreen(swarm: Swarm, folds: List<String>, toggle: (String) -
             if (links.isNotEmpty()) IconButton(onClick = { search(if (query == null) "" else null) }) {
                 Icon(painterResource(R.drawable.ic_search), "Search")
             }
-        }, colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.background))
+        }, colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.background)) },
+        panel = {
             Updates.asking?.let { UpdateBanner(it, Modifier.padding(bottom = 4.dp)) }
             if (query != null) {
                 SearchField(query, { search(it) }, "Search projects and sessions", Modifier.focusRequester(finder).testTag("home search"))
                 Spacer(Modifier.height(8.dp))
                 LaunchedEffect(Unit) { if (query.isEmpty()) finder.requestFocus() }
             }
-        } },
+        },
     ) { padding ->
-        LazyColumn(Modifier.padding(padding).fillMaxSize().clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
+        LazyColumn(Modifier.padding(padding).fillMaxSize().clip(screenCorners)
             .background(colors.surface), state = list, contentPadding = PaddingValues(vertical = 10.dp)) {
             swarm.shared?.let { shared -> item(key = "shared") { SharedBanner(shared, listMotion()) { swarm.shared = null } } }
             if (links.isEmpty()) item(key = "pair") {
@@ -491,7 +495,7 @@ private fun MachinesScreen(swarm: Swarm, folds: List<String>, toggle: (String) -
                                 if (ageId !in folds && !searching) continue
                             }
                             items(terminals, key = { "terminal:$id/${it.id}" }) { terminal ->
-                                TerminalRow(terminal, now, selected == (link to terminal.id), swarm.followed(link.record.machine, terminal.id),
+                                TerminalRow(terminal, now, selected == (link to terminal.id), swarm.followed(link.record.machine, terminal.id), link.reviving == terminal.id,
                                     listMotion(), { menu = Menu(link, project, terminal) }) { open(link, project, terminal) }
                             }
                         }
@@ -510,16 +514,24 @@ private class SessionActions(val scope: CoroutineScope, val clipboard: Clipboard
     fun copy(text: String, done: String) {
         scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Anvil", text))); tell(done) }
     }
-    fun open(link: MachineLink, project: Project, terminal: Terminal) = when {
-        !terminal.isPi -> openTerminal(link, project, terminal)
-        link.level != "full" -> tell("This phone has View access. To open Pi, pair again with a Full control code.")
-        else -> chat(link, project, terminal)
-    }
-    // The session's own screen, such as Pi's TUI, or a new shell without `terminal`.
-    fun openTerminal(link: MachineLink, project: Project, terminal: Terminal?) = when {
-        (if (terminal == null) "terminal.start" else "terminal.attach") !in link.features ->
+    // A tap prefers the conversation. The Terminal menu item always opens the shell, including Pi's TUI.
+    fun open(link: MachineLink, project: Project, terminal: Terminal?, asTerminal: Boolean = false) {
+        if (link.reviving != null) return
+        if (terminal?.deferred == true) {
+            if (link.state != LinkState.Online) return tell("The Machine is not connected")
+            if (link.level != "full") return tell("To resume a session, pair again with a Full control code.")
+            if ("terminal.revive" !in link.features) return tell("Update Anvil on ${link.record.name} to resume sessions here.")
+            scope.launch {
+                try { open(link, project, link.revive(project, terminal), asTerminal) }
+                catch (e: CancellationException) { throw e }
+                catch (e: Exception) { tell(e.message ?: "The session did not resume") }
+            }
+        } else if (terminal?.isPi == true && !asTerminal) {
+            if (link.level != "full") tell("This phone has View access. To open Pi, pair again with a Full control code.")
+            else chat(link, project, terminal)
+        } else if ((if (terminal == null) "terminal.start" else "terminal.attach") !in link.features) {
             tell("Update Anvil on ${link.record.name} to open its Terminals here.")
-        else -> shell(link, project, terminal)
+        } else shell(link, project, terminal)
     }
     // Opens a Pane with Pi in the Project on the desktop, then its conversation here.
     fun newPi(link: MachineLink, project: Project) = scope.launch {
@@ -579,14 +591,16 @@ private fun SessionMenuSheet(shown: Menu, actions: SessionActions, now: Long, ch
         else MenuSheet(terminal?.displayTitle ?: project.name, { change(null) }, buildList {
             if (terminal == null) {
                 if (full && "pi.new" in link.features) add(MenuItem("New Pi", R.drawable.agent_pi) { newPi(link, project) })
-                if (full && "terminal.start" in link.features) add(MenuItem("New Terminal", R.drawable.ic_code) { openTerminal(link, project, null) })
+                if (full && "terminal.start" in link.features) add(MenuItem("New Terminal", R.drawable.ic_code) { open(link, project, null) })
                 add(MenuItem("Files", R.drawable.ic_folder) { files(link, project) })
                 add(MenuItem("Copy Path", R.drawable.ic_copy) { copy(project.path, "Copied the path") })
             } else {
-                if (terminal.isPi && !shown.opened) add(MenuItem("Open", R.drawable.ic_chat) { open(link, project, terminal) })
-                add(MenuItem("Terminal", R.drawable.ic_code) { openTerminal(link, project, terminal) })
+                if (terminal.deferred && !shown.opened) add(MenuItem("Resume", R.drawable.ic_play) { open(link, project, terminal) })
+                else if (terminal.isPi && !shown.opened) add(MenuItem("Open", R.drawable.ic_chat) { open(link, project, terminal) })
+                if (!terminal.deferred || terminal.isPi || shown.opened)
+                    add(MenuItem("Terminal", R.drawable.ic_code) { open(link, project, terminal, asTerminal = true) })
                 if (terminal.isPi && full && terminal.working) add(MenuItem("Stop", R.drawable.ic_stop) { stop(link, project, terminal) })
-                if (terminal.isPi) {
+                if (terminal.isPi && !terminal.deferred) {
                     if (swarm.followed(link.record.machine, terminal.id)) add(MenuItem("Stop notifying", R.drawable.ic_notify_off) {
                         swarm.unfollow(link.record.machine, terminal.id)
                     })
@@ -808,13 +822,13 @@ private fun PairScreen(swarm: Swarm, paired: (MachineLink) -> Unit, back: () -> 
     }
     val scope = rememberCoroutineScope()
     val portNumber = port.toIntOrNull()?.takeIf { it in 1..65535 }
-    Scaffold(
-        topBar = {
+    AppScaffold(
+        toolbar = {
             TopAppBar(expandedHeight = barHeight(), title = { Text("Pair a Machine") }, navigationIcon = { TextButton(onClick = back) { Text("Back") } })
         },
     ) { padding ->
         Column(
-            Modifier.padding(padding).padding(16.dp).fillMaxWidth(),
+            Modifier.padding(padding).verticalScroll(rememberScrollState()).padding(16.dp).fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (LocalContext.current.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_CAMERA_ANY))
@@ -920,7 +934,7 @@ private fun ProjectBadge(project: Project, size: androidx.compose.ui.unit.Dp) {
 }
 
 @Composable
-private fun TerminalRow(terminal: Terminal, now: Long, selected: Boolean, followed: Boolean, modifier: Modifier, longClick: () -> Unit,
+private fun TerminalRow(terminal: Terminal, now: Long, selected: Boolean, followed: Boolean, reviving: Boolean, modifier: Modifier, longClick: () -> Unit,
     open: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val mark = terminal.mark
@@ -933,8 +947,10 @@ private fun TerminalRow(terminal: Terminal, now: Long, selected: Boolean, follow
         else Icon(painterResource(mark), terminal.agentModel.ifBlank { "Pi" }, Modifier.padding(top = 2.dp).size(18.dp),
             tint = if (mark == R.drawable.agent_openai || mark == R.drawable.agent_pi) colors.onSurface else Color.Unspecified)
         Column(Modifier.weight(1f)) {
-            RowTitle(terminal.title.ifBlank { if (terminal.isPi) "Pi" else "Terminal" }, colors.onSurface)
-            val status = terminal.status()
+            val title = terminal.title.ifBlank { if (terminal.isPi) "Pi" else "Terminal" }
+            if (terminal.deferred) RowTitle(title.trimStart { it in '\u2800'..'\u28ff' }.trimStart(), colors.onSurfaceVariant)
+            else RowTitle(title, colors.onSurface)
+            val status = if (reviving) "Resuming…" to Tone.Normal else terminal.status()
             val timestamp = terminal.timeNote(now)
             if (status != null || timestamp != null) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val working = terminal.working
@@ -968,7 +984,7 @@ internal val Terminal.mark: Int? get() = when {
     else -> R.drawable.agent_pi
 }
 
-// The conversation's top bar: the Project's files, and the menu of home's session row.
+// The conversation's toolbar: the Project's files, and the menu of home's session row.
 @Composable
 private fun ChatActions(link: MachineLink, project: Project, terminal: Terminal, shell: (MachineLink, Project, Terminal?) -> Unit,
     files: (MachineLink, Project) -> Unit) {
@@ -1040,6 +1056,7 @@ private fun toneColor(tone: Tone): Color = when (tone) {
 // What the Terminal's agent does, as the desktop Sidebar's agent line says it. Without an agent, a running command
 // shows as Running. Returns null when there is nothing to say.
 internal fun Terminal.status(): kotlin.Pair<String, Tone>? {
+    if (deferred) return "Offloaded" to Tone.Normal
     val state = agentState.ifEmpty { if (agentStep.isNotEmpty()) "working" else "" }
     if (agentStep.isNotBlank() && state != "blocked") return agentStep to Tone.Normal
     return when (state) {

@@ -34,6 +34,10 @@ A Terminal Text Capture keeps the Terminal's OSC 8 links (`links` in `session:te
 
 A link shows the hand cursor, the hover background and its target, as in the Terminal View. A drag from a link selects text. Point of Interest Activation opens the link at the caret, and Point of Interest navigation moves through all links.
 
+In both Views, an OSC 8 file link can name a line (`natives.rs#L481`) or an inclusive range (`natives.rs#L481-L528`). Anvil selects the range when it opens the file. Encode a literal `#` in the file name as `%23`. In a live Terminal, hover over an OSC 8 link without Ctrl. Hold Ctrl for a plain URL or file location.
+
+If Anvil needs a folder listing from the Machine, it checks the cell under the pointer again when the listing arrives. A click on an OSC 8 link waits for that listing in either View. Anvil discards the click if another View has focus when the reply arrives.
+
 In both Views, clicking a local file link shows its actions. `core.file_link_menu` builds them, and Markdown links to files use the same menu. Text files with a recognized type or target line offer **Open in Anvil**. For HTML, the default app comes first unless the link specifies a line. Windows supplies the app name for the file extension. **Choose an app…** opens the Windows app chooser if no name is available. Known executable and script types have no external open action. **Show in OS File Explorer** selects the file in its folder.
 
 Links to CSV, TSV, PSV and SSV files offer [Open as Table](editing.md#tabular-data-preview) first. Links to a line or heading keep their text destination.

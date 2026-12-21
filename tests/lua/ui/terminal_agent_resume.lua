@@ -347,8 +347,15 @@ test.describe("Terminal agent resume", function()
       test.ok(require("core.command").perform("core:reopen_last_closed_pane"))
       restored = panes.active().current_view
       test.equal(restored.session_id, id)
-      test.ok(wait_for(restored, function() return record(id).recovery_agent == "" end, 30),
+      -- A device opening the same row during recovery must get a shell, not a promise of a second Pi.
+      local control = require("core.control").new()
+      local job = control:call("terminal", {action = "revive", terminal = id, request_id = "resume"}, "test")
+      test.ok(wait_for(restored, function()
+        control:tick()
+        return record(id).recovery_agent == "" and control:call("operation_read", {operation = job.operation}, "test").status == "ready"
+      end, 30),
         "the revived Terminal kept the conversation that the other Terminal has open")
+      test.equal(control:call("operation_read", {operation = job.operation}, "test").pi, false)
       test.equal(#launches(dir), 2, "revival resumed a conversation that another Pi has open")
     end)
     if restored then restored:on_close() end
@@ -416,8 +423,8 @@ test.describe("Terminal agent resume", function()
   end)
 
   -- Starts the fake Pi in the default shell and waits until the record names it.
-  local function start_pi(exe, dir)
-    local view = ready(terminal.open { cwd = system.getcwd() })
+  local function start_pi(exe, dir, view)
+    view = ready(view or terminal.open { cwd = system.getcwd() })
     local cli = system.getcwd() .. "/tests/fixtures/fake-pi/dist/cli.js"
     test.ok(view:write_input(string.format('& "%s" "%s" --session-dir "%s"\r', exe, cli, dir)))
     test.ok(wait_for(view, function()
@@ -427,6 +434,41 @@ test.describe("Terminal agent resume", function()
     end), "Pi did not start: " .. screen_text(view))
     return view
   end
+
+  test.it("reports Pi on explicit revival and resumes the saved conversation without a Workspace Pane", function()
+    test.skip_if(PLATFORM ~= "Windows", "ConPTY is Windows-specific")
+    local exe = find_runtime("node")
+    test.skip_if(not exe, "node is not installed")
+    terminal._set_native_for_tests(nil)
+    local dir = USERDIR .. "/pi revived by device"
+    system.mkdir(dir)
+    local view, restored
+    local ok, err = pcall(function()
+      -- End leaves a record; closing a Pane instead would delete or mark it closed.
+      view = start_pi(exe, dir, terminal.TerminalView {cwd = system.getcwd()})
+      local id, host = view.session_id, view.session:stats().host_pid
+      view:end_session()
+      require("terminal_native").finish_close_commands()
+      test.ok(wait_for(nil, function() return system.process_state(host) == "ended" end, 30))
+      local control = require("core.control").new()
+      local job = control:call("terminal", {action = "revive", terminal = id, request_id = "resume"}, "test")
+      restored = panes.find(job.pane).current_view
+      test.ok(wait_for(restored, function() control:tick(); return #launches(dir) == 2 end, 30),
+        "Pi did not resume: " .. tostring(restored.state) .. " " .. tostring(restored.launch_error) .. " " .. screen_text(restored))
+      local result = control:call("operation_read", {operation = job.operation}, "test")
+      test.equal(result.status, "ready")
+      test.equal(result.terminal, id)
+      test.ok(result.pi)
+      local args = without_extension(launches(dir)[2])
+      test.equal(args[1], "--session")
+      test.equal(args[2]:match("[^/\\]+$"), session_file_name(dir))
+    end)
+    if restored then restored:on_close() end
+    if view then view:on_close() end
+    require("terminal_native").finish_close_commands()
+    test.ok(test.remove_tree(dir))
+    test.ok(ok, err)
+  end)
 
   test.it("keeps a running Pi in the record when its report cannot be read", function()
     test.skip_if(PLATFORM ~= "Windows", "ConPTY is Windows-specific")
@@ -484,6 +526,34 @@ test.describe("Terminal agent resume", function()
       local resumed = without_extension(launches(dir)[2])
       test.equal(resumed[1], "--session")
       test.equal(resumed[2]:match("[^/\\]+$"), session_file_name(dir))
+    end)
+    if restored then restored:on_close() end
+    if view then view:on_close() end
+    require("terminal_native").finish_close_commands()
+    test.ok(test.remove_tree(dir))
+    test.ok(ok, err)
+  end)
+
+  test.it("starts Pi again when its conversation has no saved file", function()
+    test.skip_if(PLATFORM ~= "Windows", "ConPTY is Windows-specific")
+    local exe = find_runtime("node")
+    test.skip_if(not exe, "node is not installed")
+    terminal._set_native_for_tests(nil)
+    local dir = USERDIR .. "/pi conversation unsaved"
+    system.mkdir(dir)
+    local view, restored
+    local ok, err = pcall(function()
+      view = start_pi(exe, dir)
+      local state, host = view:get_state(), view.session:stats().host_pid
+      view:end_session()
+      require("terminal_native").finish_close_commands()
+      test.ok(wait_for(nil, function() return system.process_state(host) == "ended" end), "End did not end the host")
+      -- Pi writes its conversation file with the first reply. A Pi that never replied leaves none.
+      test.ok(os.remove(dir .. "/" .. session_file_name(dir)))
+      restored = panes.place(function() return terminal.from_state(state) end, { placement = "current" })
+      test.ok(wait_for(restored, function() return #launches(dir) == 2 end, 15),
+        "revival did not start Pi again: " .. screen_text(restored))
+      test.equal(without_extension(launches(dir)[2])[1], "--session-dir")
     end)
     if restored then restored:on_close() end
     if view then view:on_close() end

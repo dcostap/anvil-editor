@@ -120,8 +120,8 @@ tool("pi_start", "Start an independent interactive Pi in a new Terminal Pane. Sp
   {"cwd", "provider", "model", "thinking", "request_id"}, false)
 tool("operation_read", "Read the progress or failure of a started Terminal, Pi, diff or Code Tour. A ready Pi result includes its conversation instance and initial task ID.",
   {operation = id}, {"operation"}, true)
-tool("terminal", "Read bounded terminal text, send literal terminal input, or close a Terminal View. Close approves the calling agent's own running Terminal; other sessions keep normal confirmation. Self-close can stop the agent before the reply arrives. Use agent_send for Pi tasks.",
-  {action = choice("read", "input", "close"), terminal = id, text = string_schema(32768), request_id = id},
+tool("terminal", "Read bounded terminal text, send literal terminal input, revive a saved session without focus (check operation_read), or close a Terminal View. Close approves the calling agent's own running Terminal; other sessions keep normal confirmation. Self-close can stop the agent before the reply arrives. Use agent_send for Pi tasks.",
+  {action = choice("read", "input", "revive", "close"), terminal = id, text = string_schema(32768), request_id = id},
   {"action", "terminal"}, false)
 for _, definition in ipairs(M.tools) do
   definition.inputSchema.properties.project = string_schema(32768)
@@ -299,6 +299,14 @@ local function quote_argument(value)
     :gsub('(\\+)$', '%1%1') .. '"'
 end
 
+local function watch_terminal(self, view, job)
+  local operation = net.random_token()
+  local result = {operation = operation, pane = panes.pane_for_view(view).id, status = "starting"}
+  job.result, job.view, job.deadline = result, view, system.get_time() + 60
+  self.jobs[operation], self.starting[operation] = job, job
+  return result
+end
+
 function M:launch(args, caller, pi)
   assert(PLATFORM == "Windows", "Terminal control currently requires Windows")
   assert(common.is_absolute_path(args.cwd), "Use an absolute starting directory")
@@ -324,13 +332,9 @@ function M:launch(args, caller, pi)
   local view, err = require("plugins.terminal").open(options)
   assert(view, err)
   view.input_used = true
-  local operation = net.random_token()
-  local result = {operation = operation, pane = panes.pane_for_view(view).id, status = "starting"}
+  local result = watch_terminal(self, view, {command = command, pi = pi, task = args.task,
+    caller = caller, provider = args.provider, model = args.model, thinking = args.thinking})
   if options.focus then self:show(result.pane) end
-  self.jobs[operation] = {result = result, view = view, command = command, pi = pi, task = args.task,
-    caller = caller, provider = args.provider, model = args.model, thinking = args.thinking,
-    deadline = system.get_time() + 60}
-  self.starting[operation] = self.jobs[operation]
   return result
 end
 
@@ -349,8 +353,10 @@ function M:tick()
     if view and result.status == "starting" and not job.sending then
       if view.state == "failed" or view.state == "closed" or view.state == "exited" or system.get_time() > job.deadline then
         result.status, result.error = "failed", view.launch_error or "Terminal or Pi startup did not finish"
-      elseif view.state == "running" and view.session_id then
+      elseif view.state == "running" and view.session_id and not (job.revive and (view.agent_resume_command or view.agent_resume_session)) then
         result.terminal = view.session_id
+        -- A second copy of an open Pi conversation stays a shell. Only report Pi after the ownership check.
+        if job.revive then result.pi = view.pi_conversation == true or view.agent_app == "pi" end
         if job.command then
           if not view:run_command_line(job.command) then result.status, result.error = "failed", "Could not start program" end
           job.command = nil
@@ -388,13 +394,6 @@ function M:tick()
   end
 end
 
-local function terminal_view(id)
-  for _, view in ipairs(require("plugins.terminal").open_views()) do
-    if view.session_id == id then return view end
-  end
-  error("Terminal Session has no View in this Project", 0)
-end
-
 -- A restored Terminal waits to revive until its Pane shows. A call for it revives it, and the caller tries again.
 local function wake_deferred(id)
   for _, view in ipairs(require("plugins.terminal").open_views()) do
@@ -406,7 +405,21 @@ local function wake_deferred(id)
 end
 
 function M:terminal(args, caller)
-  local view = terminal_view(args.terminal)
+  local terminal, view = require "plugins.terminal"
+  for _, candidate in ipairs(terminal.open_views()) do
+    if candidate.session_id == args.terminal then view = candidate; break end
+  end
+  if args.action == "revive" then
+    assert(args.request_id, "Revive needs a request_id")
+    if not view then
+      -- A session can outlive its Workspace. As in the Sidebar, use its existing ID, never a new shell in its place.
+      view = assert(terminal.open_session(args.terminal, {project = self.project_key, placement = "new", focus = false}))
+    elseif view.state == "deferred" then
+      view:resume_deferred_session()
+    end
+    return watch_terminal(self, view, {revive = true})
+  end
+  assert(view, "Terminal Session has no View in this Project")
   if args.action == "close" then
     assert(args.request_id, "Close needs a request_id")
     local pane = panes.pane_for_view(view)

@@ -7,6 +7,8 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaRecorder
 import android.media.ToneGenerator
@@ -26,12 +28,21 @@ import kotlin.math.sqrt
 internal fun Context.recordings() = File(filesDir, "recordings")
 internal fun File.peaks() = File(parentFile, "$name.peaks")
 private const val SAMPLE_MS = 80L
-internal val recordingName = Regex("voice-[0-9]+\\.m4a")
+internal val recordingName = Regex("voice-[0-9]+\\.(?:ogg|m4a)")
 internal fun Context.audioUri(file: File) = FileProvider.getUriForFile(this, "$packageName.files", file)
 internal fun durationLabel(ms: Long) = "${ms / 60000}:${(ms / 1000 % 60).toString().padStart(2, '0')}"
 
-// Only the service owns the microphone. The app can show these controls on any screen.
-internal class Take(val file: File) {
+// The Machine keeps the base name when it converts either generation of recordings to MP3.
+private val convertedRecording = Regex("(voice-[0-9]+)\\.mp3")
+internal fun File.recordingFor(sent: String): File? {
+    if (sent.matches(recordingName)) return resolve(sent).takeIf { it.isFile }
+    val base = convertedRecording.matchEntire(sent)?.groupValues?.get(1) ?: return null
+    return resolve("$base.ogg").takeIf { it.isFile } ?: resolve("$base.m4a").takeIf { it.isFile }
+}
+
+// Only the service owns the microphone. The app can show these controls on any screen. `chat` is the Machine and
+// Terminal whose composer started the take; the take goes into that draft when it stops.
+internal class Take(val file: File, val chat: Pair<String, String>?) {
     var started = SystemClock.elapsedRealtime()
     var pausedAt by mutableStateOf<Long?>(null)
     val elapsed get() = (pausedAt ?: SystemClock.elapsedRealtime()) - started
@@ -47,11 +58,15 @@ class RecordingService : Service() {
         private const val LIVE = 7301
         internal const val SAVED = 7302
         private const val START = "record"
+        private const val MACHINE = "machine"
+        private const val TERMINAL = "terminal"
         const val PAUSE = "pause"
         const val RESUME = "resume"
         const val STOP = "stop"
-        fun start(context: Context) {
-            context.startForegroundService(Intent(context, RecordingService::class.java).setAction(START))
+        fun start(context: Context, chat: Pair<String, String>? = null) {
+            val intent = Intent(context, RecordingService::class.java).setAction(START)
+            if (chat != null) intent.putExtra(MACHINE, chat.first).putExtra(TERMINAL, chat.second)
+            context.startForegroundService(intent)
         }
         fun control(context: Context, action: String) {
             context.startService(Intent(context, RecordingService::class.java).setAction(action))
@@ -61,6 +76,10 @@ class RecordingService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private val levels = ByteArrayOutputStream()
     private val notifications by lazy { getSystemService(NotificationManager::class.java) }
+    private val audio by lazy { getSystemService(AudioManager::class.java) }
+    private val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+        .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()).build()
     private var recorder: MediaRecorder? = null
     override fun onBind(intent: Intent?) = null
 
@@ -68,7 +87,7 @@ class RecordingService : Service() {
         try {
             val current = take
             when {
-                current == null && intent?.action == START -> begin()
+                current == null && intent?.action == START -> begin(intent)
                 current == null -> stopSelf()
                 intent?.action == STOP -> finish()
                 intent?.action == PAUSE && current.pausedAt == null -> {
@@ -90,12 +109,15 @@ class RecordingService : Service() {
     }
 
     @Suppress("DEPRECATION")
-    private fun begin() {
+    private fun begin(intent: Intent) {
         SpeechService.stop()
         notifications.createNotificationChannel(NotificationChannel(CHANNEL, "Recordings", NotificationManager.IMPORTANCE_LOW))
         // Write to a unique destination. A failed stop or a later take cannot erase this one.
         val folder = recordings().apply { mkdirs() }
-        val current = Take(File(folder, "voice-${System.currentTimeMillis()}.m4a"))
+        val machine = intent.getStringExtra(MACHINE)
+        val terminal = intent.getStringExtra(TERMINAL)
+        val chat = if (machine != null && terminal != null) machine to terminal else null
+        val current = Take(File(folder, "voice-${System.currentTimeMillis()}.ogg"), chat)
         check(current.file.createNewFile())
         take = current
         startForeground(LIVE, ongoing(current))
@@ -103,19 +125,21 @@ class RecordingService : Service() {
         val mic = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(this) else MediaRecorder()
         recorder = mic
         mic.setAudioSource(MediaRecorder.AudioSource.MIC)
-        mic.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-        mic.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+        mic.setOutputFormat(MediaRecorder.OutputFormat.OGG)
+        mic.setAudioEncoder(MediaRecorder.AudioEncoder.OPUS)
         mic.setAudioChannels(1)
-        mic.setAudioSamplingRate(44100)
-        mic.setAudioEncodingBitRate(64000)
+        mic.setAudioSamplingRate(48000)
+        mic.setAudioEncodingBitRate(24000)
         mic.setOutputFile(current.file)
-        mic.setMaxDuration(30 * 60 * 1000)
+        mic.setMaxDuration(60 * 60 * 1000)
         mic.setMaxFileSize(15L * 1024 * 1024 - 65536)
         mic.setOnInfoListener { source, event, _ ->
             if (source === recorder && (event == MediaRecorder.MEDIA_RECORDER_INFO_MAX_DURATION_REACHED ||
                     event == MediaRecorder.MEDIA_RECORDER_INFO_MAX_FILESIZE_REACHED)) finish()
         }
         mic.setOnErrorListener { source, _, _ -> if (source === recorder) finish(IllegalStateException("Microphone error")) }
+        // Ask other players to pause for the whole take, including pauses. A refusal need not prevent capture.
+        audio.requestAudioFocus(focus)
         cue(true)
         mic.prepare()
         mic.start()
@@ -148,6 +172,7 @@ class RecordingService : Service() {
         // Android can already have stopped the encoder at its duration or size limit.
         val stopError = runCatching { mic?.stop() }.exceptionOrNull()
         val releaseError = runCatching { mic?.release() }.exceptionOrNull()
+        audio.abandonAudioFocusRequest(focus)
         val problem = error ?: stopError ?: releaseError
         if (problem != null) android.util.Log.w("AnvilRecording", "Recording interrupted", problem)
         val file = current?.file
@@ -168,8 +193,10 @@ class RecordingService : Service() {
         } catch (_: java.io.IOException) { file.peaks().delete() }
         revision++
         cue(false)
+        val chat = current.chat
+        if (chat != null) Swarm.of(this).attachRecording(chat.first, chat.second, file)
         if (problem != null) Toast.makeText(this, "Recording interrupted. The file may be incomplete.", Toast.LENGTH_LONG).show()
-        if (!Swarm.of(this).foreground) saved(file, duration)
+        if (!Swarm.of(this).foreground) saved(file, duration, attached = chat != null)
     }
 
     override fun onDestroy() {
@@ -197,14 +224,17 @@ class RecordingService : Service() {
             .addAction(Notification.Action.Builder(null, "Stop", action(STOP)).build()).build()
     }
 
-    private fun saved(file: File, duration: Long) {
+    // A take that is already in a draft offers only Play.
+    private fun saved(file: File, duration: Long, attached: Boolean) {
         fun open(action: String) = PendingIntent.getActivity(this, SAVED, Intent(action).setClassName(this, "$packageName.SavedRecording")
             .setData(audioUri(file)), PendingIntent.FLAG_IMMUTABLE)
         val attach = open(Intent.ACTION_SEND)
         val play = open(Intent.ACTION_VIEW)
-        notifications.notify(SAVED, Notification.Builder(this, CHANNEL).setSmallIcon(R.drawable.ic_mic)
-            .setContentTitle("Recording saved · ${durationLabel(duration)}").setContentIntent(attach).setAutoCancel(true)
+        val notification = Notification.Builder(this, CHANNEL).setSmallIcon(R.drawable.ic_mic).setAutoCancel(true)
+            .setContentTitle("Recording ${if (attached) "attached" else "saved"} · ${durationLabel(duration)}")
+            .setContentIntent(if (attached) play else attach)
             .addAction(Notification.Action.Builder(null, "Play", play).build())
-            .addAction(Notification.Action.Builder(null, "Attach", attach).build()).build())
+        if (!attached) notification.addAction(Notification.Action.Builder(null, "Attach", attach).build())
+        notifications.notify(SAVED, notification.build())
     }
 }

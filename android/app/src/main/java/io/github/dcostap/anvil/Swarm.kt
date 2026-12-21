@@ -122,6 +122,22 @@ class MachineLink(
     // The loaded conversation of a Terminal Session. It stays while the app runs.
     fun chat(terminal: String): ChatState = chats.getOrPut(terminal) { ChatState() }
 
+    var reviving by mutableStateOf<String?>(null)
+        private set
+
+    // The desktop knows whether this shell will resume Pi, even when the last record had no Agent Status.
+    suspend fun revive(project: Project, terminal: Terminal): Terminal {
+        reviving = terminal.id
+        try {
+            val result = request("terminal.revive", JSONObject().put("project", project.path).put("terminal", terminal.id))
+            check(result.getString("terminal") == terminal.id) { "The Machine returned a different Terminal Session" }
+            val pi = result.getBoolean("pi")
+            // Read the new Pi instance before sending. Drafts stay with the Terminal ID.
+            chats.remove(terminal.id)
+            return terminal.copy(deferred = false, isPi = pi, starting = pi)
+        } finally { reviving = null }
+    }
+
     // The problem of the last Project list, or null. A lost connection is no problem here: the link connects again.
     var listError by mutableStateOf<String?>(null)
         private set
@@ -402,12 +418,12 @@ class MachineLink(
         val audio = file.audio && "audio.input" in features
         if (audio && bytes.size > 15 * 1024 * 1024) throw MachineError("too_large", "Audio must not exceed 15 MiB")
         val params = JSONObject().put("name", file.name)
-        if (audio && "audio.attach" in features && file.name.endsWith(".m4a", true)) {
+        if (audio && "audio.attach" in features && (file.name.endsWith(".m4a", true) || file.name.endsWith(".ogg", true))) {
             try {
                 val path = call("audio.attach", params, bytes).result.getString("path")
                 return "@\"$path\""
             } catch (e: MachineError) {
-                // Pi can use the original M4A. Never retry a lost reply or an access error.
+                // Pi can use the original recording. Never retry a lost reply or an access error.
                 if (e.code != "busy" && e.code != "audio_failed") throw e
             }
         }
@@ -590,11 +606,13 @@ class MachineLink(
         return open.call(method, params, bytes)
     }
 
-    // The Machine's Projects, each with its running Terminal Sessions, newest first. The Machine gives all sessions in
+    // The Machine's Projects, each with its Terminal Sessions, newest first. The Machine gives all sessions in
     // one reply. An older Machine needs one `terminal.list` for each Project. A changed list goes to the snapshot.
     suspend fun overview(): List<Project> = coroutineScope {
         val listsTerminals = "terminal.list" in features
-        val list = request("projects.list", JSONObject().put("sessions", listsTerminals)).optJSONArray("projects") ?: JSONArray()
+        val params = JSONObject().put("sessions", listsTerminals)
+        if ("terminal.revive" in features) params.put("deferred", true)
+        val list = request("projects.list", params).optJSONArray("projects") ?: JSONArray()
         val items = (0 until list.length()).map { i ->
             val item = list.getJSONObject(i)
             async {
@@ -667,12 +685,12 @@ data class Project(val path: String, val scratch: Boolean, val terminals: List<T
     val lastActivity: Long get() = maxOf(activity, terminals.maxOfOrNull { it.activity } ?: 0)
 }
 
-// A running Terminal Session, from its record on the Machine. Times are Unix seconds, or 0.
+// A Terminal Session from its record on the Machine. A deferred session has no running host.
 data class Terminal(
     val id: String, val title: String, val busy: Boolean?, val agentState: String, val agentMessage: String,
     val agentStep: String, val agentModel: String, val agentSince: Long, val isPi: Boolean,
     val activity: Long, val commandStarted: Long, val commandFinished: Long, val commandExit: Int,
-    val agentName: String = "", val snoozedUntil: Long = 0, val starting: Boolean = false,
+    val agentName: String = "", val snoozedUntil: Long = 0, val starting: Boolean = false, val deferred: Boolean = false,
 ) {
     companion object {
         // A session that this phone just started (`starting`). Its record arrives with the next list.
@@ -689,6 +707,7 @@ data class Terminal(
             activity = item.optLong("activity"), commandStarted = item.optLong("command_started"),
             commandFinished = item.optLong("command_finished"), commandExit = item.optInt("command_exit"),
             agentName = item.optString("agent_name"), snoozedUntil = item.optLong("snoozed_until"),
+            deferred = item.optBoolean("deferred"),
         )
     }
 }
@@ -709,7 +728,8 @@ class Swarm private constructor(private val context: Context) {
     val notes = Notes(RecoveryStore(context), scope)
     val links = mutableStateListOf<MachineLink>().apply { addAll(store.load().map { link(it) }) }
     var shared by mutableStateOf<Shared?>(null)
-    // The Follow key of the conversation that the app shows, and a Followed Session whose notification the user tapped.
+    // The Follow key of the conversation that the app shows, and a conversation to show: a Followed Session whose
+    // notification the user tapped, or the conversation that just got a recording.
     var viewing by mutableStateOf<String?>(null)
     var opening by mutableStateOf<Follow?>(null)
 
@@ -753,6 +773,23 @@ class Swarm private constructor(private val context: Context) {
         for (record in records) if (links.none { it.record == record }) links.add(link(record))
         links.sortBy { records.indexOf(it.record) }
         connect()
+    }
+
+    // Puts a finished recording in the draft of the conversation whose composer started it, as a copy, like a
+    // recording that the user attaches from the + menu. That conversation then shows, now or when the app returns.
+    fun attachRecording(machine: String, terminal: String, file: java.io.File) = scope.launch {
+        val link = links.firstOrNull { it.record.machine == machine } ?: return@launch
+        try {
+            val attachment = context.attachment(context.audioUri(file))
+            link.awaitDrafts()
+            link.attach(terminal, attachment)
+            val project = link.projects?.firstOrNull { project -> project.terminals.any { it.id == terminal } }
+            if (project != null) opening = Follow(machine, project.path, terminal, "Pi", null)
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) {
+            Log.w("AnvilRecording", "Cannot attach the recording", e)
+            android.widget.Toast.makeText(context, "Cannot attach the recording", android.widget.Toast.LENGTH_LONG).show()
+        }
     }
 
     private val followStore = FollowStore(context)
