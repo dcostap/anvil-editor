@@ -101,10 +101,17 @@ function project_files.add_filter_arguments(args, include_ignored)
   return args
 end
 
-function project_files.scan_command(include_ignored)
+-- `folders` are relative to the Project, or nil for the whole Project. `depth` limits the levels below them.
+function project_files.scan_command(include_ignored, folders, depth)
   local args = { ripgrep_path(), "--files", "--null", "--debug" }
   project_files.add_filter_arguments(args, include_ignored)
-  args[#args + 1] = "."
+  if depth then
+    args[#args + 1] = "--max-depth"
+    args[#args + 1] = tostring(depth)
+  end
+  for _, folder in ipairs(folders or { "." }) do
+    args[#args + 1] = folder == "." and folder or "." .. PATHSEP .. folder
+  end
   return args
 end
 
@@ -176,9 +183,9 @@ local function machine_scan(root, include_ignored)
   return files, nil, directories, searchable, changes
 end
 
-local function scan(root, include_ignored)
-  if fs.machine then return machine_scan(root, include_ignored) end
-  local stream, start_error = process_stream.start(project_files.scan_command(include_ignored), {
+-- Returns the files that ripgrep lists, unsorted, and the paths that its ignore rules hide.
+local function list_files(root, include_ignored, folders, depth)
+  local stream, start_error = process_stream.start(project_files.scan_command(include_ignored, folders, depth), {
     cwd = root,
     stderr = true,
   })
@@ -225,6 +232,13 @@ local function scan(root, include_ignored)
     core.log_quiet("Project files: skipped %d path(s) with reserved Windows device names",
       invalid_windows_paths)
   end
+  return files, ignore_debug
+end
+
+local function scan(root, include_ignored)
+  if fs.machine then return machine_scan(root, include_ignored) end
+  local files, ignore_debug = list_files(root, include_ignored)
+  if not files then return nil, ignore_debug end
   cooperative_sort(files, function(a, b) return a.relative < b.relative end)
   local directories, searchable_directories, pruned_ignored = scan_directories(
     root, ignore_debug.paths, ignore_debug.hidden_paths
@@ -254,9 +268,19 @@ local function get_entry(root, include_ignored)
   return entry
 end
 
+local function count_extension(entry, file, change)
+  local extension = file.path:match("%.([^%.\\/]+)$")
+  if not extension then return end
+  extension = extension:lower()
+  local count = (entry.extension_counts[extension] or 0) + change
+  entry.extension_counts[extension] = count > 0 and count or nil
+  entry.extensions[extension] = count > 0 or nil
+end
+
+-- `entry.paths` gives the record in `entry.files` for each path key.
 local function index_paths(entry, scanned_directories, scanned_searchable_directories)
   local root = entry.root
-  entry.paths, entry.directories, entry.extensions = {}, {}, {}
+  entry.paths, entry.directories, entry.extensions, entry.extension_counts = {}, {}, {}, {}
   entry.searchable_directories = scanned_searchable_directories or {}
   local root_key = common.path_compare_key(root)
   entry.directories[root_key] = root
@@ -267,9 +291,8 @@ local function index_paths(entry, scanned_directories, scanned_searchable_direct
     yield_if_due(state)
   end
   for _, file in ipairs(entry.files or {}) do
-    entry.paths[common.path_compare_key(file.path)] = true
-    local extension = file.path:match("%.([^%.\\/]+)$")
-    if extension then entry.extensions[extension:lower()] = true end
+    entry.paths[common.path_compare_key(file.path)] = file
+    count_extension(entry, file, 1)
     local directory = common.dirname(file.path)
     while directory and common.path_belongs_to(directory, root) do
       local key = common.path_compare_key(directory)
@@ -334,7 +357,7 @@ local function scan_entry(entry)
     local snapshot = { root = root, files = files }
     index_paths(snapshot, directories, searchable_directories)
     entry.files, entry.paths, entry.directories = files, snapshot.paths, snapshot.directories
-    entry.extensions = snapshot.extensions
+    entry.extensions, entry.extension_counts = snapshot.extensions, snapshot.extension_counts
     entry.searchable_directories, entry.directory_list = snapshot.searchable_directories, snapshot.directory_list
     entry.error = nil
     entry.generation = (entry.generation or 0) + 1
@@ -343,6 +366,182 @@ local function scan_entry(entry)
   else
     entry.error = err
   end
+end
+
+-- Copies a sorted list without the `gone` values and with the sorted `added` values.
+local function merged(list, gone, added, less)
+  local result, next_added, state = {}, 1, cooperative_state()
+  for _, value in ipairs(list) do
+    if not gone[value] then
+      while added[next_added] and less(added[next_added], value) do
+        result[#result + 1], next_added = added[next_added], next_added + 1
+      end
+      result[#result + 1] = value
+    end
+    yield_if_due(state)
+  end
+  for i = next_added, #added do result[#result + 1] = added[i] end
+  return result
+end
+
+-- Publishes a change of the membership. `replaced` has the key of each removed path, and of each folder that was
+-- read again. Paths at or below them stay only when `files` or `folders` have them.
+-- Returns whether the membership changed, or nil when there is no list to change.
+local function publish_changes(entry, replaced, files, folders)
+  local root_key = common.path_compare_key(entry.root)
+  local found_files, found_folders = {}, {}
+  for _, file in ipairs(files) do found_files[common.path_compare_key(file.path)] = file end
+  for _, folder in ipairs(folders) do found_folders[folder.key] = folder end
+  while entry.files do
+    local current, paths, directories = entry.files, entry.paths, entry.directories
+    local state = cooperative_state()
+    local gone_files, gone_folders, removed_files, removed_folders = {}, {}, {}, {}
+    local prefixes, lengths = {}, {}
+    for key in pairs(replaced) do
+      if directories[key] then
+        prefixes[key .. PATHSEP], lengths[#key + 1] = true, true
+        if not found_folders[key] then
+          gone_folders[key], removed_folders[directories[key]] = true, true
+        end
+      end
+      if paths[key] and not found_files[key] then gone_files[key], removed_files[paths[key]] = true, true end
+    end
+    if next(prefixes) then
+      local function below(key)
+        for length in pairs(lengths) do
+          if prefixes[key:sub(1, length)] then return true end
+        end
+      end
+      for key, file in pairs(paths) do
+        if not found_files[key] and below(key) then gone_files[key], removed_files[file] = true, true end
+        yield_if_due(state)
+      end
+      for key, directory in pairs(directories) do
+        if not found_folders[key] and below(key) then
+          gone_folders[key], removed_folders[directory] = true, true
+        end
+        yield_if_due(state)
+      end
+    end
+
+    local new_files, new_folders, added_folders = {}, {}, {}
+    local function add_folder(key, path, searchable)
+      if added_folders[key] or directories[key] and not gone_folders[key] then return false end
+      added_folders[key] = { path = path, searchable = searchable }
+      new_folders[#new_folders + 1] = path
+      return true
+    end
+    for key, folder in pairs(found_folders) do add_folder(key, folder.path, folder.searchable) end
+    for key, file in pairs(found_files) do
+      if not paths[key] then new_files[#new_files + 1] = file end
+      -- ripgrep can list files in a dotted folder that an ignore file allows. The folder scan omits it.
+      local directory = common.dirname(file.path)
+      while directory do
+        local directory_key = common.path_compare_key(directory)
+        if directory_key == root_key or not add_folder(directory_key, directory, true) then break end
+        directory = common.dirname(directory)
+      end
+      yield_if_due(state)
+    end
+
+    local files_changed = #new_files > 0 or next(gone_files) ~= nil
+    local folders_changed = #new_folders > 0 or next(gone_folders) ~= nil
+    if not files_changed and not folders_changed then return false end
+    local function by_relative(a, b) return a.relative < b.relative end
+    local function by_path(a, b) return a < b end
+    cooperative_sort(new_files, by_relative)
+    cooperative_sort(new_folders, by_path)
+    -- Consumers can still read the published lists, so a change gets new ones.
+    local file_list = files_changed and merged(current, removed_files, new_files, by_relative) or current
+    local directory_list = entry.directory_list
+    if folders_changed then directory_list = merged(directory_list, removed_folders, new_folders, by_path) end
+
+    -- A scan can publish a newer list while this one is built. Then apply the change to that list.
+    if entry.files == current then
+      for key in pairs(gone_files) do
+        count_extension(entry, paths[key], -1)
+        paths[key] = nil
+      end
+      for key in pairs(gone_folders) do directories[key], entry.searchable_directories[key] = nil, nil end
+      for _, file in ipairs(new_files) do
+        paths[common.path_compare_key(file.path)] = file
+        count_extension(entry, file, 1)
+      end
+      for key, folder in pairs(added_folders) do
+        directories[key] = folder.path
+        if folder.searchable then entry.searchable_directories[key] = folder.path end
+      end
+      entry.files, entry.directory_list = file_list, directory_list
+      entry.generation = (entry.generation or 0) + 1
+      if folders_changed then sync_watches(entry) end
+      return true
+    end
+  end
+end
+
+-- Windows limits a command line to 32,767 characters.
+local MAX_FOLDER_ARGUMENTS = 16000
+
+-- Updates the membership for changed paths. Only ripgrep knows the ignore rules, so it lists the folder of each
+-- new path, then each new folder. `added` has {path, key, info}. `replaced` is for `publish_changes`.
+-- Returns whether the membership changed, or nil and a reason when only a scan of the whole Project can tell.
+local function update_membership(entry, replaced, added)
+  local root = entry.root
+  local prefix = #root + (root:sub(-1) == PATHSEP and 1 or 2)
+  local files, folders = {}, {}
+  local function read(paths, depth)
+    local relative, size = {}, 0
+    for i, path in ipairs(paths) do
+      relative[i] = path == root and "." or path:sub(prefix)
+      size = size + #relative[i] + 6
+    end
+    if size > MAX_FOLDER_ARGUMENTS then return nil, "too many changed folders" end
+    return list_files(root, entry.include_ignored, relative, depth)
+  end
+  if #added > 0 then
+    local parents, seen = {}, {}
+    for _, item in ipairs(added) do
+      local parent_key = common.path_compare_key(common.dirname(item.path))
+      local parent = entry.searchable_directories[parent_key]
+      if not parent then return nil, "a changed folder is not in the list" end
+      -- ripgrep follows a link that is an argument, but not one that it finds.
+      if item.info.type == "dir" and item.info.symlink then return nil, "a link was added" end
+      if not seen[parent_key] then
+        seen[parent_key], parents[#parents + 1] = true, parent
+      end
+    end
+    local listed, rules = read(parents, 1)
+    if not listed then return nil, rules end
+    local visible = {}
+    for _, file in ipairs(listed) do visible[common.path_compare_key(file.path)] = file end
+    local listed_folders, open_folders = {}, {}
+    for _, item in ipairs(added) do
+      if item.info.type ~= "dir" then
+        files[#files + 1] = visible[item.key]
+      elseif not rules.hidden_paths[item.key] then
+        listed_folders[#listed_folders + 1] = item.path
+        if not rules.paths[item.key] then open_folders[#open_folders + 1] = item.path end
+      end
+    end
+    if #open_folders > 0 then
+      local inner, inner_rules = read(open_folders)
+      if not inner then return nil, inner_rules end
+      for _, file in ipairs(inner) do files[#files + 1] = file end
+      for key in pairs(inner_rules.paths) do rules.paths[key] = true end
+      for key in pairs(inner_rules.hidden_paths) do rules.hidden_paths[key] = true end
+    end
+    if #listed_folders > 0 then
+      local chunks, err = run_file_worker {
+        operation = "directories", root = root, folders = listed_folders,
+        ignored_paths = rules.paths, hidden_paths = rules.hidden_paths,
+      }
+      if not chunks then return nil, err end
+      for _, chunk in ipairs(chunks) do
+        for _, folder in ipairs(chunk) do folders[#folders + 1] = folder end
+      end
+    end
+  end
+  return publish_changes(entry, replaced, files, folders)
 end
 
 function project_files.list(root, opts)
@@ -377,7 +576,7 @@ function project_files.contains(root, path, kind)
   if not entry or not entry.files then return nil end
   local key = common.path_compare_key(path)
   if kind == "dir" then return entry.searchable_directories[key] ~= nil end
-  return entry.paths[key] == true
+  return entry.paths[key] ~= nil
 end
 
 -- Returns `system.get_file_info(path)`. For a file of a Project on a Machine, it returns `{type = ...}` from
@@ -467,6 +666,8 @@ function project_files.reconcile(root, paths, opts)
   local entry = get_entry(root, false)
   local file_info, stat_error = project_files.stat_paths(paths)
   if not file_info then return false, stat_error, false end
+  -- A scan or an update that runs now can miss these changes. Apply them to its result.
+  while entry.scanning or entry.updating do coroutine.yield(0.005) end
   if not entry.files then
     local files, err = project_files.list(root, { refresh = true })
     return files ~= nil, err, true, file_info
@@ -475,6 +676,7 @@ function project_files.reconcile(root, paths, opts)
   local refresh = opts.force == true
   local old_paths, old_directories = entry.paths, entry.directories
   local searchable_directories = entry.searchable_directories
+  local replaced, added = {}, {}
   local state = cooperative_state()
   for key, value in pairs(paths or {}) do
     local path = type(key) == "number" and value or key
@@ -482,22 +684,38 @@ function project_files.reconcile(root, paths, opts)
     if path and (common.path_equals(path, root) or common.path_belongs_to(path, root)) then
       local precise = type(value) ~= "table" or value.precise ~= false
       local info = file_info[path]
-      local old_file = old_paths[common.path_compare_key(path)] == true
-      local old_dir = old_directories[common.path_compare_key(path)] ~= nil
-      if is_ignore_rule(root, path) or not precise then
+      local key = common.path_compare_key(path)
+      local old_file, old_dir = old_paths[key] ~= nil, old_directories[key] ~= nil
+      -- Git's ignore files start to apply when a folder becomes a repository.
+      if is_ignore_rule(root, path) or not precise or common.basename(path) == ".git" then
         refresh = true
-      elseif old_file then
-        if not info or info.type ~= "file" then refresh = true end
-      elseif old_dir then
-        if not info or info.type ~= "dir" then refresh = true end
-      elseif info then
-        local parent = common.dirname(path)
-        if searchable_directories[common.path_compare_key(parent)] then refresh = true end
+      elseif old_file or old_dir then
+        local same = info and info.type == (old_file and "file" or "dir")
+        -- A folder can be removed or renamed, then created again, before the watcher reports it.
+        local recreated = same and old_dir and not fs.machine and searchable_directories[key]
+          and key ~= common.path_compare_key(root)
+          and type(value) == "table" and value.kind and value.kind ~= "content"
+        if not same or recreated then
+          replaced[key] = true
+          if info then added[#added + 1] = { path = path, key = key, info = info } end
+        end
+      elseif info and searchable_directories[common.path_compare_key(common.dirname(path))] then
+        added[#added + 1] = { path = path, key = key, info = info }
       end
     end
     yield_if_due(state)
   end
-  if not refresh and entry.paths == old_paths then return true, nil, false, file_info end
+  if not refresh and entry.paths == old_paths then
+    if not next(replaced) and #added == 0 then return true, nil, false, file_info end
+    -- Only a Machine can read its folders and ignore rules.
+    if not fs.machine and not entry.updating then
+      entry.updating = true
+      local ok, changed, reason = pcall(update_membership, entry, replaced, added)
+      entry.updating = false
+      if ok and changed ~= nil then return true, nil, changed, file_info end
+      core.log_quiet("Project files: scanning %s again: %s", root, tostring(ok and reason or changed))
+    end
+  end
   local files, err = project_files.list(root, { refresh = true })
   return files ~= nil, err, true, file_info
 end
@@ -760,7 +978,7 @@ start_watcher = function(entry)
           if kind == "rescan" then
             request_watch_rescan(entry, generation)
           elseif kind == "content" and not is_ignore_rule(entry.root, changed_path) and entry.paths
-            and entry.paths[common.path_compare_key(changed_path)] ~= true
+            and not entry.paths[common.path_compare_key(changed_path)]
           then
             entry.watch_ignored_content_events = entry.watch_ignored_content_events + 1
             if entry.watch_ignored_content_events == 1 then

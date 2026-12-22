@@ -1,5 +1,6 @@
 local common = require "core.common"
 local core = require "core"
+local perf = require "core.perf"
 local Buffer = require "core.buffer"
 local queries = require "core.markdown.queries"
 local native = require "treesitter"
@@ -26,11 +27,7 @@ local FIRST_PARSE_BUDGET_MS = 20
 local FIRST_PARSE_MAX_LINES = 400
 local settle_queue = setmetatable({}, { __mode = "k" })
 
-local function active_perf()
-  local perf = package.loaded["core.perf"]
-  return perf and (core.perf_frame_stats or (perf.is_recording and perf.is_recording()))
-    and perf or nil
-end
+local active_perf = perf.active
 
 local function elapsed_ms(started)
   return started and (system.get_time() - started) * 1000 or 0

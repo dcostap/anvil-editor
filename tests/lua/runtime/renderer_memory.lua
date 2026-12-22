@@ -28,6 +28,33 @@ test.describe("renderer memory", function()
     ))
   end)
 
+  test.it("draws a polygon with many points", function()
+    -- A new coroutine has a small Lua stack.
+    local x, y, width, height = coroutine.wrap(function()
+      local points = {}
+      for i = 0, 20000 do points[#points + 1] = { i, i % 7 } end
+      return canvas.new(8, 8, { 0, 0, 0, 255 }):draw_poly(points, { 255, 255, 255, 255 })
+    end)()
+    test.same({ x, y, width, height }, { 0, 0, 20000, 6 })
+  end)
+
+  test.it("keeps no memory for a polygon with an invalid point", function()
+    skip_without_memory_report()
+    local target = canvas.new(8, 8, { 0, 0, 0, 255 })
+    local color = { 255, 255, 255, 255 }
+    local points = {}
+    for i = 1, 5000 do points[i] = { i, i } end
+    for _, invalid in ipairs { { 1, 2, 3 }, { 1, "x" }, false } do
+      points[5001] = invalid
+      collectgarbage()
+      local before = system.get_private_memory()
+      for _ = 1, 400 do test.not_ok(pcall(target.draw_poly, target, points, color)) end
+      collectgarbage()
+      local growth = system.get_private_memory() - before
+      test.ok(growth < 4 * MB, string.format("refused polygons added %.1f MB of private memory", growth / MB))
+    end
+  end)
+
   test.it("keeps a new window's software surface out of RAM until it draws", function()
     skip_without_memory_report()
     collectgarbage()

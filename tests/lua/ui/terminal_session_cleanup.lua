@@ -64,6 +64,8 @@ test.describe("Terminal Session records", function()
     local state, host = ended:get_state(), ended.session:stats().host_pid
     local restored
     local ids = { string.rep("a", 32), string.rep("b", 32) }
+    local recent = string.rep("c", 32)
+    local function log(id) return USERDIR .. "/logs/terminal-session-" .. id .. ".log" end
     local ok, err = pcall(function()
       write(live .. ".closed", "")
       age(live .. ".closed")
@@ -75,7 +77,10 @@ test.describe("Terminal Session records", function()
         write(directory .. id .. ".closed", "")
         age(directory .. id .. ".lua")
         if i == 1 then age(directory .. id .. ".closed") end
+        write(log(id), "log")
+        age(log(id))
       end
+      write(log(recent), "log")
       ended:end_session()
       require("terminal_native").finish_close_commands()
       local deadline = system.get_time() + 30
@@ -89,6 +94,9 @@ test.describe("Terminal Session records", function()
       test.equal(system.get_file_info(directory .. ids[1] .. ".lua"), nil, "expired dead record remained")
       test.equal(system.get_file_info(directory .. ids[1] .. ".snapshot"), nil)
       test.is_nil(system.get_file_info(directory .. ids[1] .. ".closed"))
+      test.is_nil(system.get_file_info(log(ids[1])), "the old log of a removed session remained")
+      test.ok(system.get_file_info(log(ids[2])), "a session with a record lost its log")
+      test.ok(system.get_file_info(log(recent)), "a recent log was removed")
       test.ok(system.get_file_info(directory .. ids[2] .. ".lua"), "recently closed record was removed")
       test.ok(system.get_file_info(live .. ".lua"), "live record was removed")
       test.ok(system.get_file_info(live .. ".closed"))
@@ -101,7 +109,9 @@ test.describe("Terminal Session records", function()
     ended:on_close()
     os.remove(live .. ".closed")
     view:on_close()
+    os.remove(log(recent))
     for _, id in ipairs(ids) do
+      os.remove(log(id))
       os.remove(directory .. id .. ".lua"); os.remove(directory .. id .. ".snapshot"); os.remove(directory .. id .. ".closed")
     end
     os.remove(outside)

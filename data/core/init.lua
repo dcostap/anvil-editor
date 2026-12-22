@@ -1676,7 +1676,7 @@ function core.reload_absolute_module(filename)
     return core.try(function()
       local fn, err = loadfile(filename)
       if not fn then error("Error when loading file:\n\t" .. err) end
-      run_with_project_config_transaction(filename, fn)
+      fn()
       core.project_module_loaded = true
       if filename:match("%.anvil_project") then
         core.log_quiet("Reloaded project module")

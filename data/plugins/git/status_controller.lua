@@ -102,6 +102,7 @@ function git_status.new(options)
     repository = options.repository,
     clock = options.clock or now,
     publish = options.publish,
+    has_focus = options.has_focus or function() return false end,
     build_snapshot = options.build_snapshot or native_builder,
     refresh_interval = options.refresh_interval or REFRESH_INTERVAL,
     max_output = options.max_output,
@@ -137,6 +138,12 @@ function Controller:request(reason, rebuild)
   end
   log_quiet("Shared Git request generation=%d root=%s reason=%s",
     self.generation, self.repository.root, tostring(reason))
+end
+
+-- A low-priority refresh can get almost no CPU time while other apps are busy. When Anvil gets focus, its
+-- duration tells nothing about the repository, and a new refresh must not wait for it.
+function Controller:is_outdated_priority()
+  return self.low_priority and self.has_focus()
 end
 
 function Controller:cancel_active(reason)
@@ -257,7 +264,7 @@ function Controller:start_git(generation, root, repo, reason)
   local status_job = self.backend.run_git(repo,
     -- The default ignored mode walks every ignored folder. The snapshot restores its folder results.
     { "status", "--porcelain=v1", "--ignored=matching", "--untracked-files=normal", "-z" },
-    { generation = generation, max_output = self.max_output, low_priority = true },
+    { generation = generation, max_output = self.max_output, low_priority = self.low_priority },
     function(result, err)
       if not self:is_current(generation, root) then return end
       if not result then return self:finish_failure(generation, root, "status", err) end
@@ -270,7 +277,7 @@ function Controller:start_git(generation, root, repo, reason)
     local done = false
     local job = self.backend.run_git(repo,
       { "diff", "--numstat", "--no-renames", "-z", revision, "--" },
-      { generation = generation, max_output = self.max_output, low_priority = true },
+      { generation = generation, max_output = self.max_output, low_priority = self.low_priority },
       function(result, err)
         done = true
         if not self:is_current(generation, root) then return end
@@ -303,6 +310,8 @@ function Controller:start()
   self.active, self.active_generation = true, generation
   self.active_reason = reason
   self.last_start = self.clock()
+  -- Never compete with another app in front.
+  self.low_priority = not self.has_focus()
 
   if self.backend.is_enabled and not self.backend.is_enabled() then
     return self:publish_empty(generation, root, "git-disabled")
@@ -316,7 +325,7 @@ function Controller:update()
   local now = self.clock()
   if now - self.last_start < self.refresh_interval then return false end
   local manual = self.pending_reason == "manual" or self.pending_reason == "manual-refresh"
-  if now < self.next_allowed and not manual then return false end
+  if now < self.next_allowed and not manual and not self:is_outdated_priority() then return false end
   self:start()
   return true
 end

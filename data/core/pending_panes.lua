@@ -9,38 +9,41 @@ local pending = {COUNT = recent.COUNT, key = recent.key, request = recent.reques
 -- Sidebar surfaces supply their shared live tables. Projects read the same persisted seen times and Snoozes.
 -- The Sidebar process writes them. Only the first read is on the UI thread. A worker rereads them,
 -- because a slow disk must not stop the UI.
-local cache = {}
-local function store(entry, value)
-  entry.value = type(value) == "table" and value or {}
+local KEYS = {"seen", "snoozes"}
+local cache
+local function store(values)
+  for _, key in ipairs(KEYS) do cache[key] = type(values[key]) == "table" and values[key] or {} end
 end
 
-local function reread(key, entry)
-  local function done() entry.job = nil end
-  entry.job = require("core.worker_pool").system():submit {
-    kind = "storage_load", priority = "background",
-    payload = {userdir = USERDIR, module = "sidebar", key = key},
-    on_result = function(message) store(entry, message.payload.value) end,
-    on_complete = done, on_error = done, on_cancelled = done,
-  }
-end
-
-local function saved(key)
-  local now, entry = system.get_time(), cache[key]
-  if not entry then
-    entry = {value = {}, read_at = now}
-    local ok, value = pcall(storage.load, "sidebar", key)
-    if ok then store(entry, value) end
-    cache[key] = entry
-  elseif now - entry.read_at >= 0.25 and not entry.job then
-    entry.read_at = now
-    reread(key, entry)
+local function saved()
+  local now = system.get_time()
+  if not cache then
+    cache = {read_at = now}
+    local values = {}
+    for _, key in ipairs(KEYS) do
+      local ok, value = pcall(storage.load, "sidebar", key)
+      if ok then values[key] = value end
+    end
+    store(values)
+  elseif now - cache.read_at >= 0.25 and not cache.job then
+    cache.read_at = now
+    local function done() cache.job = nil end
+    cache.job = require("core.worker_pool").system():submit {
+      kind = "storage_load", priority = "background",
+      payload = {userdir = USERDIR, module = "sidebar", keys = KEYS},
+      on_result = function(message) store(message.payload.values) end,
+      on_complete = done, on_error = done, on_cancelled = done,
+    }
   end
-  return entry.value
+  return cache
 end
 
 function pending.order(projects, seen, snoozes, window_id)
   window_id = window_id or system.get_anvil_window_id()
-  seen, snoozes = seen or saved("seen"), snoozes or saved("snoozes")
+  if not seen or not snoozes then
+    local times = saved()
+    seen, snoozes = seen or times.seen, snoozes or times.snoozes
+  end
   local list = {}
   local selected = {}
   for _, window in ipairs(projects and projects.windows or {}) do selected[window.selected_project] = true end

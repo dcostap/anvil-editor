@@ -198,8 +198,10 @@ bool load_cacert_bundle(mbedtls_x509_crt *cacert) {
 /******************************************************************************/
 
 static int f_set_cacert_path(lua_State* L) {
-  const char* path = luaL_checkstring(L, 1);
-  strcpy(CACERT_BUNDLE, path);
+  size_t length;
+  const char* path = luaL_checklstring(L, 1, &length);
+  luaL_argcheck(L, length < sizeof(CACERT_BUNDLE), 1, "path is too long");
+  memcpy(CACERT_BUNDLE, path, length + 1);
   return 0;
 }
 
@@ -222,13 +224,21 @@ static int f_get_cacert_path(lua_State* L) {
 }
 
 static int f_resolve_address(lua_State* L) {
-  const char* hostname = luaL_checkstring(L, 1);
+  size_t length;
+  const char* hostname = luaL_checklstring(L, 1, &length);
+
+  // URLs and HTTP redirects supply this name. A valid DNS name always fits.
+  if (length >= sizeof(((Address*)0)->hostname)) {
+    lua_pushnil(L);
+    lua_pushliteral(L, "host name is too long");
+    return 2;
+  }
 
   NET_Address* address;
   if ((address = NET_ResolveHostname(hostname)) != NULL) {
     Address* self = lua_newuserdata(L, sizeof(Address));
     self->address = address;
-    strcpy(self->hostname, hostname);
+    memcpy(self->hostname, hostname, length + 1);
     luaL_setmetatable(L, API_TYPE_NET_ADDRESS);
     return 1;
   }
@@ -251,7 +261,7 @@ static int f_get_local_addresses(lua_State* L) {
       Address* self = lua_newuserdata(L, sizeof(Address));
       NET_RefAddress(list[i]);
       self->address = list[i];
-      strcpy(self->hostname, NET_GetAddressString(list[i]));
+      SDL_strlcpy(self->hostname, NET_GetAddressString(list[i]), sizeof(self->hostname));
       luaL_setmetatable(L, API_TYPE_NET_ADDRESS);
       lua_rawseti(L, -2, i+1);
     }

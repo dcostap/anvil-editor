@@ -107,7 +107,7 @@ test.describe("Machine guard", function()
       context.pool:submit {
         kind = kind,
         -- Storage encodes module and key as filenames. Neither names a disk location.
-        payload = { userdir = context.root, module = project, key = notes, value = value },
+        payload = { userdir = context.root, module = project, key = notes, keys = { notes }, value = value },
         on_result = function(message) if message.type == "final" then result = message.payload end end,
         on_error = function(message) failure = message.error end,
       }
@@ -122,7 +122,7 @@ test.describe("Machine guard", function()
     end
     local saved = run("storage_save", { filename = notes, nested = { path = project } })
     test.ok(saved.success, saved.error)
-    local loaded = run("storage_load").value
+    local loaded = run("storage_load").values[notes]
     test.equal(loaded.filename, notes)
     test.equal(loaded.nested.path, project)
   end)
@@ -133,7 +133,7 @@ test.describe("Machine guard", function()
       for _, userdir in ipairs { context.project, "relative-state" } do
         refused(pool.submit, pool, {
           kind = kind,
-          payload = { userdir = userdir, module = "workspace", key = "state", value = {} },
+          payload = { userdir = userdir, module = "workspace", key = "state", keys = { "state" }, value = {} },
         })
       end
     end

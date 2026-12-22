@@ -403,7 +403,7 @@ function Service:state_for(path, is_directory)
         }
         state.controller = git_status.new {
           backend = self.backend, repository = repo,
-          clock = self.clock, refresh_interval = 0.5,
+          clock = self.clock, refresh_interval = 0.5, has_focus = self.has_focus,
           build_snapshot = self.build_snapshot,
           publish = function(_, event)
             event = event or {}
@@ -617,7 +617,7 @@ function Service:update()
       if focused and not controller.active and now - state.last_refresh >= 60 and not state.dirty then
         self:mark_dirty(state, "periodic")
       end
-      if state.dirty and not controller.active and now >= state.due
+      if state.dirty and (not controller.active or controller:is_outdated_priority()) and now >= state.due
           and (focused or now - state.last_refresh >= BACKGROUND_REFRESH_INTERVAL) then
         state.dirty = false
         state.last_refresh = now

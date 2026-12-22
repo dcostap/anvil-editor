@@ -1,14 +1,8 @@
 local core = require "core"
+local perf = require "core.perf"
 
-local function perf_frame_add(key, amount)
-  if not core.perf_frame_stats then return end
-  local perf = package.loaded["core.perf"]
-  if perf and perf.frame_add then perf.frame_add(key, amount or 1) end
-end
-
-local function perf_elapsed(key, start_time)
-  if start_time then perf_frame_add(key, (system.get_time() - start_time) * 1000) end
-end
+local perf_frame_add = perf.frame_add
+local perf_elapsed = perf.frame_elapsed
 
 local ime = { }
 

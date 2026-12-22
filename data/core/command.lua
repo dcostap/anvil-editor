@@ -1,4 +1,5 @@
 local core = require "core"
+local perf = require "core.perf"
 
 ---Functions to register and handle commands.
 ---@class core.command
@@ -100,17 +101,8 @@ local function first_textview_arg(args, n)
   end
 end
 
-local function perf_start()
-  if core.perf_frame_stats then return system.get_time() end
-  local perf = package.loaded["core.perf"]
-  if perf and perf.is_recording and perf.is_recording() then return system.get_time() end
-end
-
-local function perf_detail_add(key, amount)
-  local perf = package.loaded["core.perf"]
-  if perf and perf.add_detail then perf.add_detail(key, amount or 1) end
-end
-
+local perf_start = perf.start_time
+local perf_detail_add = perf.add_detail
 local function perf_frame_add(key, amount)
   local stats = core.perf_frame_stats
   if stats then stats[key] = (stats[key] or 0) + (amount or 1) end

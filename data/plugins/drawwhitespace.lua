@@ -1,6 +1,7 @@
 -- mod-version:3
 
 local core = require "core"
+local perf = require "core.perf"
 local style = require "core.style"
 local Buffer = require "core.buffer"
 local TextView = require "core.textview"
@@ -9,17 +10,8 @@ local linewrapping = require "core.linewrapping"
 local line_packets = require "core.textview_line_packets"
 local command = require "core.command"
 
-local function perf_scope_begin(name)
-  if not core.perf_draw_scope_active then return nil end
-  local perf = package.loaded["core.perf"]
-  return perf and perf.scope_begin and perf.scope_begin(name) or nil
-end
-
-local function perf_scope_end(token)
-  if not token then return end
-  local perf = package.loaded["core.perf"]
-  if perf and perf.scope_end then perf.scope_end(token) end
-end
+local perf_scope_begin = perf.scope_begin
+local perf_scope_end = perf.scope_end
 
 local drawwhitespace = {
   enabled = true,

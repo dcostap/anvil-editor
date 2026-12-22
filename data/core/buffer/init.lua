@@ -3,6 +3,7 @@ local Highlighter = require ".highlighter"
 local translate = require ".translate"
 local text_edits = require ".text_edits"
 local core = require "core"
+local perf = require "core.perf"
 local syntax = require "core.syntax"
 local config = require "core.config"
 local common = require "core.common"
@@ -1516,22 +1517,13 @@ local function perf_frame_add(key, amount)
   stats[key] = (stats[key] or 0) + (amount or 1)
 end
 
-local function perf_detail_add(key, amount)
-  local perf = package.loaded["core.perf"]
-  if perf and perf.add_detail then perf.add_detail(key, amount or 1) end
-end
-
+local perf_detail_add = perf.add_detail
 local function perf_add(key, amount)
   perf_frame_add(key, amount)
   perf_detail_add(key, amount)
 end
 
-local function perf_start()
-  if core.perf_frame_stats then return system.get_time() end
-  local perf = package.loaded["core.perf"]
-  if perf and perf.is_recording and perf.is_recording() then return system.get_time() end
-end
-
+local perf_start = perf.start_time
 local function perf_time_add(key, start_time)
   if not start_time then return end
   local elapsed = (system.get_time() - start_time) * 1000

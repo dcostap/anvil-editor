@@ -1,5 +1,6 @@
 --- mod-version:3.1
 local core = require "core"
+local perf = require "core.perf"
 local common = require "core.common"
 local style = require "core.style"
 local command = require "core.command"
@@ -294,17 +295,8 @@ end
 
 local draw_line_text = TextView.draw_line_text
 
-local function perf_scope_begin(name)
-  if not core.perf_draw_scope_active then return nil end
-  local perf = package.loaded["core.perf"]
-  return perf and perf.scope_begin and perf.scope_begin(name) or nil
-end
-
-local function perf_scope_end(token)
-  if not token then return end
-  local perf = package.loaded["core.perf"]
-  if perf and perf.scope_end then perf.scope_end(token) end
-end
+local perf_scope_begin = perf.scope_begin
+local perf_scope_end = perf.scope_end
 
 --- @param line integer
 --- @param x number

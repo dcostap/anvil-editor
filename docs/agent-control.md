@@ -206,9 +206,9 @@ Targets include a Terminal Session ID and a Pi conversation `instance`. A replac
 
 Retry receipts belong to the process that runs the operation: the Machine server for agent operations, and the Project process for editor operations. Repeating an ID with different arguments fails. After a restart, inspect state before submitting mutations again. Do not assume an earlier mutation failed because its response was lost.
 
-Pi persists accepted task receipts in its session. Reload does not replay accepted tasks. An interrupted run remains interrupted. Discovery reconnects when Anvil restarts while Terminal hosts keep running.
+Pi persists accepted task receipts in its session. Neither the conversation nor the control server has a lifetime request quota. Reload does not replay accepted tasks. An interrupted run remains interrupted. Discovery reconnects when Anvil restarts while Terminal hosts keep running.
 
-Pending commands, receipts, and output have bounds. A full command buffer rejects new messages. Capacity errors require a new Pi conversation or Project process, as their error states. Terminal reads contain at most 32 KB. Task answers contain at most 8 KB; use `agent_transcript` to read longer answers.
+Only pending commands count against the command queue. If the queue is full, wait for Pi to receive the pending commands before sending more. A Pi that stayed open during an editor update may still run an older extension. If it reports a capacity error, use `/reload` in that Pi when idle, or restart Pi and resume the same session. Use `agent_read` to get its new instance before sending again. Terminal reads contain at most 32 KB. Task answers contain at most 8 KB; use `agent_transcript` to read longer answers.
 
 Only loaded Projects accept operations. Use `project` to load one. Cross-Project calls do not load or select Projects. Discovery is limited to the same executable and user folder. A Project that ends without its normal exit, such as in a crash or a Windows shutdown, leaves its discovery file. Discovery uses a file only while a process with its `pid` and `created` time runs, because Windows reuses process IDs. It deletes the file of an ended process, and the Terminal discovery files that name its endpoint.
 

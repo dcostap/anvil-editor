@@ -1,5 +1,6 @@
 -- mod-version:3
 local core = require "core"
+local perf = require "core.perf"
 local common = require "core.common"
 local config = require "core.config"
 local style = require "core.style"
@@ -18,17 +19,8 @@ indent_guides = line_packets.persistent_contributor_config(
 
 local indent_cache_by_buffer = setmetatable({}, { __mode = "k" })
 
-local function perf_scope_begin(name)
-  if not core.perf_draw_scope_active then return nil end
-  local perf = package.loaded["core.perf"]
-  return perf and perf.scope_begin and perf.scope_begin(name) or nil
-end
-
-local function perf_scope_end(token)
-  if not token then return end
-  local perf = package.loaded["core.perf"]
-  if perf and perf.scope_end then perf.scope_end(token) end
-end
+local perf_scope_begin = perf.scope_begin
+local perf_scope_end = perf.scope_end
 
 local function markdown_live_mode(view)
   local live_render = package.loaded["core.markdown.live_render"]

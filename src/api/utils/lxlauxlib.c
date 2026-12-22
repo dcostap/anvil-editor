@@ -111,3 +111,39 @@ RenTab luaXL_checktab(lua_State *L, int idx) {
   tab.offset = luaL_checknumber(L, -1);
   return tab;
 }
+
+RenPoint *luaXL_checkpoints(lua_State *L, int idx, int *npoints) {
+  static const char normal_tag[] = { POLY_NORMAL };
+  static const char conic_bezier_tag[] = { POLY_NORMAL, POLY_CONTROL_CONIC, POLY_NORMAL };
+  static const char cubic_bezier_tag[] = { POLY_NORMAL, POLY_CONTROL_CUBIC, POLY_CONTROL_CUBIC, POLY_NORMAL };
+  /* A Lua error skips any cleanup, so the points need memory that no call owns. Only the UI thread draws. */
+  static RenPoint points[MAX_POLY_POINTS];
+
+  luaL_checktype(L, idx, LUA_TTABLE);
+  int len = luaL_len(L, idx);
+  int count = 0;
+  for (int i = 1; i <= len; i++) {
+    lua_rawgeti(L, idx, i);
+    luaL_checktype(L, -1, LUA_TTABLE);
+    const char *tags = NULL;
+    int coord_len = luaL_len(L, -1);
+    switch (coord_len) {
+      case 2: tags = normal_tag;       break; // 1 curve point
+      case 6: tags = conic_bezier_tag; break; // a conic bezier with 2 curve points and 1 control point
+      case 8: tags = cubic_bezier_tag; break; // a cubic bezier with 2 curve points and 2 control points
+      default: luaL_error(L, "invalid number of points, expected 2, 6 and 8, got %d", coord_len);
+    }
+    if (count + coord_len / 2 > MAX_POLY_POINTS) luaL_error(L, "too many points");
+    for (int coord = 1; coord <= coord_len; coord += 2) {
+      lua_rawgeti(L, -1, coord);
+      lua_rawgeti(L, -2, coord + 1);
+      points[count].x = luaL_checknumber(L, -2);
+      points[count].y = luaL_checknumber(L, -1);
+      points[count++].tag = tags[coord / 2];
+      lua_pop(L, 2);
+    }
+    lua_pop(L, 1);
+  }
+  *npoints = count;
+  return points;
+}

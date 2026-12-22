@@ -1,6 +1,7 @@
 -- mod-version:3
 -- priority:110
 local core = require "core"
+local perf = require "core.perf"
 local command = require "core.command"
 local config = require "core.config"
 local file_context = require "core.file_context"
@@ -99,17 +100,8 @@ end
 
 local old_draw_current_line_highlights = TextView.draw_current_line_highlights
 
-local function perf_scope_begin(name)
-  if not core.perf_draw_scope_active then return nil end
-  local perf = package.loaded["core.perf"]
-  return perf and perf.scope_begin and perf.scope_begin(name) or nil
-end
-
-local function perf_scope_end(token)
-  if not token then return end
-  local perf = package.loaded["core.perf"]
-  if perf and perf.scope_end then perf.scope_end(token) end
-end
+local perf_scope_begin = perf.scope_begin
+local perf_scope_end = perf.scope_end
 
 function TextView:draw_current_line_highlights(...)
   local scope = perf_scope_begin("column_guides")

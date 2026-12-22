@@ -85,12 +85,6 @@ local function first_bytes(buffer, max_bytes)
   return table.concat(out)
 end
 
-local function buffer_path(buffer)
-  local path = buffer and (buffer.syntax_path or buffer.abs_filename or buffer.filename)
-  if path and common and common.normalize_path then return common.normalize_path(path) end
-  return path
-end
-
 local function buffer_fingerprint(buffer)
   if not buffer or not buffer.lines then return "0:0::" end
   return table.concat({ tostring(#buffer.lines), tostring(buffer.text_revision or 0),
@@ -100,7 +94,7 @@ end
 -- Avoid requiring core.common before core has finished bootstrap in unusual test loaders.
 local common = require "core.common"
 
-buffer_path = function(buffer)
+local function buffer_path(buffer)
   local path = buffer and (buffer.syntax_path or buffer.abs_filename or buffer.filename)
   return path and common.normalize_path(path) or path
 end

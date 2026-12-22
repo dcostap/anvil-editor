@@ -1,4 +1,5 @@
 -- mod-version:3
+local perf = require "core.perf"
 local common = require "core.common"
 local style = require "core.style"
 local TextView = require "core.textview"
@@ -46,11 +47,7 @@ end
 
 local draw_line_body = TextView.draw_line_body
 
-local function perf_scope_begin(name)
-  if not core.perf_draw_scope_active then return nil end
-  local perf = package.loaded["core.perf"]
-  return perf and perf.scope_begin and perf.scope_begin(name) or nil
-end
+local perf_scope_begin = perf.scope_begin
 
 local function draw_match_background(view, line, col1, col2, x, y, color)
   for x1, row_y, x2, row_height in
@@ -62,11 +59,7 @@ local function draw_match_background(view, line, col1, col2, x, y, color)
   end
 end
 
-local function perf_scope_end(token)
-  if not token then return end
-  local perf = package.loaded["core.perf"]
-  if perf and perf.scope_end then perf.scope_end(token) end
-end
+local perf_scope_end = perf.scope_end
 
 function TextView:draw_line_body(line, x, y)
   local scope = perf_scope_begin("selection_highlight")

@@ -1,4 +1,5 @@
 local core = require "core"
+local perf = require "core.perf"
 local common = require "core.common"
 local config = require "core.config"
 local Editor = require "core.editor"
@@ -934,24 +935,9 @@ local function image_available_width(view)
   return math.max(1, math.floor(width))
 end
 
-local function perf_frame_add(key, amount)
-  if not core.perf_frame_stats then return end
-  local perf = package.loaded["core.perf"]
-  if perf and perf.frame_add then perf.frame_add(key, amount or 1) end
-end
-
-local function perf_detail(key, amount)
-  local perf = package.loaded["core.perf"]
-  if perf and perf.is_recording and perf.is_recording() and perf.add_detail then
-    perf.add_detail(key, amount or 1)
-  end
-end
-
-local function active_perf()
-  local perf = package.loaded["core.perf"]
-  return perf and (core.perf_frame_stats or (perf.is_recording and perf.is_recording()))
-    and perf or nil
-end
+local perf_frame_add = perf.frame_add
+local perf_detail = perf.add_detail
+local active_perf = perf.active
 
 local function elapsed_ms(started)
   return started and (system.get_time() - started) * 1000 or 0

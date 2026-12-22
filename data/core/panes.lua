@@ -1942,6 +1942,31 @@ local function serialize_pruned_layout(node, valid)
   return { kind = "split", axis = node.axis, ratio = node.ratio, a = a, b = b }
 end
 
+-- A Git comparison saves the full text of both sides, and each opened file adds one to the Pane.
+local SAVED_RELATED_VIEWS = 10
+
+-- Returns the Views of a constrained Pane to save: the nearest ones in its history, the owner, and each View that
+-- the history must not discard.
+local function related_views_to_save(pane)
+  local entries, current = pane.history.entries, pane.history.index
+  local near, count = {}, 0
+  for distance = 0, #entries do
+    for _, index in ipairs { current - distance, current + distance } do
+      local entry = entries[index]
+      if entry and not near[entry.view] and count < SAVED_RELATED_VIEWS then
+        near[entry.view], count = true, count + 1
+      end
+    end
+  end
+  local result = {}
+  for _, view in ipairs(collect_owned_views(pane)) do
+    if near[view] or view.owns_pane_constraint or view.get_pane_constraint or not can_trim_history_view(view) then
+      result[#result + 1] = view
+    end
+  end
+  return result
+end
+
 function M.save_workspace_state(save_view)
   assert(type(save_view) == "function", "Workspace View saver is required")
   local state = { version = 1, groups = {}, panes = {} }
@@ -1956,7 +1981,7 @@ function M.save_workspace_state(save_view)
         -- Keep the owner when a related capture is current at shutdown.
         record.related_views = {}
         local indices = {}
-        for _, view in ipairs(collect_owned_views(pane)) do
+        for _, view in ipairs(related_views_to_save(pane)) do
           local saved_ok, related = pcall(save_view, view)
           if saved_ok and related then
             record.related_views[#record.related_views + 1] = related

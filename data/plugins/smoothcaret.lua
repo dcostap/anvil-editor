@@ -1,5 +1,6 @@
 -- mod-version:3
 local core = require "core"
+local perf = require "core.perf"
 local config = require "core.config"
 local style = require "core.style"
 local TextView = require "core.textview"
@@ -79,17 +80,8 @@ end
 
 local textview_draw_caret = TextView.draw_caret
 
-local function perf_scope_begin(name)
-  if not core.perf_draw_scope_active then return nil end
-  local perf = package.loaded["core.perf"]
-  return perf and perf.scope_begin and perf.scope_begin(name) or nil
-end
-
-local function perf_scope_end(token)
-  if not token then return end
-  local perf = package.loaded["core.perf"]
-  if perf and perf.scope_end then perf.scope_end(token) end
-end
+local perf_scope_begin = perf.scope_begin
+local perf_scope_end = perf.scope_end
 
 function TextView:draw_caret(x, y, line, col, caret_idx_arg, color)
   local scope = perf_scope_begin("smooth_caret")

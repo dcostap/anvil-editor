@@ -303,6 +303,21 @@ function perf.frame_add(key, amount)
   perf.add_detail(key, amount or 1)
 end
 
+---Add the milliseconds since `started`. Does nothing without a start time.
+function perf.frame_elapsed(key, started)
+  if started then perf.frame_add(key, (system.get_time() - started) * 1000) end
+end
+
+---Returns this module while frame stats or a recording collect data, else nil.
+function perf.active()
+  return (core.perf_frame_stats or recording) and perf or nil
+end
+
+---Returns the time while frame stats or a recording collect data, else nil.
+function perf.start_time()
+  return perf.active() and system.get_time()
+end
+
 local function finish_scope_token(token, now)
   local frame = draw_scope_frame
   if not frame or not token or token.finished then return end
@@ -401,6 +416,22 @@ function perf.scope_end(token)
   end
   table.remove(stack)
   finish_scope_token(token, now)
+end
+
+---Start a frame timer that is also a draw scope. Pass both results to timer_end().
+---@param name string
+---@return number? started
+---@return table? scope
+function perf.timer_begin(name)
+  if not core.perf_frame_stats then return end
+  local scope = perf.scope_begin(name, true)
+  return system.get_time(), scope
+end
+
+function perf.timer_end(name, started, scope)
+  if not started then return end
+  perf.scope_end(scope)
+  perf.frame_elapsed(name .. "_ms", started)
 end
 
 ---Add an already-timed leaf child to an open scope without allocating one

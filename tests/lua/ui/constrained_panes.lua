@@ -132,6 +132,48 @@ test.describe("Constrained Panes", function()
     test.ok(panes.validate())
   end)
 
+  test.it("saves only the related Views near the Current View", function()
+    local owner = {}
+    local first = view(owner)
+    first.label = "owner"
+    first.owns_pane_constraint = true
+    local pane = panes.create { factory = function() return first end }
+    local unsaved = view(owner)
+    unsaved.label, unsaved.history_protected = "unsaved", true
+    panes.present(unsaved, { pane = pane })
+    for index = 1, 40 do
+      local capture = view(owner)
+      capture.label = index
+      panes.present(capture, { pane = pane })
+    end
+    for _ = 1, 20 do panes.back(pane) end
+    test.equal(pane.current_view.label, 20)
+
+    local saves = 0
+    local state = panes.save_workspace_state(function(candidate)
+      saves = saves + 1
+      return { label = candidate.label }
+    end)
+    test.ok(saves < 20, "each save must not copy all of a long history")
+    test.equal(#panes.views(pane), 42, "saving must not close Views")
+    test.ok(panes.restore_workspace_state(state, function(saved)
+      local candidate = view()
+      candidate.label = saved.label
+      candidate.owns_pane_constraint = saved.label == "owner" or nil
+      if saved.label == "owner" then candidate.pane_constraint = {} end
+      return candidate
+    end))
+    pane = panes.active()
+    local labels = {}
+    for _, candidate in ipairs(panes.views(pane)) do labels[candidate.label] = true end
+    test.ok(labels.owner and labels.unsaved, "the owner and Views that hold unsaved work must stay")
+    test.equal(pane.current_view.label, 20)
+    test.equal(panes.forward(pane).label, 21)
+    panes.back(pane)
+    test.equal(panes.back(pane).label, 19)
+    test.ok(panes.validate())
+  end)
+
   test.it("rejects splitting one activity across Panes", function()
     local owner = {}
     local pane = panes.create { factory = function() return view(owner) end }

@@ -309,6 +309,163 @@ test.describe("Project files", function()
     test.ok(directories.empty)
   end)
 
+  test.it("updates membership for changed paths without another Project scan", function(context)
+    local project_files = require "core.project_files"
+    local root = common.normalize_path(join(USERDIR, "project-files-scoped-" .. system.get_process_id()))
+    assert(common.mkdirp(join(root, ".git")))
+    assert(common.mkdirp(join(root, "old", "nested")))
+    write(join(root, ".gitignore"), "*.log\n/new/skip/\n")
+    write(join(root, "keep.lua"))
+    write(join(root, "gone.lua"))
+    write(join(root, "old", "nested", "deep.c"))
+    local running, scans = true, 0
+    context.cleanup = function()
+      running = false
+      project_files.invalidate(root)
+      common.rm(root, true)
+    end
+    assert(project_files.list(root, { refresh = true }))
+    core.add_thread(function()
+      while running do
+        local phase = project_files.watch_status(root).phase
+        if phase == "scanning" or phase == "indexing" then scans = scans + 1 end
+        coroutine.yield(0)
+      end
+    end)
+    local function reconcile(...)
+      local paths = {}
+      for _, path in ipairs { ... } do paths[join(root, path)] = { precise = true } end
+      local ok, err, refreshed = project_files.reconcile(root, paths)
+      test.ok(ok, err)
+      return refreshed
+    end
+
+    write(join(root, "trace.log"))
+    test.not_ok(reconcile("trace.log"), "an ignored file changed the membership")
+
+    local before = project_files.cached(root)
+    assert(os.remove(join(root, "gone.lua")))
+    assert(os.rename(join(root, "old"), join(root, "new")))
+    assert(common.mkdirp(join(root, "new", "skip")))
+    write(join(root, "new", "skip", "ignored.c"))
+    write(join(root, "added.py"))
+    test.ok(reconcile("gone.lua", "old", "new", "added.py"))
+
+    test.equal(#before, 3, "a published list changed")
+    test.same(names(project_files.cached(root)), {
+      ["added.py"] = true, ["keep.lua"] = true, ["new/nested/deep.c"] = true,
+    })
+    test.same(directory_names(root, project_files.directories(root)), {
+      ["."] = true, new = true, ["new/nested"] = true, ["new/skip"] = true,
+    })
+    test.ok(project_files.contains(root, join(root, "new", "nested"), "dir"))
+    test.not_ok(project_files.contains(root, join(root, "new", "skip"), "dir"))
+    test.not_ok(project_files.contains(root, join(root, "old"), "dir"))
+    test.not_ok(project_files.contains(root, join(root, "gone.lua")))
+    test.same(project_files.extensions(root), { py = true, lua = true, c = true })
+    test.equal(scans, 0, "changed paths scanned the whole Project")
+  end)
+
+  test.it("applies new ignore rules when a folder becomes a repository", function(context)
+    local project_files = require "core.project_files"
+    local root = common.normalize_path(join(USERDIR, "project-files-new-git-" .. system.get_process_id()))
+    assert(common.mkdirp(root))
+    write(join(root, ".gitignore"), "*.log\n")
+    write(join(root, "trace.log"))
+    context.cleanup = function()
+      project_files.invalidate(root)
+      common.rm(root, true)
+    end
+    assert(project_files.list(root, { refresh = true }))
+    test.ok(project_files.contains(root, join(root, "trace.log")))
+    assert(common.mkdirp(join(root, ".git")))
+    test.ok(project_files.reconcile(root, { [join(root, ".git")] = { precise = true } }))
+    test.not_ok(project_files.contains(root, join(root, "trace.log")))
+  end)
+
+  test.it("gives the same membership as a full scan after random changes", function(context)
+    local project_files = require "core.project_files"
+    local root = common.normalize_path(join(USERDIR, "project-files-random-" .. system.get_process_id()))
+    assert(common.mkdirp(join(root, ".git")))
+    write(join(root, ".gitignore"), "*.log\n!keep.log\nbuild/\n/a/b/only.c\na/**/skip.c\n")
+    context.cleanup = function()
+      project_files.invalidate(root)
+      common.rm(root, true)
+    end
+    local seed = tonumber(os.getenv("ANVIL_PROJECT_FILES_SEED")) or 7
+    local rounds = tonumber(os.getenv("ANVIL_PROJECT_FILES_RUNS")) or 25
+    -- The test owns its random numbers, so a seed gives the same changes with each Lua.
+    local value = seed
+    local function pick(list)
+      value = (value * 16807) % 2147483647
+      return list[value % #list + 1]
+    end
+    local folders = { "a", "b", "build", "Z z", ".hid", "ünï" }
+    local files = { "only.c", "skip.c", "x.log", "keep.log", "M.lua", "m2.lua", ".dot", "no-ext", "-dash.h" }
+    local function folder()
+      local path = root
+      for _ = 1, pick { 0, 1, 1, 2, 2, 3 } do path = join(path, pick(folders)) end
+      return path
+    end
+    local function state()
+      local list, folder_list, extensions = {}, {}, {}
+      for i, file in ipairs(project_files.cached(root)) do
+        list[i] = file.relative .. (project_files.contains(root, file.path) and "" or " (not contained)")
+      end
+      for i, path in ipairs(project_files.directories(root)) do
+        folder_list[i] = path .. (project_files.contains(root, path, "dir") and "" or " (not searchable)")
+      end
+      for extension in pairs(project_files.extensions(root)) do extensions[#extensions + 1] = extension end
+      table.sort(extensions)
+      return table.concat(list, "\n") .. "\n--\n" .. table.concat(folder_list, "\n") .. "\n--\n"
+        .. table.concat(extensions, " ")
+    end
+    assert(project_files.list(root, { refresh = true }))
+    for round = 1, rounds do
+      local history = {}
+      for _ = 1, 3 do
+        local changed, log = {}, {}
+        local function note(action, path)
+          changed[path] = { precise = true, kind = "unknown" }
+          log[#log + 1] = action .. " " .. path:sub(#root + 2)
+        end
+        for _ = 1, pick { 1, 2, 4, 8 } do
+          local target = folder()
+          local action = pick { "write", "write", "write", "remove", "mkdir", "rmtree", "rename" }
+          if action == "write" then
+            -- A watcher also reports each new parent folder.
+            local parent = target
+            while not system.get_file_info(parent) do note("new", parent); parent = common.dirname(parent) end
+            assert(system.get_file_info(target) or common.mkdirp(target))
+            local path = join(target, pick(files))
+            if not system.get_file_info(path) then write(path); note("write", path) end
+          elseif action == "remove" then
+            local path = join(target, pick(files))
+            if os.remove(path) then note("remove", path) end
+          elseif target ~= root then
+            local info = system.get_file_info(target)
+            if action == "mkdir" and not info and system.get_file_info(common.dirname(target)) then
+              assert(system.mkdir(target)); note("mkdir", target)
+            elseif action == "rmtree" and info then
+              assert(common.rm(target, true)); note("rmtree", target)
+            elseif action == "rename" and info then
+              local to = join(common.dirname(target), pick(folders))
+              if not system.get_file_info(to) and os.rename(target, to) then
+                note("rename", target); note("to", to)
+              end
+            end
+          end
+        end
+        local ok, err = project_files.reconcile(root, changed)
+        test.ok(ok, err)
+        history[#history + 1] = table.concat(log, ", ")
+      end
+      local updated = state()
+      assert(project_files.list(root, { refresh = true }))
+      test.equal(updated, state(), string.format("seed %d round %d: %s", seed, round, table.concat(history, " | ")))
+    end
+  end)
+
   test.it("shares one watcher between Project consumers", function(context)
     local project_files = require "core.project_files"
     local root = join(USERDIR, "project-files-watchers-" .. system.get_process_id())
