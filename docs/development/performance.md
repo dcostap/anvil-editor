@@ -73,7 +73,7 @@ The shared Windows launcher limits each benchmark process tree to 4 GiB of commi
 
 Anvil must never slow down the app that the user uses, for example a game that uses all CPU cores. Follow these rules for work that the user did not start:
 
-- Start recurring child processes with `process.start {low_priority = true}`, or `low_priority = true` in a `process_capture` payload or a `run_git` call. On Windows the child runs at below-normal priority. On POSIX it runs at nice 10.
+- Start recurring child processes with `process.start {low_priority = true}`, or `low_priority = true` in a `process_capture` payload or a `run_git` call. On Windows the child runs at below-normal priority. On POSIX it runs at nice 10. While other apps use all the CPU, such a child can take minutes. Use normal priority for a result that the user waits for in a focused Anvil Window, as the shared Git status does.
 - Start background work from file events. Do not use a timer as the trigger. A periodic check for missed events waits while the Anvil Window does not have focus. A focus change starts the check.
 - Ask external tools for only the data that the View shows. Measure the command in a large repository before you add a flag.
 - Poll fast only while work is in progress. An idle loop waits at least 50 ms, and a thread's shortest yield sets its process's wake rate.

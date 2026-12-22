@@ -14,8 +14,9 @@ local function fixture(options)
     return { cancel = function() end }
   end
   function backend.run_git(repo, args, options, callback)
-    commands[#commands+1] = { repo = repo, args = args, callback = callback }
-    return { cancel = function() end }
+    local command = { repo = repo, args = args, callback = callback, low_priority = options.low_priority }
+    commands[#commands+1] = command
+    return { cancel = function() command.cancelled = true end }
   end
   local service = status.new {
     backend = backend,
@@ -75,6 +76,53 @@ local function marker_fixture(markers)
 end
 
 test.describe("Shared repository Git status", function()
+  test.it("replaces a slow low-priority refresh when Anvil gets focus", function()
+    local service, discoveries, commands, clock = fixture()
+    clock.set_focus(false)
+    service:lookup("C:/repo/file.lua")
+    discoveries[1].callback({ root = "C:/repo" })
+    clock.advance(1)
+    service:update()
+    test.equal(#commands, 2)
+    test.ok(commands[1].low_priority, "a refresh must not compete with the app in front")
+    test.ok(commands[2].low_priority)
+
+    clock.advance(100)
+    clock.set_focus(true)
+    service:request(nil, "focus")
+    clock.advance(1)
+    service:update()
+    test.ok(commands[1].cancelled and commands[2].cancelled)
+    test.equal(#commands, 4, "focus must not wait for a refresh that gets no CPU time")
+    test.not_ok(commands[3].low_priority, "Anvil is the app in front")
+    test.not_ok(commands[4].low_priority)
+
+    -- A refresh with normal priority still ends before the next one starts.
+    service:request(nil, "save")
+    clock.advance(1)
+    service:update()
+    test.equal(#commands, 4)
+    service:close()
+  end)
+
+  test.it("does not delay the focus refresh after a slow low-priority refresh", function()
+    local service, discoveries, commands, clock = fixture()
+    clock.set_focus(false)
+    service:lookup("C:/repo/file.lua")
+    discoveries[1].callback({ root = "C:/repo" })
+    clock.advance(1)
+    service:update()
+    clock.advance(200)
+    commands[1].callback({ stdout = " M file.lua\0" })
+    commands[2].callback({ stdout = "2\t1\tfile.lua\0" })
+    clock.set_focus(true)
+    service:request(nil, "focus")
+    clock.advance(1)
+    service:update()
+    test.equal(#commands, 4)
+    service:close()
+  end)
+
   test.it("shares Git queries across directories and keeps drawing reads cached", function()
     local service, discoveries, commands, clock = fixture()
     service:lookup("C:/repo/one/file.lua")
