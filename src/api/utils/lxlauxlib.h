@@ -13,4 +13,7 @@ RenColor luaXL_checkcolor(lua_State *L, int idx, int def);
 bool font_retrieve(lua_State* L, RenFont** fonts, int idx);
 RenTab luaXL_checktab(lua_State *L, int idx);
 
+/* Reads the points and Bezier curves of a polygon. The result stays valid until the next call. */
+RenPoint *luaXL_checkpoints(lua_State *L, int idx, int *npoints);
+
 #endif
