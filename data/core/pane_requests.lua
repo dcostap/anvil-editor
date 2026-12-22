@@ -90,7 +90,7 @@ end
 local schemas = {
   key = {pane = true, stroke = true, keep_sidebar = true, project_row = true}, perform = {pane = true, command = true, machine = true},
   focus = {pane = true, feedback = true, history = true}, close = {pane = true}, move = {pane = true, target = true},
-  snooze = {pane = true}, unsnooze = {pane = true},
+  snooze = {pane = true}, unsnooze = {pane = true}, unload_terminals = {pane = true, shown = true},
   open = {files = true, text = true, target = true},
   launch = {files = true},
   open_project = {keyboard = true},
@@ -126,10 +126,11 @@ local function validate(request)
     return nil, "invalid keyboard entry"
   end
   -- A key or command without a Pane acts in the Project's active Pane.
-  local optional = request.action == "key" or request.action == "perform"
+  local optional = request.action == "key" or request.action == "perform" or request.action == "unload_terminals"
   if schema.pane and (not optional or request.pane ~= nil) and not identifier(request.pane) then
     return nil, "invalid Pane ID"
   end
+  if request.shown ~= nil and request.shown ~= true then return nil, "invalid shown Project" end
   if request.feedback ~= nil and request.feedback ~= "numbered" then return nil, "invalid focus feedback" end
   if request.history ~= nil and type(request.history) ~= "number" then return nil, "invalid history entry" end
   if schema.target then
@@ -297,6 +298,14 @@ local function execute(request, x, y)
   if action == "close" then panes.close(pane); return true end
   if action == "snooze" then return require("core.snoozed_panes").snooze(pane) end
   if action == "unsnooze" then return require("core.snoozed_panes").wake(pane) end
+  -- An unload keeps the Selected Project. A question needs an answer, so the shell first shows this Project.
+  if action == "unload_terminals" then
+    local reroute = not request.shown and function()
+      return system.pane_request("select", require("core.machine_project").root_key(core.root_project().path),
+        common.serialize({action = "unload_terminals", pane = request.pane, shown = true}, {escape = true}))
+    end
+    return require("plugins.terminal").unload(pane and panes.views(pane), reroute or nil)
+  end
   if action == "move" then
     local placed, err = M.place(pane, request.target)
     return placed and true, err

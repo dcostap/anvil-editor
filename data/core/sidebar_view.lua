@@ -278,6 +278,10 @@ end, {
   ["sidebar:close_pane"] = function(view, path, pane)
     view.action("request", "select", path, {action = "close", pane = pane})
   end,
+  -- An unload does not show its Project. The Project asks to be shown when it has a question.
+  ["sidebar:unload_terminals"] = function(view, path, pane)
+    view.action("request", "direct", path, {action = "unload_terminals", pane = pane or nil})
+  end,
   ["sidebar:move_project"] = function(view, project, window_id) view.action("move", project.row_id, window_id) end,
   ["sidebar:open_project_window"] = function(view, project) view.action("open_window", project.row_id) end,
   ["sidebar:unload_project"] = function(view, project) view.action("unload", project.row_id) end,
@@ -288,8 +292,14 @@ end, {
   ["sidebar:show_project_in_folder"] = function(view, project) view.action("show_in_folder", project.row_id) end,
 })
 
+-- Whether a Tab's Terminal runs on this PC. Only such a session can unload (`TerminalView:can_unload`).
+local function unloadable(project, item)
+  return item.terminal ~= nil and item.terminal.state == "running" and not item.terminal.host
+    and not require("core.machine_project").parse(project.path)
+end
+
 -- Project menu items can open Views or act on the Project. Scratch has no folder or Window actions.
--- A Tab has Duplicate and Close. A Terminal Tab also has Snooze times. A running Pi Tab has Copy Agent Address.
+-- A Tab has Duplicate and Close. A Terminal Tab also has Snooze times and Unload. A running Pi Tab has Copy Agent Address.
 function SidebarView:context_menu(row)
   if row.kind == "tab" then
     local path, pane, items = row.project.path, row.tab.id, {}
@@ -315,6 +325,10 @@ function SidebarView:context_menu(row)
       items[#items + 1] = {label = "Snooze", items = times}
       if self.snoozes[target.session] then
         items[#items + 1] = {label = "Remove Snooze", command = "sidebar:remove_snooze", args = {self, target}}
+      end
+      if unloadable(row.project, row.tab) then
+        items[#items + 1] = {label = "Unload", icon = tab.UNLOADED_ICON, command = "sidebar:unload_terminals",
+          args = {self, path, pane}}
       end
       items[#items + 1] = "-"
     end
@@ -359,6 +373,13 @@ function SidebarView:context_menu(row)
     if loaded then
       items[#items + 1] = {label = "Reopen Closed Pane", icon = icons.reopen, command = "sidebar:perform",
         args = {self, project.path, "core:reopen_last_closed_pane"}}
+      for _, item in ipairs(project.panes or {}) do
+        if unloadable(project, item) then
+          items[#items + 1] = {label = "Unload All Terminals", icon = tab.UNLOADED_ICON,
+            command = "sidebar:unload_terminals", args = {self, project.path}}
+          break
+        end
+      end
     end
     if project.scratch then return items end
     items[#items + 1] = "-"
@@ -927,12 +948,13 @@ function SidebarView:rebuild_rows()
     for index, item in ipairs(panes) do
       -- A Terminal Tab takes its agent's status from the Terminal Session record and its Pane's number.
       local record = item.terminal and records[item.terminal.session]
-      local agent = record and record.state == "running" and tab.agent(record)
+      local agent = item.agent or record and record.state == "running" and tab.agent(record)
       -- The record is the last that the host reported. A Terminal that waits for its host says so instead.
       local notice = item.terminal and item.terminal.notice
       if notice then agent = {state = "reconnecting", message = notice} end
-      local copy = {agent = agent}
+      local copy = {}
       for field, value in pairs(item) do copy[field] = value end
+      copy.agent = agent
       item, copy.number = copy, numbers[numbered_panes.key(project.path, item.id)]
       local session = item.terminal and item.terminal.session
       if session then

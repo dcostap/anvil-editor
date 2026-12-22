@@ -7,13 +7,8 @@ local layout = require "core.pane_layout"
 local storage = require "core.storage"
 
 local snoozed_panes = {}
-local deferred = setmetatable({}, {__mode = "k"})
 -- Counts the changes that follow a new saved time. Times that a worker read before such a change are old.
 local changes = 0
-
-function snoozed_panes.wait_for_wake(view)
-  deferred[view], changes = true, changes + 1
-end
 
 -- How often, in seconds, this Project compares the Snooze times with the clock.
 local INTERVAL = 5
@@ -96,14 +91,6 @@ function snoozed_panes.check(times)
   times = times or snoozed_panes.read_times()
   if not times then return 0 end
   local now, due = os.time(), {}
-  -- The View can wait in history, or its saved Pane flag can be missing.
-  for view in pairs(deferred) do
-    if view.state ~= "deferred" then deferred[view] = nil
-    elseif (times[view.session_id] or 0) <= now then
-      deferred[view] = nil
-      view:resume_deferred_session()
-    end
-  end
   -- Snapshot the list: snoozing a Pane changes its group and the group order.
   local recovered = 0
   for _, pane in ipairs(panes.ordered()) do
@@ -152,6 +139,33 @@ function snoozed_panes.refresh()
   if times then snoozed_panes.check(times) end
 end
 
+-- How long, in seconds, a Snoozed Pi must stay idle before it unloads. Pi can look idle between two turns, such as
+-- during a session move.
+snoozed_panes.IDLE = 15
+local idle_since = setmetatable({}, {__mode = "k"})
+
+-- Unloads each Pi of a Snoozed Pane that stayed idle, to free its memory. A Pi that the user looks at stays.
+function snoozed_panes.unload_idle()
+  local now, visible = system.get_time(), panes.visible_group()
+  for _, group in ipairs(panes.groups) do
+    for _, pane in ipairs(group.snoozed and layout.leaves(group.root) or {}) do
+      for _, view in ipairs(panes.views(pane)) do
+        if group == visible or not view.can_unload or view.agent_app ~= "pi" or not view:can_unload()
+            or view:unload_blocker() then
+          idle_since[view] = nil
+        else
+          idle_since[view] = idle_since[view] or now
+          if now - idle_since[view] >= snoozed_panes.IDLE then
+            idle_since[view] = nil
+            core.log_quiet("Snoozed Pane %s: unload idle Pi session=%s", pane.id, view.session_id)
+            view:unload()
+          end
+        end
+      end
+    end
+  end
+end
+
 -- Starts the check in a Project that the shell hosts. Only the shell's Sidebar sets Snoozes.
 function snoozed_panes.start()
   if snoozed_panes.started or not system.is_hosted_surface() then return end
@@ -159,6 +173,7 @@ function snoozed_panes.start()
   core.add_thread(function()
     while true do
       core.try(snoozed_panes.refresh)
+      core.try(snoozed_panes.unload_idle)
       coroutine.yield(INTERVAL)
     end
   end)

@@ -278,6 +278,28 @@ module.exports = function (pi) {
   const deferred = [];
   let starting = 0;
   const busy = () => deferred.length > 0 || compacting() || !ctx.isIdle();
+  // Work that an idle Pi would lose with its process. Extensions report background work as `managed-work:state`
+  // {source, pending}, and anything else as `anvil:agent-hold` {source, hold}: a short text, or null when it ends.
+  const holds = new Map();
+  const setHold = (key, text) => { if (text) holds.set(key, clean(text).slice(0, 80)); else holds.delete(key); };
+  pi.events?.on?.("managed-work:state", event => {
+    if (typeof event?.source === "string") setHold("work:" + event.source, event.pending && event.source.replace(/-/g, " "));
+  });
+  pi.events?.on?.("anvil:agent-hold", event => {
+    if (typeof event?.source === "string") setHold("hold:" + event.source, typeof event.hold === "string" && event.hold);
+  });
+  pi.events?.on?.("anvil:agent-waiting", event => {
+    if (typeof event?.source === "string") setHold("wait:" + event.source, typeof event.waiting === "string" && event.waiting);
+  });
+  function held() {
+    const list = [...holds.values()];
+    if (ctx.hasPendingMessages?.()) list.push("queued messages");
+    // The draft-recovery extension saves the unsent text and restores it. Otherwise it ends with Pi.
+    if (ctx.ui?.getEditorText?.().trim() && !(pi.getCommands?.() || []).some(command => command.name === "draft-recover")) {
+      list.push("an unsent message");
+    }
+    return list.slice(0, 16);
+  }
   // The last usage limits that an extension reported, or undefined.
   let limits;
   pi.events?.on?.(USAGE_LIMITS, value => { limits = value && typeof value === "object" ? value : undefined; });
@@ -594,7 +616,7 @@ module.exports = function (pi) {
         body: JSON.stringify({ instance,
           wait: file === hostDiscovery && transcripts.size <= 1 || undefined, session: ctx.sessionManager.getSessionFile(), chat: posts?.slice(0, 16),
           model: ctx.model && { provider: ctx.model.provider, id: ctx.model.id },
-          thinking: pi.getThinkingLevel(), busy: busy(), outcome, mcp: Boolean(connection),
+          thinking: pi.getThinkingLevel(), busy: busy(), hold: held(), outcome, mcp: Boolean(connection),
           capabilities: {transcript: true, activity: true}, activity: inspect.activity(ctx),
           transcripts: [...transcripts.values()].slice(0, 1).map(({created, ...reply}) => reply),
           receipts: batch, tasks: [...currentTasks.values()].filter(t => report.tasks.get(t.id) !== t),

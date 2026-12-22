@@ -72,7 +72,7 @@ The Sidebar reports the menu's rectangles as raised areas. The shell draws them 
 
 Project rows offer New Terminal, New Pi, New Empty Text Editor and New File Tree. The File Tree opens at the Project root. Project rows also offer Move, Unload or Open in New Window, Copy Path and Show in File Explorer. A loaded Project offers Reopen Closed Pane. The Scratch Project has no File Tree, folder or Window actions.
 
-The Sidebar does not unload it. Tabs offer Duplicate and Close. Terminal Tabs also offer Snooze, and Mark as Read for an Unread Result.
+The Sidebar does not unload it. Tabs offer Duplicate and Close. Terminal Tabs also offer Snooze, Unload for a running Terminal on this PC, and Mark as Read for an Unread Result. A loaded Project offers Unload All Terminals.
 
 New items, Reopen, Duplicate and Close go through the select route, so the user sees the result or a close question. The `perform` Pane request runs a named command in its Pane, or in the Project. A View that it opens takes a new Pane.
 
@@ -114,13 +114,15 @@ Each Project checks the saved times every 5 seconds (`core.snoozed_panes`). It d
 
 A Terminal in Navigation History cannot hide the current View. A failed or invalid read wakes nothing. The Sidebar applies a Snooze change only after its save succeeds; a failed save keeps the previous time and sends no Pane change.
 
-Due Panes wake into new Pane Groups at the end, at most three side by side, oldest Snooze first. A shown Pane wakes in place. A Terminal that waits for revival after a restart revives when its Pane wakes, also when its Snooze ended while Anvil was closed. Its row shows the time left and the note below too. The Sidebar also saves each Snooze's start and end in `storage/sidebar/snooze_spans`.
+Due Panes wake into new Pane Groups at the end, at most three side by side, oldest Snooze first. A shown Pane wakes in place. An unloaded Terminal stays unloaded when its Pane wakes, and loads when the Pane shows. Its row shows the time left and the note below too. The Sidebar also saves each Snooze's start and end in `storage/sidebar/snooze_spans`.
 
 A new time for a Snooze that has not ended keeps its start. Only the Sidebar reads this file, and a failed save of it does not fail the Snooze. After the wake, the Terminal's row shows the clock, the Snooze's length and the time since the wake, such as `12h · 12m ago`, in the place of the time left.
 
 A tooltip on it gives the sentence. Looking at the Terminal ends the attention mark, but not this note. The note ends when the Sidebar model shows new work after the wake: an agent turn that started after it, or a shell command that started after it.
 
 A turn that ran at the wake and ends later is not new work. A turn that starts and ends between two models does not count. Remove Snooze and a new Snooze also end the note.
+
+Each check also unloads a Snoozed Pane's Pi after it stays idle for `snoozed_panes.IDLE` seconds (see [Unload](terminal.md#unload)). Pi can look idle between two turns, so one idle check is not enough. The visible Pane Group keeps its Pi.
 
 Run `ui/snoozed_panes.lua`, `ui/sidebar_view.lua`, `ui/pending_panes.lua`, `ui/terminal_revival.lua` and the `terminal-focus` shell probe after changes.
 

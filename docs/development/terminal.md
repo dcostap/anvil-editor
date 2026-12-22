@@ -219,6 +219,20 @@ For both hosts, **Copy Agent Address** names the host and the Project key there:
 
 Run `ui/machine_terminal.lua` after changes.
 
+## Unload
+
+`terminal.unload` ends Terminal Sessions to free memory and keeps their Views. **Unload** in a Tab's menu, **Unload All Terminals** in a Project's menu and the `terminal:unload_all` command use it. `TerminalView:unload` sends the same End as Window Close, then puts the View in the `deferred` state, so everything in the section above about an ended session applies. A Terminal that the user unloads in view stays unloaded until Enter, a click, or a return to its Pane.
+
+`TerminalView:unload_blocker` decides whether a Terminal is idle. A shell must run no command. Agent Status alone is not enough for Pi: an idle Pi can own background commands or an SSH connection. `pi-control.cjs` therefore reports `hold`, a list of short texts, with each exchange. It holds queued messages, unsent text that no `draft-recover` command would restore, and what extensions name on `pi.events`:
+
+- `managed-work:state` with `{source, pending}`: background work.
+- `anvil:agent-waiting` with `{source, waiting}`: work that starts the next turn.
+- `anvil:agent-hold` with `{source, hold}`: anything else that ends with Pi, as a short text, or null when it ends.
+
+A Pi that sends no `hold` counts as not idle, such as one that started before this report existed. An unload of Terminals that are not idle asks first and names the reasons. A Snoozed Pane never asks: its Pi stays loaded until it is idle.
+
+An unload of a Terminal on another Machine, or of one that another View or device shows, does nothing. Run `ui/terminal_quit.lua`, `ui/terminal_revival.lua`, `ui/snoozed_panes.lua`, `ui/sidebar_view.lua` and `node --test tests/pi-control.test.cjs` after changes.
+
 ## Revival and Windows shutdown
 
 Anvil revives a Terminal Session by ID. The host reads the recovery record first. It restores the screen only if the saved screen is valid and belongs to that Project and session. Otherwise it starts with a blank screen and keeps the session ID, interrupted command and Pi conversation. Each Project keeps at most 32 saved screens and removes the oldest.
@@ -283,7 +297,7 @@ It reports Pi's current step as the `step` child record. It adds no tools, comma
 
 A compaction, automatic or through `/compact`, has the step "Compacting" until it ends or fails. So Pi counts as working also when it compacts while idle.
 
-Some work continues after a turn and starts the next turn by itself, such as subagents whose results wake Pi, or a session move. An extension reports it on `pi.events` as `anvil:agent-waiting` with `{source, waiting}`: a short text such as `2 subagents`, or null when the work ended. While no run is active and a source waits, the step is "Waiting for 2 subagents". A step that Pi keeps after its turn makes Pi count as working, and its done or failed Agent Status is not an Unread Result yet (`tab.attention`). A step stays through `session_shutdown` while a source waits, and the next `session_start` clears it. The owner's `subagents` and `move-session` extensions emit the event. Without them, nothing changes. Run `node --test tests/agent-sessions.test.cjs` and `ui/sidebar_view.lua` after changes.
+Some work continues after a turn and starts the next turn by itself, such as subagents whose results wake Pi, or a session move. An extension reports it on `pi.events` as `anvil:agent-waiting` with `{source, waiting}`: a short text such as `2 subagents`, or null when the work ended. While no run is active and a source waits, the step is "Waiting for 2 subagents". A step that Pi keeps after its turn makes Pi count as working, and its done or failed Agent Status is not an Unread Result yet (`tab.attention`). A waiting step carries `kind=waiting`, so the host keeps it when Pi reports done or idle. It stays through `session_shutdown`. The next `session_start` clears it, except after a session switch with the reason `resume`, such as a session move: then it stays until the first turn, for at most 5 seconds. The owner's `subagents` and `move-session` extensions emit the event. Without them, nothing changes. Run `node --test tests/agent-sessions.test.cjs` and `ui/sidebar_view.lua` after changes.
 
 Pi subcommands, such as `pi update`, get no `--extension`, because they read it as a package to install. The extension uses `.cjs`, because a `package.json` with `"type": "module"` above it makes Node read `.js` as ESM. The host puts its preload first in `NODE_OPTIONS` and `BUN_OPTIONS`.
 

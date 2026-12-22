@@ -62,8 +62,14 @@ function tab.describe(pane, number)
     item.name = tab.stable_title(item.name)
     item.terminal = {session = view.session_id, state = view.state, busy = view.busy, bell = view.bell_at,
       activity = view.get_activity and view:get_activity() or nil,
-      app = view.state == "running" and view.agent_app or nil, model = view.agent_model, host = view.host,
+      app = (view.state == "running" or view.state == "deferred") and view.agent_app or nil,
+      model = view.agent_model, host = view.host,
       notice = view.connection_notice and view:connection_notice()}
+    -- No process runs for an unloaded Terminal, so its row takes the last agent's result from the View.
+    if view.state == "deferred" and view.agent_app then
+      item.agent = {state = "unloaded", result = view.agent_state, app = view.agent_app, model = view.agent_model,
+        since = view.agent_since or item.terminal.activity}
+    end
     return item
   end
   local icon = view_icons.for_view(view)
@@ -129,7 +135,7 @@ function tab.working(terminal, agent)
   return terminal.busy == true
 end
 
--- What a running Terminal needs the user for: "blocked" while its agent waits for an answer, or an Unread Result:
+-- What a running or unloaded Terminal needs the user for: "blocked" while its agent waits for an answer, or an Unread Result:
 -- "done" or "error" when its agent finished, or "bell" when it rang, after `seen`, the time the user last looked
 -- at it. A shell command's result is not an Unread Result, nor is a result while the agent still reports a step, such
 -- as Pi that waits for its subagents. Returns nil when it needs nothing.
@@ -137,14 +143,13 @@ end
 -- else needs the user for its ended "snooze" until the user looks at it.
 function tab.attention(item, seen, snooze)
   local terminal, agent = item.terminal, item.agent
-  if not terminal or terminal.state ~= "running" then return nil end
+  if not terminal or terminal.state ~= "running" and terminal.state ~= "deferred" then return nil end
   if snooze and snooze > os.time() then return nil end
   seen = seen or 0
   if agent and not agent.command then
     if agent.state == "blocked" then return "blocked" end
-    if (agent.state == "done" or agent.state == "error") and not agent.step and (agent.since or 0) > seen then
-      return agent.state
-    end
+    local result = agent.state == "unloaded" and agent.result or agent.state
+    if (result == "done" or result == "error") and not agent.step and (agent.since or 0) > seen then return result end
   end
   if (terminal.bell or 0) > seen then return "bell" end
   if snooze and snooze > seen then return "snooze" end
@@ -175,6 +180,9 @@ function tab.agent_line(agent, now, unread)
   local text, since, tone = nil, agent.since, nil
   if agent.state == "reconnecting" then
     return agent.message, nil, nil, false
+  elseif agent.state == "unloaded" then
+    text = unread and (agent.result == "error" and "Error" or "Done") or "Asleep"
+    tone = unread and (agent.result == "error" and "error" or "result") or nil
   elseif agent.step and agent.state ~= "blocked" then
     text = agent.step
   elseif agent.state == "blocked" then
@@ -189,7 +197,7 @@ function tab.agent_line(agent, now, unread)
     text = "Working"
   end
   if not since or since <= 0 then return text, nil, tone, false end
-  if agent.state == "done" or agent.state == "error" or agent.state == "idle" then
+  if agent.state == "done" or agent.state == "error" or agent.state == "idle" or agent.state == "unloaded" then
     local age = tab.age_text(since, now)
     return text, age ~= "now" and age .. " ago" or age, tone, false
   end
@@ -256,11 +264,34 @@ end
 
 local function gap() return math.max(4 * SCALE, style.padding.x / 2) end
 local function number_gap() return math.max(3 * SCALE, style.padding.x / 3) end
+-- An unloaded Terminal has a faint icon with two rising z letters at its top right corner, and a softer name.
+tab.UNLOADED_ICON = "\u{F04B2}"
+local UNLOADED_ICON_OPACITY, UNLOADED_NAME_OPACITY = 0.4, 0.62
+local z_fonts = setmetatable({}, {__mode = "k"})
+local function draw_z(x, y, h, icon)
+  local base = style.font
+  local fonts = z_fonts[base]
+  if not fonts then
+    local size = base:get_size()
+    fonts = {base:copy(size * 0.78, {bold = true}), base:copy(size * 0.6, {bold = true})}
+    z_fonts[base] = fonts
+  end
+  local top = y + math.floor((h - icon) / 2)
+  renderer.draw_text(fonts[1], "z", x + icon - 5 * SCALE, top - 5 * SCALE, style.accent)
+  renderer.draw_text(fonts[2], "z", x + icon + SCALE, top - 8 * SCALE, style.accent)
+end
+local soft_name = {}
+local function unloaded_name_color(color)
+  for i = 1, 3 do soft_name[i] = color[i] end
+  soft_name[4] = (color[4] or 255) * UNLOADED_NAME_OPACITY
+  return soft_name
+end
 -- A Terminal without an agent icon shows the Terminal View's icon.
 local TERMINAL_ICON = {kind = "ui", glyph = "t"}
 
 local function program_identity(item)
-  if not item.terminal or item.terminal.state ~= "running" then return nil end
+  local state = item.terminal and item.terminal.state
+  if state ~= "running" and state ~= "deferred" then return nil end
   return item.agent and item.agent.app or item.terminal.app, item.agent and item.agent.model or item.terminal.model
 end
 
@@ -378,10 +409,17 @@ function tab.draw(item, x, y, w, h, opts)
   end
   x = x + number_width(item, opts)
   local color = opts.name_color
-  if item.terminal and item.terminal.state ~= "running" and item.terminal.state ~= "reconnecting" then
+  local unloaded = item.terminal and item.terminal.state == "deferred"
+  if item.terminal and not unloaded and item.terminal.state ~= "running" and item.terminal.state ~= "reconnecting" then
     color = style.dim
   end
+  if unloaded then renderer.push_transform(0, 0, 1, UNLOADED_ICON_OPACITY) end
   local icon = tab.draw_icon(item, x, y, h, color)
+  if unloaded then
+    renderer.pop_transform()
+    draw_z(x, y, h, icon)
+    color = unloaded_name_color(color)
+  end
   if icon > 0 then x = x + icon + gap() end
   color = item.missing and style.tab_file_missing or item.color or color
   local name_width, note = tab.name_width(item, w, h, opts)

@@ -452,6 +452,8 @@ function TerminalView:start_session(options)
       self.restore_snooze = options.snooze_until
     end
     local closed_path = closed_session_path(record.session_id)
+    -- An unloaded session can come back while its old host still stops.
+    if self.unloading then self.unloading, native_options.wait_for_exit = nil, true end
     if system.get_file_info(closed_path) then
       -- End runs on a worker. Reopen must not attach to the shell that it is still stopping.
       native_options.wait_for_exit = true
@@ -901,15 +903,17 @@ function TerminalView:defer_session(record)
   self.state, self.running = "deferred", false
   self.activity = tonumber(record.activity)
   self.deferred_title = sanitize_title(record.title)
-  if self.restore_snooze then require("core.snoozed_panes").wait_for_wake(self) end
-  core.log_quiet("Terminal Session %s waits for %s before revival", self.session_id,
-    self.restore_snooze and "its Snooze" or "its Pane to show")
+  -- The Tab keeps the ended agent's icon and result.
+  local function text(value) return type(value) == "string" and value ~= "" and value or nil end
+  self.agent_app, self.agent_state = text(record.agent_app), text(record.agent_state)
+  self.agent_model, self.agent_since = text(record.agent_model), tonumber(record.agent_since)
+  core.log_quiet("Terminal Session %s waits for its Pane to show before revival", self.session_id)
 end
 
 function TerminalView:resume_deferred_session()
-  self.restore_snooze = nil
+  self.restore_snooze, self.unloaded_in_view = nil, nil
   if self.state ~= "deferred" then return end
-  self.deferred_title = nil
+  self.deferred_title, self.agent_since = nil, nil
   self:start_session {session_id = self.session_id, restore = true}
 end
 
@@ -1565,7 +1569,9 @@ function TerminalView:update()
   if not self.session then
     -- A Peek shows the Pane but changes nothing, so only the visible Pane Group revives it.
     local pane = self.state == "deferred" and panes.pane_for_view(self)
-    if pane and pane.current_view == self and panes.is_visible(pane) then self:resume_deferred_session() end
+    if pane and pane.current_view == self and panes.is_visible(pane) and not self.unloaded_in_view then
+      self:resume_deferred_session()
+    end
     return
   end
   self:sync_colors()
@@ -1688,6 +1694,8 @@ function TerminalView:stop_vt_trace()
 end
 
 function TerminalView:update_suspended()
+  -- The user left the unloaded Terminal, so it loads when its Pane shows again.
+  self.unloaded_in_view = nil
   if not self.session then return end
   self:sync_colors()
   self:sync_focus()
@@ -2029,7 +2037,7 @@ function TerminalView:draw()
     draw_composition_foreground(self, x, y)
     ime.set_location(x, y, width, self.cell_height)
   end
-  local notice = self:connection_notice()
+  local notice = self.state == "deferred" and "Unloaded \u{B7} Enter to load" or self:connection_notice()
   if notice then self:draw_connection_notice(notice, background) end
   self:draw_scrollbar()
   self.find:draw_marks()
@@ -2271,6 +2279,10 @@ function TerminalView:retry_pending_key_releases()
 end
 
 function TerminalView:on_key_pressed(key, event)
+  if self.state == "deferred" and (key == "return" or key == "keypad enter") then
+    self:resume_deferred_session()
+    return true
+  end
   if not self.session or self.running == false then return false end
   self.activity = os.time()
   self:sync_focus()
@@ -2979,6 +2991,11 @@ function TerminalView:refresh_snapshot()
 end
 
 function TerminalView:on_mouse_pressed(button, x, y, clicks)
+  if self.state == "deferred" and button == "left" then
+    core.set_active_view(self)
+    self:resume_deferred_session()
+    return true
+  end
   if not self.session then return false end
   if self.find:on_mouse_pressed(button, x, y, clicks) then return true end
   local scrollbar = self.v_scrollbar:on_mouse_pressed(button, x, y, clicks)
@@ -3324,6 +3341,45 @@ function TerminalView:end_session()
   core.log_quiet("Terminal session %d ended for revival: id=%s", self.log_id, tostring(self.session_id))
 end
 
+-- Whether Anvil can end the shell and revive it later. A Machine keeps no ended sessions, and another View or
+-- device keeps a shared shell running.
+function TerminalView:can_unload()
+  if self.state ~= "running" or not self.session or not self.session_id or self.machine or self.host then return false end
+  local status = self:close_status()
+  return (status.views or status.clients or 0) <= 1
+end
+
+-- What an unload would interrupt, as a short text, or nil when the shell or its Pi is idle. Pi's Agent Status alone is
+-- not enough: an idle Pi can own background commands or an SSH connection. Pi reports these to this Project
+-- (`core.control`). A Pi that does not report them counts as not idle.
+function TerminalView:unload_blocker()
+  local status = self:close_status()
+  if status.kind ~= "running" or status.busy == nil then return "starting" end
+  if status.busy == false then return nil end
+  if status.agent_app ~= "pi" then return "running a command" end
+  local state = status.agent_state
+  if state == "blocked" then return "waiting for you" end
+  if state ~= "idle" and state ~= "done" and state ~= "error" or status.agent_step then return "working" end
+  local peer = require("core.control_runtime").peer(self.session_id)
+  if not peer or not peer.hold then return "background work unknown" end
+  if peer.busy then return "working" end
+  if #peer.hold > 0 then return table.concat(peer.hold, ", ") end
+end
+
+-- Ends the shell to free its memory. The View keeps its Pane and revives the session as after a restart: when its
+-- Pane shows, or on Enter or a click when the user unloaded it in view.
+function TerminalView:unload()
+  local record, err = session_record(self.session_id)
+  if not record then return nil, err end
+  self.unloaded_in_view = panes.is_visible(panes.pane_for_view(self)) and system.window_should_render(core.window) or nil
+  self.find:close(true)
+  self:end_session()
+  self.unloading, self.revival_attempted = true, nil
+  self:defer_session(record)
+  core.redraw = true
+  return true
+end
+
 function TerminalView:on_close(reopen)
   require("core.control_runtime").release(self)
   -- Approval to leave a shared shell is not approval to end it if the count changes.
@@ -3610,6 +3666,9 @@ command.add(nil, {
   end, {
     keywords = { "terminal", "theme", "color", "defaults", "clipboard", "export" },
   }),
+  ["terminal:unload_all"] = command.palette(function() return M.unload() end, {
+    keywords = { "terminal", "session", "pi", "memory", "ram", "sleep", "unload" },
+  }),
   ["terminal:focus_next"] = command.palette(function()
     local terminals = M.open_views()
     if #terminals == 0 then return false end
@@ -3889,6 +3948,46 @@ keymap.add({
   ["alt+f"] = "terminal:open_pi",
   ["alt+shift+f"] = "terminal:open_pi_in_split",
 })
+
+-- Unloads `views`, or all Terminal Sessions of the Project. When some are not idle, it asks first. `reroute` shows this
+-- Project before a question.
+function M.unload(views, reroute)
+  local idle, busy = {}, {}
+  for _, view in ipairs(views or M.open_views()) do
+    if view.can_unload and view:can_unload() then
+      local reason = view:unload_blocker()
+      if reason then busy[#busy + 1] = {view = view, reason = reason} else idle[#idle + 1] = view end
+    end
+  end
+  -- A turn can start while the question shows.
+  local function unload(view, force)
+    if not view:can_unload() or not force and view:unload_blocker() then return end
+    local ok, err = view:unload()
+    if not ok then core.error("Cannot unload Terminal Session %s: %s", tostring(view.session_id), tostring(err)) end
+  end
+  core.log_quiet("Terminal unload: idle=%d not idle=%d", #idle, #busy)
+  if #busy == 0 then
+    for _, view in ipairs(idle) do unload(view) end
+    return true
+  end
+  if reroute then return reroute() end
+  local names = {}
+  for index, item in ipairs(busy) do
+    if index > 4 then names[#names + 1] = string.format("%d more", #busy - 4); break end
+    names[#names + 1] = string.format("%s (%s)", item.view:get_name(), item.reason)
+  end
+  local options = {{text = #busy + #idle > 1 and "Unload all" or "Unload", action = "all"},
+    {text = "Cancel", action = "cancel", default_yes = #idle == 0, default_no = true}}
+  if #idle > 0 then table.insert(options, 1, {text = "Unload idle", action = "idle", default_yes = true}) end
+  if system.is_hosted_surface() then system.focus_project_sidebar(false) end
+  core.nag_view:show("Unload Terminal Sessions", "Not idle: " .. table.concat(names, ", "), options, function(item)
+    core.log_quiet("Terminal unload decision: %s", item.action)
+    if item.action == "cancel" then return end
+    for _, view in ipairs(idle) do unload(view) end
+    if item.action == "all" then for _, entry in ipairs(busy) do unload(entry.view, true) end end
+  end)
+  return true
+end
 
 -- Project unload uses the Pane Close busy check. Window Close and direct mode offer a choice for every live session.
 -- An ended session revives on the next start.

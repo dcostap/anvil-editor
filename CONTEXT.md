@@ -757,6 +757,10 @@ _Avoid_: Reminder, timer
 A Terminal's Pane with a Snooze. It is its own Pane Group, listed in its Project's Snoozed section at the end of the Project in the Project Sidebar. Pane navigation and Pane numbers skip it, but Text Search still finds its Terminal.
 _Avoid_: hidden Pane, held Pane
 
+**Unloaded Terminal**:
+A Terminal whose shell and agent Anvil ended to free memory, while its Pane, screen and Agent Session stay. Its Tab shows it asleep. It loads again when its Pane shows. A user unloads one Terminal or all Terminals of a Project; a Snoozed Pane's agent unloads when it stays idle.
+_Avoid_: closed Terminal, dead Terminal, Dormant Terminal
+
 **Terminal Text Capture**:
 A Text Capture containing stable text from a Terminal View while that terminal continues to run.
 _Avoid_: terminal buffer, copy mode

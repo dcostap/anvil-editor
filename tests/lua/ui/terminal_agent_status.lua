@@ -130,6 +130,27 @@ test.describe("Terminal agent status", function()
     test.ok(ok, err)
   end)
 
+  test.it("keeps a step that waits for the next run while its program rests", function()
+    test.skip_if(PLATFORM ~= "Windows", "ConPTY is Windows-specific")
+    terminal._set_native_for_tests(nil)
+    local view = ready(terminal.open { cwd = system.getcwd(), shell = "powershell.exe -NoLogo -NoProfile" })
+    local ok, err = pcall(function()
+      test.ok(wait_for(view, function(value) return value.busy == false end, 20), "idle shell missing")
+      -- "Waiting" in base64. A session move reports done, then idle for the next session.
+      test.ok(view.session:write(
+        "$e=[char]27; [Console]::Write(\"$e]7501;state=working$e\\\");" ..
+        " [Console]::Write(\"$e]7501;state=working:id=step:kind=waiting:msg=V2FpdGluZw==$e\\\");" ..
+        " [Console]::Write(\"$e]7501;state=done$e\\\"); [Console]::Write(\"$e]7501;state=idle$e\\\"); Start-Sleep 2;" ..
+        " [Console]::Write(\"$e]7501;state=clear:id=step$e\\\"); Start-Sleep 4\r"))
+      local idle = wait_for(view, function(value) return value.agent_state == "idle" end, 4)
+      test.equal(idle and idle.agent_step, "Waiting", "The step ended before the next run")
+      test.ok(wait_for(view, function(value) return value.agent_state == "idle" and not value.agent_step end, 6),
+        "The program could not end its step")
+    end)
+    view:on_close()
+    test.ok(ok, err)
+  end)
+
   test.it("keeps a reported start time unless it lies in the future", function()
     test.skip_if(PLATFORM ~= "Windows", "ConPTY is Windows-specific")
     terminal._set_native_for_tests(nil)

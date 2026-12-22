@@ -795,6 +795,18 @@ test("Pi runs commands and compactions for the phone, and reports its context an
     await until(() => replies.has("read-c"));
     assert.equal("limits" in replies.get("read-c").result.context, false);
 
+    // Anvil does not unload an idle Pi that holds work. Extensions name it on the event bus.
+    assert.deepEqual(latest.hold, []);
+    pi.events.emit("managed-work:state", {source: "background-processes", pending: true});
+    pi.events.emit("anvil:agent-hold", {source: "ssh-session", hold: "1 SSH connection"});
+    pi.events.emit("anvil:agent-waiting", {source: "subagents", waiting: "2 subagents"});
+    await until(() => latest.hold.length === 3);
+    assert.deepEqual(latest.hold, ["background processes", "1 SSH connection", "2 subagents"]);
+    pi.events.emit("managed-work:state", {source: "background-processes", pending: false});
+    pi.events.emit("anvil:agent-hold", {source: "ssh-session", hold: null});
+    pi.events.emit("anvil:agent-waiting", {source: "subagents", waiting: null});
+    await until(() => latest.hold.length === 0);
+
     const background = async (id, selected) => {
       requests = [{id, options: {format: "json", include_partial: true, background: selected}}];
       await until(() => replies.has(id));

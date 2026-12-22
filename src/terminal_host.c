@@ -644,7 +644,7 @@ static void apply_status(TerminalHost *host, const char *pairs) {
     if (!clear) {
       snprintf(next.state, sizeof(next.state), "%s", state);
       if (root) snprintf(next.app, sizeof(next.app), "%s", app);
-      if (!strcmp(state, "blocked")) snprintf(next.kind, sizeof(next.kind), "%s", kind);
+      if (!root || !strcmp(state, "blocked")) snprintf(next.kind, sizeof(next.kind), "%s", kind);
       snprintf(next.message, sizeof(next.message), "%s", message);
       /* A reported start time wins unless it lies in the future. Otherwise a repeated state keeps its start time,
          and a step starts again when its text changes. */
@@ -658,8 +658,9 @@ static void apply_status(TerminalHost *host, const char *pairs) {
       if (root) host->status_pending = true;
       InterlockedIncrement(&host->agent_revision);
     }
-    /* A step belongs to a run. It ends when the agent rests, even if the agent did not clear it. */
-    if (root && host->step.state[0] && (!strcmp(state, "idle") || !strcmp(state, "done") || !strcmp(state, "error"))) {
+    /* A step belongs to a run. It ends when the agent rests, even if the agent did not clear it. A "waiting" step
+       names work that starts the next run, such as a session move, so only the agent ends it. */
+    if (root && host->step.state[0] && strcmp(host->step.kind, "waiting") && (!strcmp(state, "idle") || !strcmp(state, "done") || !strcmp(state, "error"))) {
       host->step = (AgentRecord){0};
       InterlockedIncrement(&host->agent_revision);
     }

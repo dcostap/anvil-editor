@@ -248,6 +248,71 @@ test.describe("Idle Pi quit decisions", function()
   end)
 end)
 
+test.describe("Terminal unload", function()
+  local function view_with(status, peer)
+    local view = setmetatable({session_id = "s", state = "running", session = {update = function() return nil, status end}},
+      {__index = terminal.TerminalView})
+    status.kind = status.kind or "running"
+    return view, peer
+  end
+
+  test.it("counts Pi as idle only when its Agent Status and its own report agree", function()
+    local runtime = require "core.control_runtime"
+    local peer_of = runtime.peer
+    local ok, err = pcall(function()
+      local function blocker(status, peer)
+        runtime.peer = function() return peer end
+        return (view_with(status)):unload_blocker()
+      end
+      local idle = {busy = false, hold = {}}
+      local function pi(state, step) return {busy = true, agent_app = "pi", agent_state = state, agent_step = step} end
+      test.is_nil(blocker({busy = false}))
+      for _, state in ipairs {"idle", "done", "error"} do test.is_nil(blocker(pi(state), idle), state) end
+      test.ok(blocker({busy = true}), "a running command counted as idle")
+      test.ok(blocker(pi("working"), idle))
+      test.ok(blocker(pi("blocked"), idle))
+      test.ok(blocker(pi("done", "Waiting for the session move"), idle), "a session move counted as idle")
+      test.ok(blocker(pi("idle"), {busy = true, hold = {}}))
+      test.ok(blocker(pi("idle"), nil), "a Pi without a report counted as idle")
+      test.ok(blocker(pi("idle"), {busy = false}), "a Pi that cannot report its work counted as idle")
+      test.equal(blocker(pi("idle"), {busy = false, hold = {"1 SSH connection"}}), "1 SSH connection")
+    end)
+    runtime.peer = peer_of
+    test.ok(ok, err)
+  end)
+
+  test.it("asks before it unloads a Terminal that is not idle", function()
+    local command = require "core.command"
+    local unloaded, busy_reason = {}, "working"
+    local function fake(name, reason)
+      return {get_name = function() return name end, can_unload = function() return true end,
+        unload_blocker = function() return reason and busy_reason end,
+        unload = function() unloaded[#unloaded + 1] = name; return true end}
+    end
+    local idle, busy = fake("idle"), fake("busy", true)
+    local ok, err = pcall(function()
+      terminal.unload({idle})
+      test.same(unloaded, {"idle"})
+      test.not_ok(core.nag_view.visible, "An idle Terminal needed confirmation")
+      unloaded = {}
+      -- A Project that is not shown asks the shell to show it first.
+      local routed = false
+      terminal.unload({idle, busy}, function() routed = true end)
+      test.ok(routed)
+      test.same(unloaded, {})
+      terminal.unload({idle, busy})
+      test.ok(core.nag_view.visible)
+      command.perform "core:select_dialog_no"
+      test.same(unloaded, {}, "Cancel unloaded a Terminal")
+      terminal.unload({idle, busy})
+      command.perform "core:select_dialog_yes"
+      test.same(unloaded, {"idle"}, "The default answer unloaded a Terminal that is not idle")
+    end)
+    if core.nag_view.visible then command.perform "core:select_dialog_no" end
+    test.ok(ok, err)
+  end)
+end)
+
 test.describe("Terminal busy status", function()
   test.it("reports a shell child while it runs and idle after it exits", function()
     test.skip_if(PLATFORM ~= "Windows", "ConPTY is Windows-specific")

@@ -197,6 +197,48 @@ test.describe("Sidebar title tooltips", function()
   end)
 end)
 
+test.describe("Unloaded Terminals in the Sidebar", function()
+  local function model()
+    return {{row_id=7,id=31,path="C:/P",state="ready",exists=true,window_id=1,terminals={},panes={active=1,visible=1,
+      {id="live",group=1,name="Live",terminal={session="live",state="running",app="pi"}},
+      {id="gone",group=2,name="Gone",terminal={session="gone",state="deferred",app="pi"},
+        agent={state="unloaded",result="idle",app="pi",model="Claude Opus",since=os.time() - 7200}},
+      {id="file",group=3,name="note.md"}}},windows={{id=1,selected_project=1}}}
+  end
+
+  test.it("keep their agent's line and age, and say that they are asleep", function()
+    local agent_icons = require "core.agent_icons"
+    local view, draw_icon, texts = SidebarView(function() end), agent_icons.draw, nil
+    view:set_model(model(), 1)
+    -- Icon images need a window.
+    agent_icons.draw = function() end
+    local ok, err = pcall(function() texts = drawn_texts(view) end)
+    agent_icons.draw = draw_icon
+    test.ok(ok, err)
+    test.ok(find_text(texts, "Asleep"), "The row does not say that it is unloaded: " .. joined(texts))
+    test.ok(find_text(texts, "2h ago"), "The row lost its age: " .. joined(texts))
+    test.ok(find_text(texts, "z"), "The icon has no sleep mark: " .. joined(texts))
+  end)
+
+  test.it("unload from the menu of a running Terminal and of its Project, without selecting them", function()
+    local actions, action = recorder()
+    local view = SidebarView(action)
+    view:set_model(model(), 1)
+    local function tab_menu(id)
+      local _, row = row_index(view, function(row) return row.kind == "tab" and row.tab.id == id end)
+      return view:context_menu(row)
+    end
+    choose(tab_menu("live"), "Unload")
+    test.same(actions[1], {"request", "direct", "C:/P", {action="unload_terminals", pane="live"}})
+    for _, id in ipairs {"gone", "file"} do
+      test.not_ok(menu_labels(tab_menu(id)):find("Unload", 1, true), id .. " offers Unload")
+    end
+    local _, project_row = row_index(view, function(row) return row.kind == "project" end)
+    choose(view:context_menu(project_row), "Unload All Terminals")
+    test.same(actions[2], {"request", "direct", "C:/P", {action="unload_terminals"}})
+  end)
+end)
+
 test.describe("Sidebar list actions", function()
   test.it("copies a Pi Tab's agent address without selecting its Project or Pane", function()
     local actions, action = recorder()
@@ -1501,7 +1543,7 @@ test.describe("Sidebar Snoozes", function()
       test.same(actions[#actions], {"seen", "done"})
       test.equal(attention(view), "asks=blocked")
       -- A question needs an answer, and a file has no result.
-      test.equal(menu_labels(open_menu(view, actions, "asks")), "Snooze|-|Duplicate|Close")
+      test.equal(menu_labels(open_menu(view, actions, "asks")), "Snooze|Unload|-|Duplicate|Close")
       local items = open_menu(view, actions, "init.lua")
       test.equal(menu_labels(items), "Duplicate|Close")
       choose(items, "Duplicate")

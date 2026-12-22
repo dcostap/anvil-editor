@@ -55,7 +55,7 @@ function pending.order(projects, seen, snoozes, window_id)
         local terminal = item.terminal
         if terminal and not item.snoozed then
           local record = records[terminal.session]
-          local agent = record and record.state == "running" and tab.agent(record) or nil
+          local agent = item.agent or record and record.state == "running" and tab.agent(record) or nil
           local snooze = snoozes[terminal.session]
           local attention = tab.attention({terminal = terminal, agent = agent}, seen[terminal.session], snooze)
           local active = (project.selected or selected[project.id]) and index == project.panes.active

@@ -124,7 +124,7 @@ test("the Pi step names work that starts the next turn", (t) => {
   process.env.ANVIL_TERMINAL_AGENT_REPORT = path.join(os.tmpdir(), "anvil-pi-status-test.agent");
   process.stdout.isTTY = true;
   process.stdout.write = (text) => {
-    const found = /\x1b\]7501;state=(\w+):id=step(?::msg=([^\x1b]*))?\x1b\\/.exec(String(text));
+    const found = /\x1b\]7501;state=(\w+):id=step(?::kind=waiting)?(?::msg=([^\x1b]*))?\x1b\\/.exec(String(text));
     if (found) steps.push(found[1] === "clear" ? null : Buffer.from(found[2], "base64").toString("utf8"));
     return true;
   };
@@ -135,10 +135,10 @@ test("the Pi step names work that starts the next turn", (t) => {
   const listeners = [];
   const events = { on: (name, handler) => listeners.push([name, handler]),
     emit: (name, data) => listeners.forEach(([event, handler]) => event === name && handler(data)) };
-  const start = () => {
+  const start = (reason) => {
     const handlers = {};
     require(extension)({ events, on: (event, handler) => { handlers[event] = handler; } });
-    handlers.session_start({ type: "session_start" }, { model: null, sessionManager: { getSessionFile: () => null } });
+    handlers.session_start({ type: "session_start", reason }, { model: null, sessionManager: { getSessionFile: () => null } });
     return (event, data = {}) => handlers[event](data, {});
   };
   let fire = start();
@@ -160,6 +160,17 @@ test("the Pi step names work that starts the next turn", (t) => {
   assert.deepEqual(steps, ["Waiting for the session move", null], "The next session kept the old step");
   events.emit("anvil:agent-waiting", { source: "move-session", waiting: null });
   assert.equal(steps.length, 2, "The ended session still reports");
+
+  // The moved session opens a moment before its first turn. Pi must not look idle in between.
+  steps.length = 0;
+  events.emit("anvil:agent-waiting", { source: "move-session", waiting: "the session move" });
+  fire("session_shutdown");
+  events.emit("anvil:agent-waiting", { source: "move-session", waiting: null });
+  fire = start("resume");
+  fire("agent_start");
+  fire("tool_execution_start", { toolCallId: "2", toolName: "read", args: {} });
+  assert.deepEqual(steps, ["Waiting for the session move", "read"], "The moved session looked idle");
+  fire("agent_end");
 
   // A compaction is work: /compact while Pi is idle, and an automatic compaction inside a run.
   steps.length = 0;

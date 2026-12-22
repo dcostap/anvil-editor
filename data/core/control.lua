@@ -458,6 +458,9 @@ local models_schema = {type = "array", maxItems = 256, items = object({provider 
 local commands_schema = {type = "array", maxItems = 256, items = object({name = string_schema(),
   description = {type = "string", maxLength = 1024}}, {"name"})}
 
+-- What an idle Pi would lose with its process, such as background commands. A Pi from before this report sends none.
+local hold_schema = {type = "array", maxItems = 16, items = string_schema(256)}
+
 function M:exchange(terminal, report)
   check(id, report.instance, "Pi instance")
   assert(type(report.receipts) == "table" and #report.receipts <= 256, "Invalid receipts")
@@ -467,6 +470,7 @@ function M:exchange(terminal, report)
     check(object({transcript = {type = "boolean"}, activity = {type = "boolean"}}), report.capabilities, "capabilities")
   end
   assert(report.transcripts == nil or type(report.transcripts) == "table" and #report.transcripts <= 1, "Invalid transcripts")
+  if report.hold ~= nil then check(hold_schema, report.hold, "hold") end
   if report.models ~= nil then check(models_schema, report.models, "models") end
   if report.commands ~= nil then check(commands_schema, report.commands, "commands") end
   local peer = self.peers[terminal]
@@ -476,7 +480,7 @@ function M:exchange(terminal, report)
     self.peers[terminal] = peer
     core.log_quiet("Control: Pi connected Terminal=%s instance=%s", terminal, report.instance)
   end
-  peer.seen, peer.busy = system.get_time(), report.busy == true
+  peer.seen, peer.busy, peer.hold = system.get_time(), report.busy == true, report.hold
   peer.outcome = (report.outcome == "done" or report.outcome == "error") and report.outcome or nil
   peer.session, peer.model, peer.thinking = report.session, report.model, report.thinking
   peer.activity, peer.capabilities = report.activity, report.capabilities

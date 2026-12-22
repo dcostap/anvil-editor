@@ -28,7 +28,7 @@ test.describe("Snoozed Terminal restore", function()
   end)
 
   for _, reason in ipairs {"deadline", "selection", "removal"} do
-    test.it("keeps an ended shell on disk until " .. reason, function()
+    test.it("keeps an ended shell on disk until its Pane shows after " .. reason, function()
       test.skip_if(PLATFORM ~= "Windows", "ConPTY is Windows-specific")
       local original = ready(terminal.TerminalView {shell = "cmd.exe /D /Q"})
       local state = original:get_state()
@@ -58,6 +58,10 @@ test.describe("Snoozed Terminal restore", function()
         storage.clear("sidebar", "snoozes")
         snoozed.wake(pane)
         test.not_ok(panes.is_snoozed(pane))
+      end
+      if reason ~= "selection" then
+        test.is_nil(restored.session, "a woken Terminal used memory before its Pane showed")
+        panes.focus(pane)
       end
       ready(restored)
       test.equal(restored.session_id, state.session_id)

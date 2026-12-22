@@ -1717,9 +1717,6 @@ function M.wake(list)
   for _, target in ipairs(list) do
     local pane = M.find(target)
     if pane and pane.group.snoozed then
-      for _, view in ipairs(M.views(pane)) do
-        if view.resume_deferred_session then view:resume_deferred_session() end
-      end
       woken[#woken + 1] = pane.id
       if pane.group == M.visible_group_value then pane.group.snoozed = nil
       else hidden[#hidden + 1] = pane end

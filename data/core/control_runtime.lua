@@ -38,6 +38,12 @@ local function write_json(path, value)
   return ok, err
 end
 
+-- The last report of the Pi in the Terminal Session `id`, or nil when none came in the last 10 seconds.
+function M.peer(id)
+  local peer = server and server.control and server.control.peers[id]
+  return peer and system.get_time() - peer.seen < 10 and peer or nil
+end
+
 function M.observe(view)
   if not server or view.machine or not view.session_id or sessions[view.session_id] then return end
   local id = view.session_id

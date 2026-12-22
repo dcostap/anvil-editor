@@ -128,6 +128,37 @@ test.describe("Snoozed Panes", function()
     test.ok(panes.validate())
   end)
 
+  test.it("unloads a Snoozed Pi only after it stays idle, and never while the user looks at it", function()
+    local snoozed_panes = require "core.snoozed_panes"
+    local a, t, awake = file(), terminal("t"), terminal("awake")
+    local blocker, unloaded, now, get_time = nil, {}, 1000, system.get_time
+    for _, pane in ipairs {t, awake} do
+      local view = pane.current_view
+      view.agent_app = "pi"
+      function view:can_unload() return true end
+      function view:unload_blocker() return blocker end
+      function view:unload() unloaded[#unloaded + 1] = self.session_id end
+    end
+    snooze(t)
+    system.get_time = function() return now end
+    local ok, err = pcall(function()
+      local function check(seconds) now = now + seconds; snoozed_panes.unload_idle() end
+      panes.focus(t)
+      check(0); check(3600)
+      test.same(unloaded, {}, "The shown Pi was unloaded")
+      panes.focus(a)
+      check(0); check(snoozed_panes.IDLE - 1)
+      -- A session move looks idle, then works again.
+      blocker = "working"; check(0.5)
+      blocker = nil; check(0.4); check(snoozed_panes.IDLE - 1)
+      test.same(unloaded, {}, "A short idle time between two turns unloaded Pi")
+      check(2)
+      test.same(unloaded, {"t"})
+    end)
+    system.get_time = get_time
+    test.ok(ok, err)
+  end)
+
   test.it("shows a Snoozed Pane on request and keeps it snoozed", function()
     local a, t = file(), terminal("t")
     snooze(t)
