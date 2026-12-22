@@ -1,4 +1,5 @@
 local core = require "core"
+local perf = require "core.perf"
 local common = require "core.common"
 local config = require "core.config"
 local style = require "core.style"
@@ -282,32 +283,10 @@ local function pack(...)
   return { n = select("#", ...), ... }
 end
 
-local function perf_frame_add(key, amount)
-  if not core.perf_frame_stats then return end
-  local perf = package.loaded["core.perf"]
-  if perf and perf.frame_add then perf.frame_add(key, amount or 1) end
-end
-
-local function perf_detail(key, amount)
-  local perf = package.loaded["core.perf"]
-  if perf and perf.add_detail then perf.add_detail(key, amount or 1) end
-end
-
-local function perf_elapsed(key, start_time)
-  if start_time then perf_frame_add(key, (system.get_time() - start_time) * 1000) end
-end
-
-local function perf_scope_begin(name, capture_heap)
-  if not core.perf_draw_scope_active then return nil end
-  local perf = package.loaded["core.perf"]
-  return perf and perf.scope_begin and perf.scope_begin(name, capture_heap) or nil
-end
-
-local function perf_scope_end(token)
-  if not token then return end
-  local perf = package.loaded["core.perf"]
-  if perf and perf.scope_end then perf.scope_end(token) end
-end
+local perf_frame_add = perf.frame_add
+local perf_elapsed = perf.frame_elapsed
+local perf_scope_begin = perf.scope_begin
+local perf_scope_end = perf.scope_end
 
 local function file_open_view_update_begin(view)
   if not core.perf_file_open_tracking_active then return nil end
@@ -2309,7 +2288,7 @@ function TextView:invalidate_line_render(_provider_id, line1, line2, opts)
     self.render_cache_diagnostics.line_invalidations =
       self.render_cache_diagnostics.line_invalidations + #self.buffer.lines
   end
-  perf_detail("textview_line_render_full_invalidation:" .. tostring(_provider_id or "unknown"), 1)
+  perf.add_detail("textview_line_render_full_invalidation:" .. tostring(_provider_id or "unknown"), 1)
   self.__line_render_generation = (self.__line_render_generation or 0) + 1
   self.__line_render_wrap_change = nil
   self.__line_render_cache = nil
@@ -4344,7 +4323,7 @@ function TextView:get_visual_row_metric_cache()
     self.render_cache_diagnostics.metric_signature_changes =
       self.render_cache_diagnostics.metric_signature_changes + 1
     perf_frame_add("textview_visual_metric_signature_changes", 1)
-    perf_detail(
+    perf.add_detail(
       "textview_visual_metric_signature_transition:" ..
       tostring(cache.signature) .. " -> " .. tostring(signature),
       1

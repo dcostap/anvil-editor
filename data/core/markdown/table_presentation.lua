@@ -2,6 +2,7 @@
 -- render fragments for each table row. Source table parsing and edits live
 -- in core.markdown.tables.
 local core = require "core"
+local perf = require "core.perf"
 local common = require "core.common"
 local keymap = require "core.keymap"
 local footnotes = require "core.markdown.footnotes"
@@ -11,11 +12,7 @@ local style = require "core.style"
 
 local table_presentation = {}
 
-local function perf_frame_add(key, amount)
-  if not core.perf_frame_stats then return end
-  local perf = package.loaded["core.perf"]
-  if perf and perf.frame_add then perf.frame_add(key, amount or 1) end
-end
+local perf_frame_add = perf.frame_add
 
 local TABLE_MAX_PRESENTATION_ROWS = markdown_tables.MAX_PRESENTATION_ROWS
 local TABLE_MAX_PRESENTATION_COLUMNS = markdown_tables.MAX_PRESENTATION_COLUMNS

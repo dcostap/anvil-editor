@@ -4,6 +4,7 @@ local command = require "core.command"
 local common = require "core.common"
 local config = require "core.config"
 local core = require "core"
+local perf = require "core.perf"
 local file_context = require "core.file_context"
 local fs = require "core.fs"
 local ime = require "core.ime"
@@ -157,28 +158,10 @@ local function session_colors()
   }
 end
 
-local function perf_scope_begin(name, capture_heap)
-  local perf = package.loaded["core.perf"]
-  return perf and perf.scope_begin and perf.scope_begin(name, capture_heap) or nil
-end
-
-local function perf_scope_end(scope)
-  if not scope then return end
-  local perf = package.loaded["core.perf"]
-  if perf and perf.scope_end then perf.scope_end(scope) end
-end
-
-local function perf_detail(name, amount)
-  local perf = package.loaded["core.perf"]
-  if perf and perf.add_detail then
-    perf.add_detail(name, amount)
-  end
-end
-
-local function perf_is_recording()
-  local perf = package.loaded["core.perf"]
-  return perf and perf.is_recording and perf.is_recording()
-end
+local perf_scope_begin = perf.scope_begin
+local perf_scope_end = perf.scope_end
+local perf_detail = perf.add_detail
+local perf_is_recording = perf.is_recording
 
 local function project_path(mode)
   if mode == "buffer" then

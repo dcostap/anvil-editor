@@ -1,4 +1,5 @@
 local core = require "core"
+local perf = require "core.perf"
 local common = require "core.common"
 local config = require "core.config"
 local style = require "core.style"
@@ -44,20 +45,8 @@ local function file_open_attach_view(view)
   if perf and perf.file_open_attach_view then perf.file_open_attach_view(view) end
 end
 
-local function perf_begin(name)
-  if not core.perf_frame_stats then return end
-  local perf = package.loaded["core.perf"]
-  local scope = core.perf_draw_scope_active and perf and perf.scope_begin(name, true)
-  return system.get_time(), scope
-end
-
-local function perf_end(name, started, scope)
-  if not started then return end
-  local perf = package.loaded["core.perf"]
-  if not perf then return end
-  if scope then perf.scope_end(scope) end
-  perf.frame_add(name .. "_ms", (system.get_time() - started) * 1000)
-end
+local perf_begin = perf.timer_begin
+local perf_end = perf.timer_end
 
 local function invoke_view(view, name, ...)
   local method = view and view[name]

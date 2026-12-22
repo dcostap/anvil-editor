@@ -1,3 +1,4 @@
+local perf = require "core.perf"
 local common = require "core.common"
 local json = require "core.json"
 local image_animation = require "core.image_animation"
@@ -23,11 +24,7 @@ do
   end
 end
 
-local function perf_frame_add(key, amount)
-  if not core.perf_frame_stats then return end
-  local perf = package.loaded["core.perf"]
-  if perf and perf.frame_add then perf.frame_add(key, amount or 1) end
-end
+local perf_frame_add = perf.frame_add
 
 images.default_cache_dir = USERDIR .. PATHSEP .. "cache"
 

@@ -1,4 +1,5 @@
 local core = require "core"
+local perf = require "core.perf"
 local common = require "core.common"
 local config = require "core.config"
 local file_context = require "core.file_context"
@@ -11,7 +12,7 @@ LineWrapping.MAX_SYNC_WRAP_LINES = 128
 
 local views_by_buffer = setmetatable({}, { __mode = "k" })
 local width_providers = {}
-local perf_frame_add
+local perf_frame_add = perf.frame_add
 
 function LineWrapping.register_width_provider(id, fn)
   assert(type(id) == "string" and id ~= "", "line wrapping width provider id must be a non-empty string")
@@ -280,31 +281,13 @@ config.plugins.linewrapping.config_spec = {
   }
 }
 
-perf_frame_add = function(key, amount)
-  if not core.perf_frame_stats then return end
-  local perf = package.loaded["core.perf"]
-  if perf and perf.frame_add then perf.frame_add(key, amount or 1) end
-end
-
-local function perf_detail(key, amount)
-  local perf = package.loaded["core.perf"]
-  if perf and perf.is_recording and perf.is_recording() and perf.add_detail then
-    perf.add_detail(key, amount or 1)
-  end
-end
-
-local function perf_recording()
-  local perf = package.loaded["core.perf"]
-  return perf and perf.is_recording and perf.is_recording() and perf.add_detail
-end
-
+local perf_detail = perf.add_detail
+local perf_recording = perf.is_recording
 local function perf_diagnostics_active()
-  return core.perf_frame_stats ~= nil or not not perf_recording()
+  return perf.active() ~= nil
 end
 
-local function perf_elapsed(key, start_time)
-  if start_time then perf_frame_add(key, (system.get_time() - start_time) * 1000) end
-end
+local perf_elapsed = perf.frame_elapsed
 
 -- Optimization iterator. The render tokenizer is relatively slow, so if
 -- wrapping does not need syntax fonts, expose the whole line as one normal

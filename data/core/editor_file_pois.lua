@@ -1,4 +1,5 @@
 local core = require "core"
+local perf = require "core.perf"
 local Buffer = require "core.buffer"
 local common = require "core.common"
 local fs = require "core.fs"
@@ -17,11 +18,7 @@ local INLINE_SCAN_BYTES = 4096
 local SCAN_BATCH_BYTES = 32768
 local SCAN_SLICE_SECONDS = 0.002
 
-local function perf_add(name, value)
-  if not core.perf_frame_stats then return end
-  local perf = package.loaded["core.perf"]
-  if perf then perf.frame_add(name, value) end
-end
+local perf_add = perf.frame_add
 
 local function normalize_root(path)
   if type(path) ~= "string" or path == "" then return nil end

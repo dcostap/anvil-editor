@@ -75,17 +75,8 @@ local FSView = Widget:extend()
 view_icons.register("fuzzy", view_icons.ui("L"))
 local active_view
 
-function fuzzy_searcher._perf_scope_begin(name, capture_heap)
-  if not core.perf_draw_scope_active then return nil end
-  local perf = package.loaded["core.perf"]
-  return perf and perf.scope_begin and perf.scope_begin(name, capture_heap) or nil
-end
-
-function fuzzy_searcher._perf_scope_end(token)
-  if not token then return end
-  local perf = package.loaded["core.perf"]
-  if perf and perf.scope_end then perf.scope_end(token) end
-end
+fuzzy_searcher._perf_scope_begin = require("core.perf").scope_begin
+fuzzy_searcher._perf_scope_end = require("core.perf").scope_end
 
 function fuzzy_searcher._perf_file_open_begin(path, source)
   local perf = package.loaded["core.perf"]

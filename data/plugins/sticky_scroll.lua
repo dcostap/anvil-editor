@@ -1,5 +1,6 @@
 -- mod-version:3
 local core = require "core"
+local perf = require "core.perf"
 local TextView = require "core.textview"
 local Editor = require "core.editor"
 local style = require "core.style"
@@ -9,17 +10,8 @@ local linewrapping = require "core.linewrapping"
 
 local SS = {}
 
-local function perf_scope_begin(name)
-  if not core.perf_draw_scope_active then return nil end
-  local perf = package.loaded["core.perf"]
-  return perf and perf.scope_begin and perf.scope_begin(name) or nil
-end
-
-local function perf_scope_end(token)
-  if not token then return end
-  local perf = package.loaded["core.perf"]
-  if perf and perf.scope_end then perf.scope_end(token) end
-end
+local perf_scope_begin = perf.scope_begin
+local perf_scope_end = perf.scope_end
 
 local function get_buffer_line_text(buffer, line)
   if buffer.get_utf8_line then return buffer:get_utf8_line(line) end
