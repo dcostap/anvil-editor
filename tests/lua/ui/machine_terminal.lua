@@ -867,7 +867,7 @@ test.describe("Terminal on a Machine", function()
     local report = refresh()
     test.ok(require("core.machine_terminal").listed(hostname), "Session missing from Machine list")
     test.contains(report.held or {}, hostname)
-    local previous = test.not_nil(row(hostname), "The Sidebar hid the Machine session in Pane history")
+    test.is_nil(row(hostname), "The Sidebar listed an idle session in Pane history")
     local reply
     fs.machine:request("terminal.list", { project = context.project }, nil, function(err, result)
       reply = err and {} or result.sessions
@@ -876,7 +876,7 @@ test.describe("Terminal on a Machine", function()
     local ids = {}
     for _, session in ipairs(reply) do ids[#ids + 1] = session.id end
     test.contains(ids, hostname)
-    sidebar:activate_row(previous, false)
+    test.ok(panes.back())
     test.equal(panes.active().current_view.session_id, hostname)
     wait_text(panes.active().current_view, assert(os.getenv("COMPUTERNAME")))
   end)

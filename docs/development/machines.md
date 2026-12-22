@@ -436,7 +436,7 @@ A failed start shows its error in the View. These Terminals cannot move to anoth
 
 The shell's scan reads only this PC's records. So the Project process lists its Machine's sessions (`machine_terminal.sessions`), and its Pane report sends them as `terminals`. Each list waits on the Machine until a change, and the Client sends at most one list each 2 seconds. A server without `terminal.list.wait` answers at once, so it gets a list each 2 seconds. The Sidebar model adds them to the Project's Terminal Sessions, so they show agent status, age groups and attention as local sessions do.
 
-A Dormant Project on a Machine lists none. A visible Terminal Tab takes the place of its session row. A session in Pane history keeps its session row, so selecting another session does not hide it. A Sidebar click restores the existing View or attaches to the listed session.
+A Dormant Project on a Machine lists none. A visible Terminal Tab takes the place of its session row. As in a local Project, a session in Pane history has a row only while it needs the user. A Sidebar click restores the existing View or attaches to the listed session.
 
 Shared layout leaves carry a Pane ID as well as the file path or Terminal Session ID. Workspace save and Reopen Closed Pane keep this ID. Two Panes that show the same file keep their own Views when their order changes. Applying a layout detaches removed Terminal copies. It does not issue another user Close.
 
