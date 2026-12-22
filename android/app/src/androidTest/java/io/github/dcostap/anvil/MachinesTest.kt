@@ -1331,6 +1331,39 @@ class MachinesTest {
         assertEquals(true, address.getString("project").startsWith("anvil-machine://") && address.getString("project").endsWith("/Garden"))
     }
 
+    // The prompt that a Pi extension predicts shows above an empty draft. A tap puts it in the draft and sends nothing.
+    @Test
+    fun offersThePredictedPromptForAnEmptyDraft() = fakeMachine {
+        val suggestion = java.util.concurrent.atomic.AtomicReference("run the tests")
+        val reads = java.util.concurrent.atomic.AtomicInteger()
+        pages["agent_transcript"] = {
+            reads.incrementAndGet()
+            """{"instance":"i1","messages":[],"prompt_suggestion":${JSONObject.quote(suggestion.get())}}"""
+        }
+        openPi()
+        fun offered(text: String) = rule.onAllNodes(hasText(text) and hasSetTextAction().not()).fetchSemanticsNodes().isNotEmpty()
+        rule.waitUntil(10_000) { offered("run the tests") }
+        rule.onNode(hasSetTextAction()).performTextReplacement("roses")
+        rule.waitUntil(5_000) { !offered("run the tests") }
+        rule.onNode(hasSetTextAction()).performTextReplacement("")
+        rule.waitUntil(5_000) { offered("run the tests") }
+        rule.onNodeWithText("run the tests").performClick()
+        rule.onNode(hasSetTextAction()).assert(hasText("run the tests"))
+        rule.waitUntil(5_000) { !offered("run the tests") }
+
+        // The Machine can still give the old suggestion until Pi starts on the message. It does not come back.
+        suggestion.set("commit it")
+        tapSend()
+        val send = request("chat.send")
+        assertEquals("run the tests", params.getString("text"))
+        reply(send, "{}")
+        rule.waitUntil(10_000) { rule.onAllNodes(hasText("Sent")).fetchSemanticsNodes().isNotEmpty() }
+        // The app starts the third read after it has shown the second.
+        val before = reads.get()
+        rule.waitUntil(15_000) { reads.get() >= before + 3 }
+        assertEquals(false, offered("commit it"))
+    }
+
     // A pick keeps the draft after the command.
     @Test
     fun picksPiCommandsFromTheCommandMenu() = fakeMachine {

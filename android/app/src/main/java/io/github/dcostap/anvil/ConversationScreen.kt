@@ -20,6 +20,7 @@ import androidx.compose.foundation.content.hasMediaType
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.luminance
@@ -136,6 +137,8 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
     var failureSeen by chat::failureSeen
     var jobs by remember { mutableStateOf(emptyList<BackgroundCommand>()) }
     var inspecting by remember { mutableStateOf<String?>(null) }
+    // The next prompt that a Pi extension predicts. Without such an extension, it stays empty.
+    var suggestion by remember { mutableStateOf("") }
     val conversation = terminal.id to instance
     val outbox = link.outbox(conversation)
     var revision by remember { mutableIntStateOf(0) }
@@ -212,6 +215,7 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
     LaunchedEffect(online, revision) {
         jobs = emptyList()
         inspecting = null
+        suggestion = ""
         link.awaitDrafts()
         while (online) {
             try {
@@ -229,6 +233,7 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
                 partial = result.optJSONObject("partial_message")?.optString("text").orEmpty()
                 working = result.optBoolean("active_turn")
                 jobs = result.backgroundCommands()
+                suggestion = result.optString("prompt_suggestion")
                 if (jobs.none { it.id == inspecting }) inspecting = null
                 PiContext.from(result.optJSONObject("context"))?.let { now ->
                     if (failureSeen != null && now.errorTime > failureSeen!! && now.error != null) actionError = now.error
@@ -241,7 +246,7 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
                 if (result.has("next_after")) continue
             } catch (e: CancellationException) { throw e }
             catch (e: MachineError) {
-                jobs = emptyList(); inspecting = null
+                jobs = emptyList(); inspecting = null; suggestion = ""
                 // Pi started another conversation in this Terminal. Show the new one.
                 if (e.code != "replaced") readError = problem(e)
                 else {
@@ -535,7 +540,9 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
                     } else "Dismiss" to { actionError = null })
             }
             if (jobs.isNotEmpty()) RunningCommands(jobs, inspecting) { inspecting = it }
-            Composer(field, link.attachments(terminal.id), commands, connecting = connecting,
+            Composer(field, link.attachments(terminal.id), commands,
+                // Pi keeps the old suggestion until it starts on a sent message.
+                suggestion = if (working || outbox.isNotEmpty()) "" else suggestion, connecting = connecting,
                 transcribing = link.transcribing, cancelTranscription = link::cancelTranscription,
                 transcribe = if (online && link.level == "full" && "audio.transcribe" in link.features)
                     { file -> actionError = null; link.transcribe(Swarm.of(context), terminal.id, file) { actionError = it } } else null,
@@ -770,11 +777,11 @@ internal fun BoxScope.Frost(behind: GraphicsLayer, list: LazyListState, dock: Dp
 // The draft and its attachments, then a row with the plus button, Pi's model, its context use and one round button.
 // With text or files, the button sends; the message steers Pi when Pi works. Without them, while Pi works, the button
 // stops Pi. The plus button opens a menu of photos, files and Pi's commands over the keyboard, and the keyboard can
-// paste images. A draft that starts with "/" offers the commands that match it.
+// paste images. A draft that starts with "/" offers the commands that match it. An empty draft offers the suggested prompt.
 // While Pi starts, the user can write and send; the message goes when Pi is ready.
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun Composer(field: TextFieldState, attachments: List<Attachment>, commands: List<PiCommand>, connecting: Boolean, working: Boolean,
+private fun Composer(field: TextFieldState, attachments: List<Attachment>, commands: List<PiCommand>, suggestion: String, connecting: Boolean, working: Boolean,
     transcribing: String?, transcribe: ((Attachment) -> Unit)?, cancelTranscription: () -> Unit,
     stopping: Boolean, canStop: Boolean, canAttach: Boolean, chat: Pair<String, String>, setup: PiSetup?, choose: () -> Unit, context: PiContext?,
     openContext: () -> Unit, paste: (List<Uri>) -> Unit, camera: () -> Unit, photos: () -> Unit, files: () -> Unit, open: (Attachment) -> Unit, remove: (Attachment) -> Unit,
@@ -804,6 +811,10 @@ private fun Composer(field: TextFieldState, attachments: List<Attachment>, comma
                 }
             }
         }
+        if (suggestion.isNotEmpty() && typed.isEmpty() && attachments.isEmpty()) Text(suggestion,
+            Modifier.fillMaxWidth().padding(top = 6.dp).press { field.setTextAndPlaceCursorAtEnd(suggestion) }
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            color = colors.primary, fontSize = 14.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
         val other = attachments.filterNot { it.audio }
         if (other.isNotEmpty()) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
             .padding(start = 12.dp, end = 12.dp, top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

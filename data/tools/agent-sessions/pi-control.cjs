@@ -353,6 +353,12 @@ module.exports = function (pi) {
     }
     return jobs.length ? jobs : undefined;
   }
+  // The next prompt that an optional extension predicts for the user, or undefined.
+  function promptSuggestion() {
+    const request = {};
+    pi.events?.emit?.("prompt-suggestion:read", request);
+    return clean(request.text).slice(0, 300) || undefined;
+  }
   // A message that names a command runs it, as in Pi's editor. Returns false for other text, such as "/etc/hosts".
   // Other commands, such as an extension's, run only in Pi's Terminal. The phone opens its own sheets for the useful ones.
   function runCommand(text) {
@@ -647,6 +653,7 @@ module.exports = function (pi) {
             result = inspect.transcript(ctx, request.options, busy());
             if (request.options?.format === "json" && !request.options.overview) {
               result.context = contextStatus();
+              if (request.options.include_partial && !busy()) result.prompt_suggestion = promptSuggestion();
               if (request.options.include_partial && typeof request.options.background === "string") {
                 result.background = background(request.options.background);
               }

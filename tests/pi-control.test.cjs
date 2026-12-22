@@ -823,6 +823,23 @@ test("Pi runs commands and compactions for the phone, and reports its context an
     job.status = "done";
     assert.equal(await background("finished", job.id), undefined);
 
+    // The phone offers the next prompt that an optional extension predicts, while Pi is idle.
+    const suggestion = async (id, options) => {
+      requests = [{id, options: {format: "json", ...options}}];
+      await until(() => replies.has(id));
+      return replies.get(id).result.prompt_suggestion;
+    };
+    assert.equal(await suggestion("suggest-vanilla", {include_partial: true}), undefined);
+    let predicted = "run the tests\u001b";
+    pi.events.on("prompt-suggestion:read", request => { request.text = predicted; });
+    assert.equal(await suggestion("suggest-live", {include_partial: true}), "run the tests");
+    assert.equal(await suggestion("suggest-history", {}), undefined);
+    idle = false;
+    assert.equal(await suggestion("suggest-busy", {include_partial: true}), undefined);
+    idle = true;
+    predicted = undefined;
+    assert.equal(await suggestion("suggest-gone", {include_partial: true}), undefined);
+
     // The chosen model can do all the work in an earlier extension's session_before_compact handler.
     commands = [{id: "compact-slow", action: "compact", instance: latest.instance, provider: "local", model: "slow"}];
     assert.equal((await receipt("compact-slow")).status, "accepted");
