@@ -10,8 +10,9 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 zig_dir=$(bash scripts/ensure-zig.sh)
 meson subprojects download ghostty
-"$zig_dir/zig" build --build-file subprojects/ghostty/build.zig --cache-dir "$work/zig-cache" --prefix "$work/vt" \
-  -Demit-lib-vt=true -Dsimd=false -Doptimize=ReleaseFast -Dcpu=baseline -j4
+# Ghostty reads the Git tags of the current folder. From here it would read Anvil's release tag and stop.
+(cd subprojects/ghostty && "$zig_dir/zig" build --cache-dir "$work/zig-cache" --prefix "$work/vt" \
+  -Demit-lib-vt=true -Dsimd=false -Doptimize=ReleaseFast -Dcpu=baseline -j4)
 
 build="$work/build"
 meson setup "$build" --prefix=/usr --buildtype=release -Dmachine_only=true \
