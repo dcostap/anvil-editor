@@ -3320,7 +3320,11 @@ local everything = {
   state = "unknown",
   probe_generation = 0,
   search_generation = 0,
-  host = os.getenv("EVERYTHING_HOST") or "localhost",
+  -- A request failed. The next Fuzzy Searcher checks Everything again.
+  retry = false,
+  -- Not "localhost": Windows can resolve it to ::1 first, where Everything may not listen.
+  -- SDL_net tries only the first address.
+  host = os.getenv("EVERYTHING_HOST") or "127.0.0.1",
   port = os.getenv("EVERYTHING_PORT") or "5777",
 }
 
@@ -3339,6 +3343,7 @@ local function probe_everything(view)
     on_done = function(ok, err)
       if gen ~= everything.probe_generation then return end
       everything.state = ok and "available" or "unavailable"
+      everything.retry = not ok
       core.log_quiet("Fuzzy Everything: probe %s%s", ok and "available" or "unavailable", err and (" — " .. tostring(err)) or "")
       if view and active_view == view
           and (view:is_path_search() or view.include_ignored) then
@@ -3801,6 +3806,7 @@ end
 
 function FSView:new(prefix, opts)
   opts = opts or {}
+  if everything.retry then everything.state, everything.retry = "unknown", false end
   FSView.super.new(self, nil, true) -- floating widget; widget lib owns RootPanel routing
   file_context.exclude_content_view(self)
   self.type_name = "plugins.fuzzy_searcher"
@@ -5787,6 +5793,7 @@ function FSView:start_everything_path_search(query, scope, append)
       core.log_quiet("Fuzzy Path Search: Everything %s search failed query_len=%d error=%s status=%s data_type=%s",
         kind, #query, tostring(err), tostring(info and info.status or "unknown"), type(data))
       everything.state = "unavailable"
+      everything.retry = true
       everything.search_generation = everything.search_generation + 1
       self.everything_folder_results = {}
       self.everything_file_results = {}
@@ -9786,6 +9793,7 @@ return {
     everything_state = function() return everything.state end,
     set_everything_state = function(state)
       everything.state = state
+      everything.retry = false
       everything.search_generation = everything.search_generation + 1
     end,
     git_kind_for_file = fuzzy_searcher.git_kind_for_file,

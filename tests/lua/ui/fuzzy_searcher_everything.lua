@@ -23,9 +23,41 @@ test.describe("Fuzzy Searcher Everything search", function()
   end)
 
   test.it("uses the Everything HTTP endpoint shared with the Pi extension", function()
-    local host = os.getenv("EVERYTHING_HOST") or "localhost"
+    local host = os.getenv("EVERYTHING_HOST") or "127.0.0.1"
     local port = os.getenv("EVERYTHING_PORT") or "5777"
     test.equal(helpers.everything_endpoint(), "http://" .. host .. ":" .. port .. "/")
+  end)
+
+  test.it("checks Everything again in the next Fuzzy Searcher after a failure", function()
+    local requests = {}
+    http.get = function(_, params, options)
+      requests[#requests + 1] = { params = params, options = options }
+    end
+    local function reopen()
+      if core.fuzzy_searcher_active_view then core.fuzzy_searcher_active_view:close() end
+      requests = {}
+      fuzzy_searcher.open("@needle")
+      return test.not_nil(core.fuzzy_searcher_active_view)
+    end
+    helpers.set_everything_state("unknown")
+
+    local picker = reopen()
+    requests[1].options.on_done(false, "request timed out")
+    picker:refresh(picker.input:get_text())
+    test.equal(helpers.everything_state(), "unavailable")
+    test.equal(#requests, 1, "one Fuzzy Searcher must not repeat a failed check")
+
+    picker = reopen()
+    test.equal(#requests, 1)
+    requests[1].options.on_done(true, nil, { totalResults = 0, results = {} })
+    picker:refresh(picker.input:get_text())
+    test.equal(requests[2].params.search, "folder: needle")
+
+    requests[2].options.on_done(false, "request timed out")
+    test.equal(helpers.everything_state(), "unavailable")
+    reopen()
+    test.equal(#requests, 1)
+    test.equal(requests[1].params.search, "")
   end)
 
   test.it("asks Everything for Path Search folders by name and path", function()
