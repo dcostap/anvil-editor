@@ -562,7 +562,9 @@ function TerminalView:get_name()
   local title = terminal_title(self)
   if self.host_unavailable then return title end
   if not self.host then return title end
-  return title .. " · Runs on " .. (self.host_client and machine_project.tag(self.host) or "This PC")
+  if self.host_client then return title .. " · Runs on " .. machine_project.tag(self.host) end
+  -- This Pi can reach both PCs.
+  return title .. " · My PC → " .. machine_project.tag(machine_project.parse(self:record_project_path()))
 end
 
 ---@class plugins.terminal.text_capture_view : core.textview
@@ -3740,12 +3742,14 @@ command.add(nil, {
   }),
   ["terminal:open_pi"] = command.palette(function()
     local context = command.get_invocation_context() or {}
+    local host = fs.machine and machine_project.pi_host(machine_project.current)
     return M.open {
       pane = context.source_pane,
       placement = context.placement or "current",
       direction = context.direction,
       focus = true,
-      cwd = start_directory("project"),
+      cwd = not host and start_directory("project") or nil,
+      host = host,
       pi = true,
       reason = "terminal-open-pi",
     } ~= nil
@@ -3803,37 +3807,6 @@ end, {
     core.log_quiet("Terminal text capture closed: accepted=%s", tostring(closed))
     return closed
   end,
-})
-
--- A Project on another Machine that dialed this PC can run Pi here. Pi keeps this PC's tools and works on the
--- Project's Machine through Device Tools.
-function M.dialed_this_pc()
-  local machine = fs.machine and machine_project.parse(machine_project.current)
-  if machine and system.get_file_info(USERDIR .. PATHSEP .. "machine" .. PATHSEP .. "reverse"
-      .. PATHSEP .. machine .. ".json") then
-    local host = machine_project.own_id()
-    return machine_project.valid_id(host), host
-  end
-  return false
-end
-
-command.add(M.dialed_this_pc, {
-  ["terminal:open_pi_on_this_pc"] = command.palette(function(host)
-    local context = command.get_invocation_context() or {}
-    return M.open {
-      pane = context.source_pane,
-      placement = context.placement or "current",
-      direction = context.direction,
-      focus = true,
-      host = host,
-      pi = true,
-      reason = "terminal-open-pi-on-this-pc",
-    } ~= nil
-  end, {
-    keywords = { "agent", "shell", "view", "machine" },
-    supports_placement = true,
-    opens_view = true,
-  }),
 })
 
 -- A Project on this PC can run Pi on a Machine that has its Work Permission. Pi keeps that Machine's tools and works

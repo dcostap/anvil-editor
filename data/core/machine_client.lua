@@ -138,18 +138,24 @@ end
 -- A failure does not try again, because each wrong code counts as an attempt.
 -- The pairing uses TLS and pins the Machine's certificate. It trusts the certificate that it sees first, so a
 -- device in the middle at the moment of pairing could take its place. An invite prevents that: with `options.invite`,
--- `code` is its secret, `options.pin` the only certificate to accept, and `options.directory` the record's folder.
+-- `code` is its secret, `options.pin` the start of the only fingerprint to accept, and `options.directory` the
+-- record's folder.
 function MachineClient.pair(host, port, code, name, on_done, options)
   options = options or {}
   core.add_thread(function()
     local function done(...) core.try(on_done, ...) end
     local deadline = system.get_time() + CONNECT_TIMEOUT
-    local socket, err, code_name = open_socket(host, port, deadline, function() return false end, options.pin or "")
+    local socket, err, code_name = open_socket(host, port, deadline, function() return false end, "")
     if not socket then return done({code = code_name or "offline", message = err}) end
     local pin = socket:get_peer_fingerprint()
     if not pin then
       socket:close()
       return done({code = "offline", message = "The Machine sent no TLS certificate"})
+    end
+    -- Check before the secret leaves this PC.
+    if options.pin and pin:sub(1, #options.pin) ~= options.pin then
+      socket:close()
+      return done({code = "wrong_certificate", message = "Another PC answered at the address of the invite."})
     end
     local decoder, reply = machine.decoder()
     socket:write(machine.frame("request", 1, json.encode({method = "hello",

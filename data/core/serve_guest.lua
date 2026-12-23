@@ -84,7 +84,8 @@ function M.new(ctx)
       door, door_port = listener, port
     end
     local function answer()
-      local secret = net.random_token()
+      -- 96 random bits keep the invite short. It works one time and for one hour.
+      local secret = net.random_token():sub(1, 24)
       invite = {hash = machine.content_version(secret), expires = system.get_time() + INVITE_SECONDS}
       log("Machine server made an invite")
       reply(client, id, {result = {host = route.host, port = route.port, pin = server.tls:fingerprint(),
@@ -161,13 +162,14 @@ function M.new(ctx)
   ----------------------------------------------------------------------------------------------------------------
   -- The other PC
 
-  -- `guest.accept {host, port, pin, secret}` accepts an invite. It gives the helper Full control of this PC until
+  -- `guest.accept {host, port, pin, secret}` accepts an invite. `pin` is the start of the
+  -- certificate's fingerprint, at least 96 bits. It gives the helper Full control of this PC until
   -- the grant ends. The connection takes only the invite's certificate, so the secret reaches only the helper.
   local function accept_invite(client, id, params)
     if not owner_only(client, id) then return end
     if type(params.host) ~= "string" or params.host == "" or type(params.port) ~= "number"
         or type(params.secret) ~= "string" or type(params.pin) ~= "string"
-        or #params.pin ~= 64 or not params.pin:match("^%x+$") then
+        or #params.pin < 24 or #params.pin > 64 or not params.pin:match("^%x+$") then
       return fail(client, id, "invalid_request", "The invite is not complete")
     end
     local name = os.getenv("COMPUTERNAME") or os.getenv("HOSTNAME") or "Guest"

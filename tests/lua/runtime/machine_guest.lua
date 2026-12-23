@@ -97,6 +97,7 @@ test.describe("Machine guest", function()
     test.is_nil(err, err and err.message)
     test.equal(bytes, "Guest copy\n")
     test.equal(pc.level, "full")
+    test.equal(read_json(context.relay_file).guest, true)
 
     -- The other PC's own credentials open no service of the helper.
     local guest = context.client(context.record)
@@ -255,9 +256,14 @@ test.describe("Machine guest", function()
     local made = invite(context)
     local good = made.pin
     made.pin = string.rep("0", 64)
-    test.equal((call(context.guest_owner, "guest.accept", made)).code, "offline")
+    test.equal((call(context.guest_owner, "guest.accept", made)).code, "wrong_certificate")
     -- The secret did not leave the PC, so the invite still works.
-    made.pin = good
+    -- An invite carries only the start of the certificate's fingerprint, but never less than 96 bits.
+    made.pin = good:sub(1, 22)
+    test.equal((call(context.guest_owner, "guest.accept", made)).code, "invalid_request")
+    made.pin = good:sub(1, 24)
     test.is_nil(call(context.guest_owner, "guest.accept", made))
+    -- The saved record pins the whole certificate.
+    test.equal(read_json(context.record).pin, good)
   end)
 end)

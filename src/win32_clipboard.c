@@ -1,5 +1,6 @@
 #include "win32_clipboard.h"
 
+#include <stdlib.h>
 #include <windows.h>
 
 bool win32_clipboard_set_text(const char *text) {
@@ -34,4 +35,30 @@ bool win32_clipboard_set_text(const char *text) {
   if (owner) DestroyWindow(owner);
   if (!ok) GlobalFree(memory); /* The clipboard owns the memory only after SetClipboardData succeeds. */
   return ok;
+}
+
+char *win32_clipboard_get_text(size_t max) {
+  if (!IsClipboardFormatAvailable(CF_UNICODETEXT)) return NULL;
+  bool opened = false;
+  for (int attempt = 0; attempt < 5 && !(opened = OpenClipboard(NULL)); attempt++) Sleep(10);
+  if (!opened) return NULL;
+  char *text = NULL;
+  HGLOBAL memory = GetClipboardData(CF_UNICODETEXT);
+  const WCHAR *wide = memory ? GlobalLock(memory) : NULL;
+  if (wide) {
+    /* The memory can be larger than the text, and another program can leave out the final zero. */
+    size_t size = GlobalSize(memory) / sizeof(WCHAR), length = 0;
+    while (length < size && length <= max && wide[length]) length++;
+    if (length <= max) {
+      int bytes = length ? WideCharToMultiByte(CP_UTF8, 0, wide, (int)length, NULL, 0, NULL, NULL) : 0;
+      text = malloc((size_t)bytes + 1);
+      if (text) {
+        if (bytes) WideCharToMultiByte(CP_UTF8, 0, wide, (int)length, text, bytes, NULL, NULL);
+        text[bytes] = 0;
+      }
+    }
+    GlobalUnlock(memory);
+  }
+  CloseClipboard();
+  return text;
 }

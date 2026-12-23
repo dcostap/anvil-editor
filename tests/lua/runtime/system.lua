@@ -167,6 +167,13 @@ test.describe("system", function()
     test.equal(system.get_clipboard_data("application/x-anvil-missing-clipboard-test"), nil)
   end)
 
+  test.test("reads only a short clipboard text for workers", function()
+    test.skip_if(PLATFORM ~= "Windows", "Windows only")
+    local text = system.read_clipboard_text(0)
+    test.ok(text == nil or text == "")
+    test.error(function() system.read_clipboard_text(-1) end)
+  end)
+
   test.test("supports basic window helpers on a temporary window", function()
     local window = renwindow.create("system-test-window", 96, 72)
     test.not_nil(window)

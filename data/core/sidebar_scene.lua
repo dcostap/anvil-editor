@@ -112,6 +112,7 @@ function Scene:new(mode)
     self.sidebar:edit("select_to_previous_char")
   end
   if mode == "unload" then
+    self.sidebar:set_helper("PC-035")
     -- The Project without Tabs asks to unload.
     self.sidebar:on_focus(true)
     while self.sidebar:get_cursor().project.id ~= 7 do self.sidebar:on_key_pressed("down") end

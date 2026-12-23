@@ -2757,6 +2757,7 @@ function core.on_event(type, ...)
     end
   elseif type == "focusgained" then
     record_input_window_focus(true, "focusgained", true)
+    require("core.machine_invite").offer()
     core.log_quiet(
       "Focus diagnostics: received focusgained event active=%s window_has_focus=%s",
       tostring(core.active_view), tostring(core.window and system.window_has_focus(core.window))

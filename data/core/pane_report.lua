@@ -18,6 +18,7 @@ local SUSPENDED_INTERVAL = 1
 
 local sent, built_at
 local closed = {}
+local wakes
 
 -- The registry scan can still list a Terminal after its Project writes the Close marker.
 -- Keep the latest changes, up to the number of sessions the scan can list for one Project.
@@ -58,6 +59,7 @@ function pane_report.build()
   end
   if #held > 0 then report.held = held end
   if #closed > 0 then report.closed = closed end
+  report.wakes = wakes
   local history = pane_history.entries()
   if #history > 0 then report.history = {table.unpack(history)} end
   if fs.machine then report.terminals = require("core.machine_terminal").sessions(fs.machine, fs.roots[1]) end
@@ -100,8 +102,14 @@ function pane_report.publish(suspended, force)
   if system.set_project_panes(text) then sent = text end
 end
 
+-- Makes the Sidebar look at its files again. The shell drops a report that did not change, so this one counts.
+function pane_report.wake_sidebar()
+  wakes = (wakes or 0) + 1
+  pane_report.publish()
+end
+
 function pane_report.reset_for_tests()
-  sent, built_at = nil, nil
+  sent, built_at, wakes = nil, nil, nil
   closed = {}
 end
 

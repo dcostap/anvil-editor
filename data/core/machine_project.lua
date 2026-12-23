@@ -112,6 +112,19 @@ function machine_project.use(key)
   return path
 end
 
+-- This PC's Machine ID when the Project `key` is on a guest's PC, or nil. A guest's PC has no Pi of the user, so New Pi
+-- runs Pi here. Pi keeps this PC's tools and works on the guest's PC through Device Tools.
+function machine_project.pi_host(key)
+  local machine = machine_project.parse(key)
+  if not machine then return end
+  local file = io.open(USERDIR .. PATHSEP .. "machine" .. PATHSEP .. "reverse" .. PATHSEP .. machine .. ".json", "rb")
+  if not file then return end
+  local ok, found = pcall(require("core.json").decode, file:read("*a") or "")
+  file:close()
+  local own = ok and type(found) == "table" and found.guest == true and machine_project.own_id()
+  return machine_project.valid_id(own) and own or nil
+end
+
 -- The folder on this PC where a shell starts for the Project `key` on another Machine. The sessions of one Project
 -- share it. The Project's files are not there: Pi reaches them with Device Tools.
 function machine_project.work_folder(key)

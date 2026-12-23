@@ -121,18 +121,20 @@ end
 function SidebarView:metrics()
   local font = style.font
   local m = self.metrics_cache
-  if m and m.font == font and m.scale == SCALE then return m end
+  if m and m.font == font and m.scale == SCALE and m.helper == self.helper then return m end
   local h = font:get_height()
   local pad = 8 * SCALE
   local badge = math.floor(h + 3 * SCALE + 0.5)
   -- The shell drags the Window from a caption strip as tall as the Project's Title Bar, also over the Sidebar.
   local caption = math.max(h + 14 * SCALE, 32 * SCALE)
-  m = {font = font, scale = SCALE,
+  -- While another person's PC controls this one, a notice takes the first line below the caption strip.
+  local notice = self.helper and math.floor(h + 12 * SCALE + 0.5) or 0
+  m = {font = font, scale = SCALE, helper = self.helper, notice = notice, notice_y = caption + 2 * SCALE,
     pad = pad,
     gap = 16 * SCALE,
     -- The space above each loaded Project after the first.
     project_gap = 18 * SCALE,
-    search_y = caption + 2 * SCALE,
+    search_y = caption + 2 * SCALE + (notice > 0 and notice + 8 * SCALE or 0),
     search = math.floor(h + 12 * SCALE + 0.5),
     group = h + 16 * SCALE,
     project = h + 16 * SCALE,
@@ -349,15 +351,9 @@ function SidebarView:context_menu(row)
         args = {self, project.path, "terminal:open_at_project_root"}}
       items[#items + 1] = {label = "New Pi", icon = icons.pi, command = "sidebar:perform",
         args = {self, project.path, "terminal:open_pi"}}
-      -- A Project on another Machine that dialed this PC can run Pi here. A Project on this PC can run Pi on each
-      -- Machine that has its Work Permission.
+      -- A Project on this PC can run Pi on each Machine that has its Work Permission.
       local machine_project = require "core.machine_project"
-      local machine = machine_project.parse(project.path)
-      if machine and system.get_file_info(USERDIR .. PATHSEP .. "machine" .. PATHSEP .. "reverse" .. PATHSEP
-          .. machine .. ".json") then
-        items[#items + 1] = {label = "New Pi on This PC", icon = icons.pi, command = "sidebar:perform",
-          args = {self, project.path, "terminal:open_pi_on_this_pc"}}
-      elseif not machine and not project.scratch then
+      if not machine_project.parse(project.path) and not project.scratch then
         for _, work in ipairs(machine_project.work_machines()) do
           items[#items + 1] = {label = "New Pi on " .. work.name, icon = icons.pi, command = "sidebar:perform",
             args = {self, project.path, "terminal:open_pi_on_machine", false, work.machine}}
@@ -1331,8 +1327,26 @@ function SidebarView:search_offset(x)
   return self:field():offset_at(style.font, x - self:search_box() + self.search_scroll)
 end
 
+-- Sets the name of the PC that controls this one, or nil. Returns true when it changed.
+function SidebarView:set_helper(name)
+  if name == self.helper then return false end
+  self.helper = name
+  self:clamp_scroll()
+  return true
+end
+
+function SidebarView:in_notice(x, y)
+  local m = self:metrics()
+  return self.helper ~= nil and x >= m.pad and x < self.width - m.pad and y >= m.notice_y and y < m.notice_y + m.notice
+end
+
 function SidebarView:on_mouse_pressed(button, x, y)
   if button ~= "left" and button ~= "right" and button ~= "middle" then return end
+  if self:in_notice(x, y) then
+    local project = button == "left" and self:selected_project()
+    if project then self.action("request", "select", project.path, {action = "perform", command = "machine:invites"}) end
+    return
+  end
   self.focus_pending = nil
   self.unload_ask = nil
   if self:in_search(x, y) then
@@ -1565,7 +1579,7 @@ function SidebarView:pointer_cursor()
   if self.drag or self.reorder or self.scroll_drag or not self.hover_x then return "arrow" end
   if self.selecting or self:in_search(self.hover_x, self.hover_y) then return "ibeam" end
   if self.press then return "hand" end
-  if self.pill_hover then return "hand" end
+  if self.pill_hover or self:in_notice(self.hover_x, self.hover_y) then return "hand" end
   if self:scrollbar_at(self.hover_x, self.hover_y) then return "arrow" end
   return self.hover and "hand" or "arrow"
 end
@@ -2934,6 +2948,17 @@ function SidebarView:draw_card(width, height, now)
   renderer.set_clip_rect(0, 0, width, height)
 end
 
+function SidebarView:draw_notice()
+  if not self.helper then return end
+  local m = self:metrics()
+  local x, y, w, h = m.pad, m.notice_y, self.width - 2 * m.pad, m.notice
+  renderer.draw_rounded_rect(x, y, w, h, m.radius, style.sidebar_selection)
+  dot(x + 12 * SCALE, y + h / 2, 3.5 * SCALE, style.error)
+  renderer.set_clip_rect(x, y, w - 6 * SCALE, h)
+  text(self.helper .. " controls this PC", x + 22 * SCALE, y + math.floor((h - style.font:get_height()) / 2), style.text)
+  renderer.set_clip_rect(0, 0, self.width, self.view_h)
+end
+
 -- The search field shows only while a query is typed. It grows in and fades as it opens, and keeps the last query
 -- while it closes. The hours field for a Snooze shows in its place.
 function SidebarView:draw_search(width, height)
@@ -3032,6 +3057,7 @@ function SidebarView:draw(width, height)
   renderer.draw_rect(0, 0, width, height,
     system.is_surface_transparent() and style.wallpaper_surface(style.background2) or style.background2)
   renderer.draw_rect(width - math.max(1, SCALE), 0, math.max(1, SCALE), height, style.divider)
+  self:draw_notice()
   self:draw_search(width, height)
   local top, main_bottom = self:shown_list_top(), self:main_bottom(self.shown.bottom_h)
   local bottom_top = self:bottom_area(self.shown.bottom_h)

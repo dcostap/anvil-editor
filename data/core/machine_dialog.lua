@@ -17,6 +17,7 @@ local TextField = require "core.ui.text_field"
 local StatusDot = require "core.ui.status_dot"
 local MachineClient = require "core.machine_client"
 local access = require "core.machine_access"
+local invites = require "core.machine_invite"
 
 local MachineDialog = Dialog:extend()
 
@@ -59,22 +60,10 @@ local function parse_address(text)
   if text:match("^[^%s:/]+$") then return text, DEFAULT_PORT end
 end
 
--- An invite as text for a chat message. `parse_invite` returns its parts, or nil. A chat app can break the line.
-local function format_invite(made)
-  return string.format("anvil-invite:%s:%d/%s/%s", made.host, made.port, made.pin, made.secret)
-end
-
-local function parse_invite(text)
-  local host, port, pin, secret = text:gsub("%s", ""):match("anvil%-invite:([%w%.%-]+):(%d+)/(%x+)/(%x+)$")
-  port = tonumber(port)
-  if not port or port < 1 or port > 65535 or #pin ~= 64 then return end
-  return { host = host, port = port, pin = pin, secret = secret }
-end
-
--- The PC name in a tailnet host name. An address stays whole.
-local function helper_name(host)
-  if host:match("^[%d%.]+$") then return host end
-  return host:match("^[^%.]+"):upper()
+-- An absolute path that the user typed, or nil. File Explorer copies a path with quotes.
+local function typed_folder(text)
+  text = text:match('^%s*"?(.-)"?%s*$')
+  if text:match("^%a:[/\\]") or text:match("^[/\\]") then return text end
 end
 
 local function machine_label(record)
@@ -247,25 +236,35 @@ function MachineDialog:new()
   }
   self.project_list = List { row_height = row_h, max_rows = 8, draw_row = function(project, x, y, w, h)
     local font, pad = ui.font(), ui.metrics().pad_x
-    local name = ui.fit_text(font, project.scratch and "Scratch" or common.basename(project.path), w - 2 * pad)
+    local name = ui.fit_text(font, project.folder and "Open folder" or project.scratch and "Scratch"
+      or common.basename(project.path), w - 2 * pad)
     common.draw_text(font, style.dialog_text, name, "left", x + pad, y, w - 2 * pad, h)
     local remaining = w - 3 * pad - font:get_width(name)
     if remaining > 0 then
       local small = ui.role_font("description")
-      common.draw_text(small, style.dialog_text_muted, ui.fit_text(small, common.dirname(project.path) or "", remaining),
+      common.draw_text(small, style.dialog_text_muted, ui.fit_text(small, project.folder and project.path or common.dirname(project.path) or "", remaining),
         "right", x + w - pad - remaining, y, remaining, h)
     end
   end, on_activate = function() self:select_project() end }
-  self.project_filter = TextField { placeholder = "Find a Project", on_change = function(query)
+  self.project_status = layout.Text { visible = false }
+  self.project_status.color = style.dialog_danger
+  self.project_filter = TextField { placeholder = "Find a Project or type a folder path", on_change = function(query)
     local rows = {}
+    self:set_folder_error(nil)
+    local folder = self.browsing and self.browsing.full and typed_folder(query)
+    if folder then query = folder end
     for _, project in ipairs(self.browsing and self.browsing.rows or {}) do
       if query == "" or common.fuzzy_match(project.path, query, true) then rows[#rows + 1] = project end
     end
+    for _, project in ipairs(rows) do
+      if folder and common.path_equals(project.path, folder) then folder = nil break end
+    end
+    if folder then rows[#rows + 1] = { path = folder, folder = true } end
     self.project_list.empty = "No matching Projects"
     self.project_list:set_rows(rows)
     self.select_button.enabled = #rows > 0
   end }
-  self.project_group = layout.Group { title = "Projects", self.project_filter, self.project_list }
+  self.project_group = layout.Group { title = "Projects", self.project_filter, self.project_list, self.project_status }
   self.select_button = Button { label = "Open Project", kind = "primary", on_click = function() self:select_project() end }
   self.projects_page = layout.Column { self.project_group, layout.Row {
     Button { label = "Back", on_click = function() self:show_page("others") end }, layout.Spacer {grow=1}, self.select_button } }
@@ -359,7 +358,7 @@ function MachineDialog:update_buttons()
   self.copy_invite_button.visible = left > 0 and self.invite ~= nil
   self.cancel_invite_button.visible = left > 0
   self.funnel_button.visible = self.funnel_url ~= nil
-  local found = parse_invite(self.invite_field:get_text())
+  local found = invites.parse(self.invite_field:get_text())
   self.allow_button.enabled = ready and found ~= nil and not self.accepting
   self.sessions_group.visible = #self.session_list.rows > 0
   self.end_button.enabled = ready and self.session_list:selected_row() ~= nil
@@ -544,7 +543,7 @@ function MachineDialog:make_invite()
       self.make_error, self.funnel_url = err.message or err.code, err.url
       self.invite, self.invite_left = nil, nil
     else
-      self.invite = { text = format_invite(made), made = system.get_time() }
+      self.invite = { text = invites.format(made), made = system.get_time() }
       self.invite_left = system.get_time() + made.expires_in
       system.set_clipboard(self.invite.text)
     end
@@ -563,7 +562,7 @@ function MachineDialog:cancel_invite()
 end
 
 function MachineDialog:accept_invite()
-  local found = parse_invite(self.invite_field:get_text())
+  local found = invites.parse(self.invite_field:get_text())
   if not (found and self.allow_button.enabled) then return false end
   self.accepting, self.invite_error = true, nil
   self.owner:request("guest.accept", found, nil, function(err)
@@ -573,6 +572,8 @@ function MachineDialog:accept_invite()
       self.invite_error = err.code == "unauthorized" and "This invite was used or has ended. Ask for a new one."
         or err.message or err.code
     else
+      -- The Sidebar shows who controls this PC.
+      require("core.pane_report").wake_sidebar()
       self.invite_field:set_text("")
       if self.is_open and self.page == "invites" then self:focus(self.session_list) end
     end
@@ -606,7 +607,7 @@ function MachineDialog:update_invites(left, found)
   self.invite_status.color = color
   local question = self.accepting and "Connecting…" or self.invite_error
     or found and string.format("Let %s control this PC? It can run commands and change any file that you can. "
-      .. "What it reads can go to its AI provider.", helper_name(found.host))
+      .. "What it reads can go to its AI provider.", invites.helper_name(found.host))
   self.invite_question.visible = question ~= nil and question ~= false
   self.invite_question:set_text(question or "")
   self.invite_question.color = self.invite_error and not self.accepting and style.dialog_danger or nil
@@ -647,6 +648,7 @@ function MachineDialog:open_project()
   self.project_group.title:set_text("Projects @ " .. machine_label(record))
   self.project_filter:set_text("")
   self.project_filter.visible = false
+  self:set_folder_error(nil)
   self.project_list.empty = "Loading Projects…"
   self.project_list:set_rows({})
   self.select_button.enabled = false
@@ -660,7 +662,8 @@ function MachineDialog:open_project()
     end
     self.project_list.empty = err and (err.message or err.code) or "No Projects on this Machine"
     request.rows = rows
-    self.project_filter.visible = #rows > 1
+    request.full = not err and client.level == "full"
+    self.project_filter.visible = #rows > 1 or request.full
     self.project_list:set_rows(rows)
     self.select_button.enabled = #rows > 0
   end)
@@ -671,9 +674,34 @@ function MachineDialog:select_project()
   local project = self.project_list:selected_row()
   if not (self.browsing and project) then return false end
   if not system.is_hosted_surface() then return core.error("A Project on a Machine opens only in the Anvil shell") end
+  if project.folder then return self:open_folder(project.path) end
   local key = machine_project.key(self.browsing.machine, project.path)
   if not core.open_project_in_same_window(key) then core.error("Cannot open %s", project.path); return false end
   self:close()
+  return true
+end
+
+function MachineDialog:set_folder_error(message)
+  self.folder_error = message
+  self.project_status.visible = message ~= nil
+  self.project_status:set_text(message or "")
+  core.redraw = true
+end
+
+-- Adds a folder of the Machine to its Projects and opens it. A folder that the Machine refuses keeps the Dialog open.
+function MachineDialog:open_folder(path)
+  local request = self.browsing
+  self.select_button.enabled = false
+  self.clients[request.machine]:request("projects.add", { path = path }, nil, function(err, result)
+    if not self.owner or self.browsing ~= request then return end
+    self.select_button.enabled = true
+    if err then return self:set_folder_error(err.message or err.code) end
+    if core.open_project_in_same_window(machine_project.key(request.machine, result.path)) then
+      self:close()
+    else
+      self:set_folder_error("Cannot open " .. result.path)
+    end
+  end)
   return true
 end
 
@@ -792,7 +820,7 @@ function MachineDialog:draw_session(device, x, y, w, h)
   local text = device.work and "Controls this PC" or "You control it"
   local text_w = font:get_width(text)
   common.draw_text(font, style.dialog_text_muted, text, "right", x + w - pad - text_w, y, text_w, h)
-  draw_name(device.work and helper_name(tostring(device.name)) or tostring(device.name), text_w, x, y, w, h)
+  draw_name(device.work and invites.helper_name(tostring(device.name)) or tostring(device.name), text_w, x, y, w, h)
 end
 
 function MachineDialog:draw_device(device, x, y, w, h)
@@ -915,8 +943,8 @@ end
 local M = { Dialog = MachineDialog }
 
 ---Open the Dialog at the pairing form, the paired list, the invites, or the Projects of a known Machine.
----`invite` makes an invite at once. `accept` takes an invite from the clipboard into its field.
----@param options? { pair: boolean?, browse: boolean?, machine: string?, invite: boolean?, accept: boolean? }
+---`invite` makes an invite at once. `accept` takes an invite from `text` or the clipboard into its field.
+---@param options? { pair: boolean?, browse: boolean?, machine: string?, invites: boolean?, invite: boolean?, accept: boolean?, text: string? }
 function M.open(options)
   options = options or {}
   local open = require("core.ui.dialog").current()
@@ -924,10 +952,11 @@ function M.open(options)
   if options.pair then instance:show_page("pair") end
   if options.browse then instance:show_page("others") end
   if options.accept then
-    local text = system.get_clipboard()
-    if type(text) == "string" and parse_invite(text) then instance.invite_field:set_text((text:gsub("%s", ""))) end
+    local text = options.text or system.get_clipboard()
+    local found = type(text) == "string" and invites.parse(text)
+    if found then instance.invite_field:set_text(invites.format(found)) end
   end
-  if options.invite or options.accept then instance:show_page("invites") end
+  if options.invites or options.invite or options.accept then instance:show_page("invites") end
   local focus = options.accept and instance.invite_field or instance:page_focus()
   instance:open(focus)
   instance:focus(focus)

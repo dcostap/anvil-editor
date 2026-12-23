@@ -39,6 +39,17 @@ test.describe("Pane report", function()
     return assert(load("return " .. reports[#reports], "=Pane report", "t", {}))()
   end
 
+  test.it("wakes the Sidebar with a report that differs each time", function()
+    pane_report.publish()
+    pane_report.publish()
+    test.equal(#reports, 1)
+    pane_report.wake_sidebar()
+    pane_report.wake_sidebar()
+    test.equal(#reports, 3)
+    test.not_equal(reports[2], reports[1])
+    test.not_equal(reports[3], reports[2])
+  end)
+
   test.it("reports Tabs in Pane order with their groups, the active Pane, and the visible group", function()
     local one = panes.create { factory = factory("one.lua") }
     panes.split(one, "right", { factory = factory("two.lua") })

@@ -1,8 +1,10 @@
+local core = require "core"
 local command = require "core.command"
 local common = require "core.common"
 local dialog = require "core.ui.dialog"
 local MachineClient = require "core.machine_client"
 local access = require "core.machine_access"
+local invites = require "core.machine_invite"
 local machine_server = dofile("tests/fixtures/machine_server.lua")
 local test = require "core.test"
 
@@ -252,12 +254,11 @@ test.describe("Machines Dialog", function()
     access.run = function(_, on_done) on_done(nil, "missing") end
     local open = open_dialog("machine:control_another_pc")
     wait_until(function() return context.clipboard ~= nil end, "The invite is not on the clipboard")
-    local host, port, pin, secret = context.clipboard:match("^anvil%-invite:([^:]+):(%d+)/(%x+)/(%x+)$")
-    test.not_nil(host, context.clipboard)
+    local found = test.not_nil(invites.parse(context.clipboard), context.clipboard)
     wait_until(function() return open.copy_invite_button.visible end, "The invite does not show")
 
     local other, discovery = other_pc(context, "guest")
-    test.is_nil((call(other, "guest.accept", { host = host, port = tonumber(port), pin = pin, secret = secret })))
+    test.is_nil((call(other, "guest.accept", found)))
     wait_until(function()
       return open.session_list.rows[1] and open.session_list.rows[1].machine == discovery.machine
     end, "The other PC does not show")
@@ -299,9 +300,9 @@ test.describe("Machines Dialog", function()
     access.run = function(_, on_done) on_done(nil, "missing") end
     local helper = other_pc(context, "helper")
     local _, made = call(helper, "guest.invite", {})
-    local text = string.format("anvil-invite:%s:%d/%s/%s", made.host, made.port, made.pin, made.secret)
+    local text = invites.format(made)
     -- A chat app can add spaces and line breaks. The command takes the invite from the clipboard.
-    system.get_clipboard = function() return "  " .. text:sub(1, 60) .. "\n" .. text:sub(61) .. "\n" end
+    system.get_clipboard = function() return "  " .. text:sub(1, 30) .. "\n" .. text:sub(31) .. "\n" end
     local open = open_dialog("machine:paste_invite")
     test.ok(open.allow_button.enabled)
     test.ok(open.invite_question.visible)
@@ -329,6 +330,83 @@ test.describe("Machines Dialog", function()
     test.not_ok(open.allow_button.enabled)
     test.not_ok(open.invite_question.visible)
     helper:close()
+  end)
+
+  test.it("asks about an invite on the clipboard without a command, one time and never about its own", function(context)
+    access.run = function(_, on_done) on_done(nil, "missing") end
+    local helper = other_pc(context, "helper")
+    local _, made = call(helper, "guest.invite", {})
+    local _, own = call(context.owner, "guest.invite", {})
+    local clipboard, scratch = "", true
+    local read, is_scratch = invites.read_clipboard, core.is_scratch_project
+    invites.read_clipboard = function(on_text) on_text(clipboard) end
+    core.is_scratch_project = function() return scratch end
+    system.is_hosted_surface = function() return true end
+    local ok, err = pcall(function()
+      for _, text in ipairs({ "", "hello", "anvil: the editor", invites.format(own) }) do
+        clipboard = text
+        invites.offer()
+        test.is_nil(dialog.current(), "It asked about: " .. text)
+      end
+      clipboard = invites.format(made)
+      -- A Project with work in it does not read the clipboard.
+      scratch = false
+      invites.offer()
+      test.is_nil(dialog.current())
+      scratch = true
+      invites.offer()
+      local open = test.not_nil(dialog.current(), "It did not ask about the invite")
+      wait_until(function() return open.allow_button.enabled end, "The invite cannot be allowed")
+      test.ok(open.invite_question.visible)
+      test.equal(#open.session_list.rows, 0)
+      open:close()
+      invites.offer()
+      test.is_nil(dialog.current(), "It asked two times")
+    end)
+    invites.read_clipboard, core.is_scratch_project = read, is_scratch
+    helper:close()
+    test.ok(ok, err)
+  end)
+
+  test.it("opens a typed folder of another PC as a Project", function(context)
+    access.run = function(_, on_done) on_done(nil, "missing") end
+    local user = context.project .. PATHSEP .. "folders"
+    local folder = context.project .. PATHSEP .. "not a project yet"
+    test.ok(common.mkdirp(user))
+    test.ok(common.mkdirp(folder))
+    local discovery
+    context.other, discovery = machine_server.start(user, {})
+    local other = MachineClient.new(machine_server.discovery_path(user))
+    local _, pairing = call(other, "pairing.start", { level = "full" })
+    local paired
+    MachineClient.pair("127.0.0.1", discovery.port, pairing.code, "Desk", function(err) paired = err or true end)
+    wait_until(function() return paired ~= nil end, "The pairing did not end")
+    test.equal(paired, true)
+    local open = open_dialog("machine:manage")
+    wait_until(function() return open.open_button.enabled end, "The PC is not online")
+    open.open_button:activate()
+    -- A new Anvil has no Projects, so only a typed path can open a folder.
+    wait_until(function() return open.project_filter.visible end, "No folder field")
+    test.equal(#open.project_list.rows, 0)
+    local opened
+    system.is_hosted_surface = function() return true end
+    system.select_project = function(key) opened = key; return true end
+    -- A folder that does not exist gives an error and keeps the Dialog open.
+    type_into(open, open.project_filter, folder .. "-missing")
+    test.equal(#open.project_list.rows, 1)
+    open:confirm()
+    wait_until(function() return open.folder_error ~= nil end, "A missing folder gave no error")
+    test.is_nil(opened)
+    -- File Explorer copies a path with quotes.
+    open.project_filter:select_all()
+    type_into(open, open.project_filter, '"' .. folder .. '"')
+    test.is_nil(open.folder_error)
+    open:confirm()
+    wait_until(function() return opened ~= nil end, "The folder did not open")
+    local machine, path = require("core.machine_project").parse(opened)
+    test.equal(machine, discovery.machine)
+    test.ok(common.path_equals(path, folder))
+    other:close()
   end)
 
   test.it("offers the Tailscale page when Funnel is off", function(context)

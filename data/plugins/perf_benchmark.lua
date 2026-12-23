@@ -1478,7 +1478,7 @@ local function scenario_is_ready()
     })
     if benchmark.scenario == "machines-dialog-invites" then
       open.session_list:set_rows({ { id = "c", name = "PEDRO-PC", level = "guest", temporary = true } })
-      open.invite_field:set_text("anvil-invite:pc-035.tailf9fe20.ts.net:443/" .. string.rep("ab", 32) .. "/" .. string.rep("cd", 32))
+      open.invite_field:set_text("anvil:pc-035.tailf9fe20.ts.net/" .. string.rep("q6", 16))
       open.update_invites = function(self, _, found) getmetatable(self).update_invites(self, 3571.5, found) end
       open.invite, open.invite_left = { text = "", made = 0 }, system.get_time() + 3571.5
     end

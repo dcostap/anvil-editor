@@ -1886,6 +1886,20 @@ static int f_get_clipboard(lua_State *L) {
 }
 
 
+#ifdef _WIN32
+// The clipboard's text when it has at most `max` UTF-16 units, or nil. Workers call it.
+static int f_read_clipboard_text(lua_State *L) {
+  lua_Integer max = luaL_checkinteger(L, 1);
+  luaL_argcheck(L, max >= 0 && max <= 1 << 20, 1, "out of range");
+  char *text = win32_clipboard_get_text((size_t)max);
+  if (!text) return 0;
+  lua_pushstring(L, text);
+  free(text);
+  return 1;
+}
+#endif
+
+
 // Returns true when the clipboard has the text.
 static int f_set_clipboard(lua_State *L) {
   const char *text = luaL_checkstring(L, 1);
@@ -3446,6 +3460,9 @@ static const luaL_Reg lib[] = {
 #ifndef ANVIL_HEADLESS
   { "get_clipboard",         f_get_clipboard         },
   { "set_clipboard",         f_set_clipboard         },
+#ifdef _WIN32
+  { "read_clipboard_text",   f_read_clipboard_text   },
+#endif
   { "set_clipboard_image",   f_set_clipboard_image   },
   { "get_clipboard_data",    f_get_clipboard_data    },
   { "get_primary_selection", f_get_primary_selection },

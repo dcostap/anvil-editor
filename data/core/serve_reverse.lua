@@ -259,10 +259,11 @@ function M.new(ctx)
   ----------------------------------------------------------------------------------------------------------------
   -- The Pi Machine
 
+  -- `guest` marks the PC of an accepted invite.
   local function publish(id)
     require("core.common").mkdirp(relay_directory())
     return pcall(ctx.write_file, relay_path(id), json.encode {version = 1, machine = id,
-      name = machines[id].name, port = server.port, token = server.token, relay = id})
+      name = machines[id].name, guest = machines[id].guest, port = server.port, token = server.token, relay = id})
   end
 
   -- `reverse.offer {device, token}` turns a paired device's connection into a link. The server logs in to the other
@@ -335,6 +336,7 @@ function M.new(ctx)
     end
     local entry = machines[hello.machine] or {idle = {}, count = 0}
     entry.name = client.name or ("Machine " .. hello.machine:sub(1, 8))
+    entry.guest = device.level == "guest" or nil
     if entry.count == 0 then
       machines[hello.machine] = entry
       local published, err = publish(hello.machine)

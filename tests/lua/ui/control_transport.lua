@@ -367,7 +367,7 @@ test.describe("Anvil Project routing", function()
     assert(ok, err)
   end)
 
-  -- New Pi on This PC: the Terminal's Project is the key of a Project on another Machine, and its Pi runs here.
+  -- New Pi for a guest: the Terminal's Project is the key of a Project on another Machine, and its Pi runs here.
   test.it("keeps the agent operations of a Pi on this PC for a Project on another Machine here", function()
     local common = require "core.common"
     local projects = require "core.machine_project"

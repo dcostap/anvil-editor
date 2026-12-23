@@ -36,6 +36,42 @@ test.describe("Pi Machine picker", function()
   end)
 end)
 
+test.describe("New Pi", function()
+  test.it("runs here for a guest's PC, and on the Machine for the user's own PC", function()
+    local projects, command, json = require "core.machine_project", require "core.command", require "core.json"
+    local machine, own = string.rep("ab", 16), string.rep("cd", 16)
+    local directory = USERDIR .. PATHSEP .. "machine" .. PATHSEP .. "reverse"
+    local path = directory .. PATHSEP .. machine .. ".json"
+    test.ok(common.mkdirp(directory))
+    local function dialed(guest)
+      local file = assert(io.open(path, "wb"))
+      file:write(json.encode {version = 1, machine = machine, name = "Other", guest = guest})
+      file:close()
+    end
+    local open, current, own_id, client = terminal.open, projects.current, projects.own_id, fs.machine
+    local launched
+    terminal.open = function(options) launched = options; return true end
+    projects.own_id = function() return own end
+    projects.current, fs.machine = projects.key(machine, "C:\\notes"), {}
+    local ok, err = pcall(function()
+      dialed(true)
+      test.ok(command.perform("terminal:open_pi"))
+      test.equal(launched.host, own)
+      test.ok(launched.pi)
+      test.is_nil(launched.cwd)
+      dialed(nil)
+      test.ok(command.perform("terminal:open_pi"))
+      test.is_nil(launched.host)
+      os.remove(path)
+      test.ok(command.perform("terminal:open_pi"))
+      test.is_nil(launched.host)
+    end)
+    terminal.open, projects.current, projects.own_id, fs.machine = open, current, own_id, client
+    os.remove(path)
+    assert(ok, err)
+  end)
+end)
+
 -- Seam: Terminal Views in a Project process that uses a Machine. The Machine has its own user folder, so its
 -- Terminal hosts write their records there, not in this process's user folder.
 test.describe("Terminal on a Machine", function()
@@ -1030,7 +1066,7 @@ test.describe("Terminal on a Machine", function()
     test.equal(view:get_state().session_id, view.session_id)
   end)
 
-  -- New Pi on This PC: the Project is on another Machine, and the shell runs here in a work folder.
+  -- New Pi for a guest: the Project is on another PC, and the shell runs here in a work folder.
   test.it("does not replace an unavailable saved host with the Project Machine", function(context)
     local host = string.rep("c", 32)
     local view = terminal.from_state({host = host, cwd = context.project}, nil, "workspace")
@@ -1095,7 +1131,7 @@ test.describe("Terminal on a Machine", function()
       test.equal(local_project(id), key, "This PC's record must name the Project key")
       test.is_nil(machine_record(context, id), "The Machine has a record of this PC's session")
       test.not_ok(text_of(view):find("ANVIL_ECHO_READY:project", 1, true), "The shell started in the Project's folder")
-      test.ok(view:get_name():find("Runs on This PC", 1, true), view:get_name())
+      test.ok(view:get_name():find("My PC \u{2192} ", 1, true), view:get_name())
       test.ok(view:move_refusal(), "The View can move to another Project")
 
       -- A localhost link belongs to this PC's shell, not the Project's Machine.

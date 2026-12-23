@@ -2,6 +2,9 @@
 local core = require "core"
 local saved_event = core.on_event
 local surfaces, current = {}, nil
+-- The PC that controls this one, and the time of the next look.
+local HELPER_SECONDS = 2
+local helper, helper_check = nil, 0
 -- The surface whose Context Menu is open. One menu is open at a time.
 local menu_surface
 local SidebarView, context_menu
@@ -650,6 +653,7 @@ function core.on_event(name, ...)
   elseif name == "projectsidebarchanged" then
     core.project_sidebar_request = nil
     current.query_needed = true
+    helper_check = 0
   elseif name == "projectsidebar" then saved_event(name, ...)
   elseif name == "focusgained" or name == "focuslost" then
     keymap.modkeys = {}
@@ -758,6 +762,7 @@ function core.run_step()
     elseif event[1] == "projectsidebarchanged" and not native_id then
       for _, surface in pairs(surfaces) do surface.request, surface.query_needed = nil, true end
       core.project_sidebar_request = nil
+      helper_check = 0
     elseif event[1] == "panerequest" then
       core.on_event(table.unpack(event, 1, event.n))
     elseif activate(id) or event[1] == "quit" or event[1] == "shelllost" then
@@ -771,8 +776,13 @@ function core.run_step()
     return false
   end
   local pending, spin_at = false, nil
+  -- A Project reports when its user accepts an invite, which wakes the Sidebar. While the access lasts, look for its end.
+  if system.get_time() >= helper_check then
+    helper, helper_check = require("core.machine_invite").active_helper(), system.get_time() + HELPER_SECONDS
+  end
   for id, surface in pairs(surfaces) do
     if activate(id) then
+      if surface.view:set_helper(helper) then core.redraw = true end
       local visible, now = system.window_should_render(core.window), system.get_time()
       if core.project_sidebar_request and now - core.project_sidebar_request.started >= 5 then
         core.project_sidebar_request = nil
@@ -834,6 +844,7 @@ function core.run_step()
   for _, time in pairs(snoozes) do
     if time > now then minute = math.min(minute, time - now) end
   end
+  if helper then minute = math.min(minute, HELPER_SECONDS) end
   journal_snooze_changes()
   if pending then system.wait_event(.01)
   elseif spin_at then system.wait_event(math.max(0, math.min(minute, spin_at - system.get_time())))

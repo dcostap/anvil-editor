@@ -23,8 +23,8 @@ A vanilla Pi gets the same Device Tools. The owner's extensions need no change. 
 
 ### Commands
 
-- **New Pi** keeps its meaning: the Project's Machine is the Pi Machine.
-- **New Pi on X** runs Pi on the selected Machine with Device Tools for this Project. X can be this PC: **New Pi on This PC**. See [Commands](#commands-1) for availability.
+- **New Pi** runs Pi on the Project's Machine. On a Guest it runs Pi on this PC. See [Guests](development/machines.md#guests).
+- **New Pi on X** runs Pi on the selected Machine with Device Tools for this Project. See [Commands](#commands-1) for availability.
 - Without such a Machine, the menu and the Command Palette show no **New Pi on** command.
 - Anvil remembers no default and detects no Pi or login. If Pi on X fails to start, the Pane shows Pi's own error.
 - On the laptop, run `terminal:open_pi_on_machine` from the Command Palette or a key binding to choose the Pi Machine. The picker opens even for one Machine. Cancel it to start nothing. The Sidebar also offers **New Pi on X** for each eligible Machine. Selecting a named item starts Pi there without a second prompt.
@@ -35,7 +35,7 @@ The Project is a normal local Project. Terminals in it run on the laptop. The Pi
 
 ### On the main PC
 
-The Sidebar shows **notes @ Laptop**, as for any Project on another Machine. The File Tree, search and Buffers use the laptop's files. Terminals in this Project run on the laptop, except a Pi from **New Pi on This PC**. The same Pi session shows as a Pane with **Runs on Main PC**.
+The Sidebar shows **notes @ Laptop**, as for any Project on another Machine. The File Tree, search and Buffers use the laptop's files. Terminals in this Project run on the laptop, except the Pi. The same Pi session shows as a Pane with **My PC → Laptop**.
 
 ### When the Project's Machine goes offline
 
@@ -151,14 +151,14 @@ The main PC serves Terminals only for its own Projects today (`project_root` in 
 
 | Project | Command | Shown when | Start |
 |---|---|---|---|
-| **notes @ Laptop**, on the main PC | **New Pi on This PC** (step 3) | The laptop dialed this PC | A local start with the key. The View's host is this PC. |
+| **notes @ Laptop**, on the main PC | **New Pi** (step 3) | The laptop is a Guest | A local start with the key. The View's host is this PC. |
 | Local, on the laptop | **New Pi on Main PC** (step 4), one Sidebar item for each such Machine, with its name | The laptop has a Full record for the main PC and gave it a Work Permission | `pi.start` on the main PC. The View's host is the main PC. |
 
-**New Pi** keeps its meaning: Pi on the Project's Machine. **New Pi on This PC** is the one exception to the rule that a Project on a Machine runs its Terminals there. A Project on one Machine with Pi on a third Machine is out of scope.
+For the user's own Machines, **New Pi** runs Pi on the Project's Machine. A Guest is the one exception to the rule that a Project on a Machine runs its Terminals there. A Project on one Machine with Pi on a third Machine is out of scope.
 
 ### Badge, close and end
 
-- A Terminal View whose host is not the Project's Machine shows **Runs on X**, with the host's name, on every PC. The Project row already names the Project's Machine. Step 3 adds it, because a shell on the main PC can stay in the Pane after Pi exits.
+- A Terminal View whose host is not the Project's Machine shows **Runs on X**, with the host's name. On the host itself it shows **My PC → X**, with the name of the Project's Machine. The Project row already names the Project's Machine. Step 3 adds it, because a shell on the main PC can stay in the Pane after Pi exits.
 - Close and end follow the normal Terminal rules. A close detaches while other Clients show the session, and the last close ends the shell.
 - When Pi exits, its shell on the Pi Machine stays in the Pane. In this plan Pi keeps all its tools on the Pi Machine, so that shell gives no new access.
 
@@ -192,6 +192,6 @@ The main PC serves Terminals only for its own Projects today (`project_root` in 
 
 1. **Reverse Dial.** The main PC opens **notes @ Laptop** as a Project on another Machine. Include the token test and the "same PC" audit. This step is useful without Pi.
 2. **Design note:** [Sessions and Panes](#sessions-and-panes).
-3. **Pi on the main PC for notes @ Laptop.** **New Pi on This PC**, the Terminal View's host and its shell operations, the key in every Terminal path, the work folder, the layout rule, the move rule, local agent routing, the badge, the laptop's `exec` operation and the Device Tools. Test with two Windows PCs that hold different files at the same path. Each Device Tool must act on the laptop, and the main PC's file must not change.
+3. **Pi on the main PC for notes @ Laptop.** **New Pi** for a Guest, the Terminal View's host and its shell operations, the key in every Terminal path, the work folder, the layout rule, the move rule, local agent routing, the badge, the laptop's `exec` operation and the Device Tools. Test with two Windows PCs that hold different files at the same path. Each Device Tool must act on the laptop, and the main PC's file must not change.
 4. **New Pi on Main PC on the laptop.** `pi.start`, the Terminal service rules for Machine keys, a laptop View whose host is the main PC, and Agent Addresses with their host.
 5. **Editor operations** routed to the laptop's Anvil, so Pi can split Panes there.
