@@ -127,13 +127,17 @@ internal fun MachineLink.child(folder: String, name: String) = folder.trimEnd('/
 
 internal fun fileName(path: String) = path.substringAfterLast('/').substringAfterLast('\\')
 
-// A path that a text names, which the Machine found with `files.locate`. `text` is the path as written.
+// A path that a text names, which the Machine found with `files.locate`. `text` is the path as written, or the path
+// that a Markdown link names (see `linkedPath`).
 class FileLink(val text: String, val path: String, val entry: FileEntry)
 
 // The paths in `text` that exist in the Machine's Projects. A relative path is in `root`. The Machine finds them with
-// the rule of desktop Terminal text, so the phone and the desktop link the same paths.
+// the rule of desktop Terminal text, so the phone and the desktop link the same paths. That rule reads no Markdown, so
+// the paths of Markdown links go first, each quoted on its own line.
 internal suspend fun MachineLink.locate(root: String, text: String): List<FileLink> {
-    val reply = call("files.locate", JSONObject().put("root", root).put("text", fitRequest(text)))
+    val linked = withContext(Dispatchers.Default) { linkedPaths(text) }
+    val asked = (linked.map { "\"$it\"" } + text).joinToString("\n")
+    val reply = call("files.locate", JSONObject().put("root", root).put("text", fitRequest(asked)))
     val list = JSONArray(reply.bytes.toString(Charsets.UTF_8))
     return (0 until list.length()).map { list.getJSONObject(it) }.map {
         val path = it.getString("path")

@@ -22,6 +22,20 @@ class FileLinksTest {
     }
 
     @Test
+    fun readsThePathOfALinkDestination() {
+        assertEquals("C:/p/day rain.jpg", linkedPath("<C:/p/day rain.jpg>"))
+        assertEquals("C:/p/día 1.c", linkedPath("file:///C:/p/d%C3%ADa%201.c#L12-L14"))
+        assertEquals("/home/a/c++.md", linkedPath("file:///home/a/c++.md"))
+        assertEquals("C:\\p\\main.c", linkedPath("C:\\p\\main.c:42:7"))
+        assertEquals("100% done.md", linkedPath("100% done.md"))
+    }
+
+    @Test
+    fun leavesTheLabelOfAnotherLink() {
+        assertEquals(emptyList<Any>(), linkRanges("See main.c", listOf(link("main.c")), listOf(4 until 10)))
+    }
+
+    @Test
     fun keepsALineNumberWithItsPath() {
         assertEquals(listOf("notes.md:3", "notes.md"), shown("See notes.md:3 and notes.md", "notes.md", "notes.md:3"))
     }

@@ -18,6 +18,7 @@
 enum {
   KIND_BOLD = 7, KIND_ITALIC, KIND_STRIKE, KIND_CODE, KIND_LINK, KIND_WIKILINK, KIND_HIGHLIGHT, KIND_TAG,
   KIND_CODE_BLOCK, KIND_QUOTE, KIND_LIST_MARKER, KIND_TASK_DONE, KIND_SYNTAX, KIND_TABLE, KIND_MARKER,
+  KIND_TARGET, /* The destination of its owner, a link. */
 };
 
 typedef struct Spans {
@@ -178,12 +179,12 @@ static void add_link(Scan *scan, TSNode node, const char *text_type) {
   uint32_t count = ts_node_named_child_count(node);
   for (uint32_t i = 0; i < count; i++) {
     TSNode child = ts_node_named_child(node, i);
+    if (is_type(child, "link_destination")) push_node(scan, KIND_TARGET, child, element);
     if (!is_type(child, text_type)) continue;
     push_span(&scan->spans, KIND_MARKER, start, ts_node_start_byte(child), element);
     push_span(&scan->spans, KIND_MARKER, ts_node_end_byte(child), end, element);
     /* The destination and the title are not text, so they hold no tags. */
     push_exclusion(&scan->exclusions, ts_node_end_byte(child), end);
-    return;
   }
 }
 
@@ -211,6 +212,7 @@ static void walk_inline(Scan *scan, TSNode node, int parent_kind, int parent) {
     if (end - start >= 2 && scan->source[start] == '<') {
       push_span(&scan->spans, KIND_MARKER, start, start + 1, element);
       push_span(&scan->spans, KIND_MARKER, end - 1, end, element);
+      if (is_type(node, "uri_autolink")) push_span(&scan->spans, KIND_TARGET, start + 1, end - 1, element);
     }
     return;
   }

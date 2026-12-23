@@ -34,6 +34,8 @@ class MarkdownSpan(val kind: Int, val start: Int, val end: Int, val owner: Int) 
         const val SYNTAX = 19
         const val TABLE = 20
         const val MARKER = 21
+        // The destination of the link at index `owner`.
+        const val TARGET = 22
     }
 }
 

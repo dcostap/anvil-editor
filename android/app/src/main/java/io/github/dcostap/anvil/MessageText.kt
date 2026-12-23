@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.net.URLDecoder
 
 // Markdown from Pi, rendered for reading. Syntax markers do not show, list items get bullets and a hanging indent,
 // fenced code shows in a box with a copy button, and tables show as tables. Notes keep Live Preview instead, because
@@ -189,8 +190,44 @@ internal fun speechText(text: String): String {
     }.joinToString("\n\n").trim()
 }
 
+// The annotation of a link's label. Its item is the web address or the `linkedPath` that the link names.
+private const val TARGET = "target"
+private const val MAX_STYLED = 100_000
+private val WEB = Regex("^(https?://|mailto:)", RegexOption.IGNORE_CASE)
+private val LINE_SUFFIX = Regex("""(#L\d+.*|(:\d+){1,2})$""")
+
+// The path that a Markdown link's destination names, without its line, such as "C:/a b.c" for "file:///C:/a%20b.c#L3".
+internal fun linkedPath(destination: String): String {
+    var path = destination.removeSurrounding("<", ">").replace(LINE_SUFFIX, "")
+    if (path.startsWith("file://", ignoreCase = true)) {
+        path = path.substring(7)
+        if (path.getOrNull(0) == '/' && path.getOrNull(2) == ':') path = path.substring(1)
+    }
+    // A name can hold a percent sign that is not an escape.
+    return try { URLDecoder.decode(path.replace("+", "%2B"), "UTF-8") } catch (_: IllegalArgumentException) { path }
+}
+
+// The paths that the Markdown links of `text` name.
+internal fun linkedPaths(text: String): List<String> {
+    if ("](" !in text) return emptyList()
+    return messageParts(text).flatMap { part ->
+        when (part) {
+            is Part.Text -> listOf(part.text)
+            is Part.Table -> part.header + part.rows.flatten()
+            else -> emptyList()
+        }
+    }.filter { "](" in it && it.length <= MAX_STYLED }.flatMap { source ->
+        MarkdownStyles.spans(source).filter { it.kind == MarkdownSpan.TARGET }.map { source.substring(it.start, it.end) }
+    }.filter { !WEB.containsMatchIn(it.removePrefix("<")) }.map(::linkedPath).filter { it.isNotBlank() && '"' !in it }.distinct()
+}
+
+private fun linkStyles(colors: ColorScheme) =
+    TextLinkStyles(SpanStyle(color = colors.primary, textDecoration = TextDecoration.Underline))
+
+// A web link opens in the browser. `withFileLinks` links the files. Another link has no link colour, because a tap
+// would do nothing.
 fun renderMarkdown(text: String, colors: ColorScheme): AnnotatedString {
-    val spans = if (text.length <= 100_000) MarkdownStyles.spans(text) else emptyList()
+    val spans = if (text.length <= MAX_STYLED) MarkdownStyles.spans(text) else emptyList()
     val drop = BooleanArray(text.length)
     val bullet = BooleanArray(text.length)
     for (span in spans) when (span.kind) {
@@ -215,7 +252,6 @@ fun renderMarkdown(text: String, colors: ColorScheme): AnnotatedString {
         MarkdownSpan.STRIKE to SpanStyle(textDecoration = TextDecoration.LineThrough),
         MarkdownSpan.CODE to code,
         MarkdownSpan.CODE_BLOCK to code,
-        MarkdownSpan.LINK to SpanStyle(color = colors.primary),
         MarkdownSpan.WIKILINK to SpanStyle(color = colors.primary),
         MarkdownSpan.TAG to SpanStyle(color = colors.primary),
         MarkdownSpan.HIGHLIGHT to SpanStyle(background = HighlightBackground),
@@ -231,15 +267,29 @@ fun renderMarkdown(text: String, colors: ColorScheme): AnnotatedString {
                 else styles[span.kind] ?: continue
             if (at[span.end] > at[span.start]) addStyle(style, at[span.start], at[span.end])
         }
+        for (span in spans) {
+            if (span.kind != MarkdownSpan.TARGET) continue
+            val label = spans.getOrNull(span.owner) ?: continue
+            val start = at[label.start]
+            val end = at[label.end]
+            if (end <= start) continue
+            val target = text.substring(span.start, span.end).removeSurrounding("<", ">")
+            val web = WEB.containsMatchIn(target)
+            addStringAnnotation(TARGET, if (web) target else linkedPath(target), start, end)
+            if (web) addLink(LinkAnnotation.Url(target, linkStyles(colors)), start, end)
+        }
     }
 }
 
 // File locations arrive after the text. Reuse its Markdown styles and only rebuild paragraphs containing a link.
 private fun AnnotatedString.withFileLinks(colors: ColorScheme, links: List<FileLink>, open: (FileLink) -> Unit): AnnotatedString {
     if (links.isEmpty()) return this
-    val ranges = linkRanges(text, links)
+    // A label links to its own target, not to a file that the label's text names.
+    val labels = getStringAnnotations(TARGET, 0, length)
+    val ranges = labels.mapNotNull { label -> links.find { it.text == label.item }?.let { it to (label.start until label.end) } } +
+        linkRanges(text, links, labels.map { it.start until it.end })
     if (ranges.isEmpty()) return this
-    val link = TextLinkStyles(SpanStyle(color = colors.primary, textDecoration = TextDecoration.Underline))
+    val link = linkStyles(colors)
     return buildAnnotatedString {
         append(this@withFileLinks)
         for ((found, range) in ranges) {
@@ -252,8 +302,8 @@ private fun AnnotatedString.withFileLinks(colors: ColorScheme, links: List<FileL
 // inside "data.cpp". A period after a link can end a sentence.
 private fun Char.inPath() = isLetterOrDigit() || this in "_-/\\"
 
-// Where each link shows in `text`. A longer path wins over a shorter one that it holds.
-fun linkRanges(text: String, links: List<FileLink>): List<kotlin.Pair<FileLink, IntRange>> {
+// Where each link shows in `text`, outside the `taken` ranges. A longer path wins over a shorter one that it holds.
+fun linkRanges(text: String, links: List<FileLink>, taken: List<IntRange> = emptyList()): List<kotlin.Pair<FileLink, IntRange>> {
     val found = mutableListOf<kotlin.Pair<FileLink, IntRange>>()
     for (link in links.sortedByDescending { it.text.length }) {
         if (link.text.isEmpty()) continue
@@ -265,7 +315,8 @@ fun linkRanges(text: String, links: List<FileLink>): List<kotlin.Pair<FileLink, 
             val free = (before == null || !before.inPath() && before != '.') &&
                 (after == null || !after.inPath() && (after != '.' || text.getOrNull(end + 1)?.inPath() != true))
             val range = at until end
-            if (free && found.none { (_, taken) -> range.first <= taken.last && taken.first <= range.last }) found += link to range
+            fun overlaps(other: IntRange) = range.first <= other.last && other.first <= range.last
+            if (free && taken.none(::overlaps) && found.none { overlaps(it.second) }) found += link to range
             at = text.indexOf(link.text, end)
         }
     }

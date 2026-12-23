@@ -319,6 +319,42 @@ class MachinesTest {
         rule.waitUntil(10_000) { rule.activityRule.scenario.state != androidx.lifecycle.Lifecycle.State.RESUMED }
     }
 
+    // A Markdown link shows only its label. A tap opens the menu of the file that its target names.
+    @Test
+    fun opensTheMenuOfALinkedFile() = fakeMachine {
+        val path = "C:/Garden/out/day rain.jpg"
+        repeated["files.locate"] = "{\"count\":1}"
+        // As the Machine does, find the target only as a quoted path, not inside the Markdown.
+        pages["files.locate"] = { params ->
+            if ("\"$path\"" !in params.optString("text").lines()) "[]"
+            else "[{\"text\":\"$path\",\"path\":\"C:\\\\Garden\\\\out\\\\day rain.jpg\",\"type\":\"file\",\"size\":4}]"
+        }
+        openPi("[{\"id\":\"m1\",\"role\":\"assistant\",\"text\":\"- [Daytime rain](C:/Garden/out/day%20rain.jpg)\"}]",
+            "\"terminal.list\",\"files.locate\"")
+        rule.waitUntil(20_000) { rule.onAllNodes(hasText("Daytime rain")).fetchSemanticsNodes().isNotEmpty() }
+        rule.waitUntil(10_000) {
+            rule.onNodeWithText("Daytime rain").performClick()
+            rule.onAllNodes(hasText("Open With")).fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    // A web link opens in the browser, also from a Machine without `files.locate`.
+    @Test
+    fun opensAWebLink() = fakeMachine {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val browser = instrumentation.addMonitor(android.content.IntentFilter(android.content.Intent.ACTION_VIEW).apply {
+            addDataScheme("https")
+            addCategory(android.content.Intent.CATEGORY_BROWSABLE)
+        }, android.app.Instrumentation.ActivityResult(0, null), true)
+        try {
+            openPi("[{\"id\":\"m1\",\"role\":\"assistant\",\"text\":\"[Rose care](https://example.com/roses)\"}]")
+            rule.waitUntil(20_000) { rule.onAllNodes(hasText("Rose care")).fetchSemanticsNodes().isNotEmpty() }
+            rule.waitForIdle()
+            rule.onNodeWithText("Rose care").performClick()
+            rule.waitUntil(5_000) { browser.hits == 1 }
+        } finally { instrumentation.removeMonitor(browser) }
+    }
+
     // A Machine with `files.read.range` streams a file: the other app opens at once and reads the parts that it needs.
     @Test
     fun streamsAFileToTheAppThatOpensIt() = fakeMachine {

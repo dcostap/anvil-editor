@@ -45,6 +45,7 @@ class MarkdownStylesTest {
         assertEquals(listOf("año nuevo"), shown(MarkdownSpan.WIKILINK))
         assertEquals(listOf("enlace"), shown(MarkdownSpan.LINK))
         assertEquals(listOf("luz"), shown(MarkdownSpan.HIGHLIGHT))
+        assertEquals(listOf("https://a.es/#x"), texts(MarkdownSpan.TARGET))
         // The link's `#x` is not a tag.
         assertEquals(listOf("#idea"), texts(MarkdownSpan.TAG))
         assertEquals(listOf("> cita"), texts(MarkdownSpan.QUOTE))
