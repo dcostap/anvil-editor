@@ -232,10 +232,15 @@ bool anvil_terminal_disk_snapshot_prepare(uint8_t **bytes, size_t *length, Ghost
   size_t continuation = ANVIL_TERMINAL_CONTINUATION_LIMIT;
   ok = ok && ghostty_terminal_set(copy, GHOSTTY_TERMINAL_OPT_CONTINUATION_MAX_BYTES, &continuation) == GHOSTTY_SUCCESS;
   if (ok && *length > ANVIL_TERMINAL_DISK_SNAPSHOT_LIMIT) {
+    /* Images are not history, so the trim below cannot remove them. Keep the newest ones in half of the space: the
+       text is worth more. */
+    uint64_t images = ANVIL_TERMINAL_DISK_SNAPSHOT_LIMIT / 2;
+    GhosttyResult limited = ghostty_terminal_set(copy, GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_STORAGE_LIMIT, &images);
+    if (limited != GHOSTTY_SUCCESS && limited != GHOSTTY_UNSUPPORTED) ok = false;
     size_t budget = 0;
-    ok = ghostty_terminal_get(copy, GHOSTTY_TERMINAL_DATA_SCROLLBACK_MAX_BYTES, &budget) == GHOSTTY_SUCCESS;
+    ok = ok && ghostty_terminal_get(copy, GHOSTTY_TERMINAL_DATA_SCROLLBACK_MAX_BYTES, &budget) == GHOSTTY_SUCCESS;
     uint8_t *trimmed = NULL; size_t count = 0;
-    for (budget /= 2; ok; budget /= 2) {
+    for (; ok; budget /= 2) {
       ok = ghostty_terminal_set(copy, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES, &budget) == GHOSTTY_SUCCESS;
       if (ok && encode_limit(copy, &trimmed, &count, ANVIL_TERMINAL_DISK_SNAPSHOT_LIMIT)) break;
       if (!budget) { ok = false; break; }

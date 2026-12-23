@@ -135,6 +135,48 @@ static int disk_bounds(void) {
   return 0;
 }
 
+/* Images are part of a snapshot and are no history. A screen with many images must still save its text. */
+static int disk_images(void) {
+  GhosttyTerminal model = NULL, restored = NULL;
+  size_t lines = 100000;
+  CHECK(anvil_terminal_model_new(&model, 80, 24, 8, 16, &lines, &terminal_allocator));
+  const char *head = "TEXT_BEFORE_IMAGES\r\n", *tail = "TEXT_AFTER_IMAGES";
+  ghostty_terminal_vt_write(model, (const uint8_t *)head, strlen(head));
+  /* Four RGB images of 1000 x 1000 pixels, in chunks of 4096 base64 bytes. */
+  char chunk[4096]; memset(chunk, 'A', sizeof(chunk));
+  for (int image = 1; image <= 4; image++) {
+    for (size_t left = 4000000, first = 1; left; first = 0) {
+      size_t count = left > sizeof(chunk) ? sizeof(chunk) : left;
+      char start[96];
+      left -= count;
+      int length = first ? snprintf(start, sizeof(start), "\033_Ga=T,q=2,f=24,s=1000,v=1000,c=10,r=4,i=%d,m=%d;", image, left > 0)
+        : snprintf(start, sizeof(start), "\033_Gm=%d;", left > 0);
+      ghostty_terminal_vt_write(model, (const uint8_t *)start, length);
+      ghostty_terminal_vt_write(model, (const uint8_t *)chunk, count);
+      ghostty_terminal_vt_write(model, (const uint8_t *)"\033\\", 2);
+    }
+    ghostty_terminal_vt_write(model, (const uint8_t *)"\r\n", 2);
+  }
+  ghostty_terminal_vt_write(model, (const uint8_t *)tail, strlen(tail));
+  uint8_t *bytes = NULL, *text = NULL; size_t length = 0, text_length = 0;
+  CHECK(anvil_terminal_snapshot_encode(model, &bytes, &length));
+  CHECK(length > ANVIL_TERMINAL_DISK_SNAPSHOT_LIMIT);
+  CHECK(anvil_terminal_disk_snapshot_prepare(&bytes, &length, NULL));
+  /* The newest image stays. */
+  CHECK(length <= ANVIL_TERMINAL_DISK_SNAPSHOT_LIMIT && length > 3000000);
+  CHECK(anvil_terminal_snapshot_decode(bytes, length, &restored));
+  CHECK(anvil_terminal_model_text(restored, &text, &text_length));
+  bool before = false, after = false;
+  for (size_t i = 0; i < text_length; i++) {
+    if (text_length - i >= strlen(tail) && !memcmp(text + i, tail, strlen(tail))) after = true;
+    if (text_length - i >= 18 && !memcmp(text + i, head, 18)) before = true;
+  }
+  CHECK(before && after);
+  free(text); free(bytes);
+  ghostty_terminal_free(restored); ghostty_terminal_free(model);
+  return 0;
+}
+
 static int disk_atomic_and_quota(void) {
   char temp[MAX_PATH], directory[MAX_PATH + 40], path[MAX_PATH + 340], id[33];
   CHECK(GetTempPathA(MAX_PATH, temp));
@@ -252,6 +294,7 @@ static int allocator_alignment(void) {
 int main(void) {
   CHECK(allocator_alignment() == 0);
   CHECK(disk_bounds() == 0);
+  CHECK(disk_images() == 0);
   CHECK(disk_atomic_and_quota() == 0);
   for (int alternate = 0; alternate <= 1; alternate++)
     for (int utf8 = 0; utf8 <= 1; utf8++) CHECK(round_trip(alternate, utf8) == 0);
