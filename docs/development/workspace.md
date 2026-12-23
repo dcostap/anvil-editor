@@ -102,7 +102,7 @@ The Sidebar wakes at the next Snooze time. A Snooze stays saved, even when the m
 
 The Project moves a Snoozed Pane into its own Pane Group with the `snoozed` flag, saved in the Workspace. Pane navigation, Pane numbers and the Title Bar skip it. A focus request still shows it.
 
-A Sidebar drop cannot snooze a Pane. The Snoozed fold takes a drop after the Project's other Tabs. A Snoozed Tab that the user drops, in the Sidebar or on the Project's Panes, wakes.
+A Sidebar drop cannot snooze a Pane. The Snoozed fold takes a drop after the Project's other Tabs. A Snoozed Tab that the user drops between the Snoozed Tabs of its Project moves there and keeps its Snooze. Dropped anywhere else in the Sidebar or on the Project's Panes, it wakes.
 
 The Sidebar removes its saved time first, and the Project wakes it before a drop on its Panes, because the two requests take different routes. The Pane report marks it, and the Sidebar lists it in the collapsed Snoozed fold at the end of its Project. Snooze uses the shared automatic Pane focus replacement rule.
 

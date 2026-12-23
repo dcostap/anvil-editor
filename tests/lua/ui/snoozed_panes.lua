@@ -184,6 +184,18 @@ test.describe("Snoozed Panes", function()
     test.equal(panes.active(), t)
   end)
 
+  test.it("keeps a Snoozed Pane snoozed when the Sidebar moves it beside another one", function()
+    local first, a, second = terminal("first"), file(), terminal("second")
+    snooze(first)
+    snooze(second)
+    panes.focus(a)
+    request {action = "move", pane = second.id, target = {mode = "group", anchor = first.id, side = "before"}}
+    test.same(panes.ordered(), {second, first, a})
+    test.ok(report_item(second).snoozed, "the move ended the Snooze")
+    test.ok(report_item(first).snoozed)
+    test.same(panes.navigable(), {a})
+  end)
+
   test.it("gives a Snoozed Pane no Pane number", function()
     local projects = {{path = "C:/A", panes = {
       {id = "current", focused = 100},

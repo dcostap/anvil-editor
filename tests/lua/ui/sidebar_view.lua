@@ -2484,6 +2484,27 @@ test.describe("Sidebar drag and drop", function()
     test.same(drag(view, actions, "pane-1", gap_y), after_last, "Below the fold")
   end)
 
+  test.it("reorders Snoozed Tabs inside their fold and keeps their Snoozes", function()
+    local projects = snoozed_model()
+    local panes = projects[1].panes
+    -- The fold skips the Tab between its first two Tabs.
+    panes[6] = {id="pane-6",group=5,name="six.lua"}
+    panes[7] = {id="pane-7",group=6,name="pwsh",snoozed=true,terminal={session="s7",state="running"}}
+    panes[8] = {id="pane-9",group=7,name="pwsh",snoozed=true,terminal={session="s9",state="running"}}
+    local view, actions = sidebar(projects)
+    local before_first = {move("pane-9", {mode = "group", anchor = "pane-5", side = "before"})}
+    test.same(drag(view, actions, "pane-9", tab_y(view, "pane-5", 0.1)), before_first, "Above the first")
+    test.same(drag(view, actions, "pane-9", tab_y(view, "pane-5", 0.4)), before_first, "The first's upper half")
+    test.same(drag(view, actions, "pane-9", tab_y(view, "pane-5", 0.6)),
+      {move("pane-9", {mode = "group", anchor = "pane-5", side = "after"})}, "The first's lower half")
+    local gap_y = tab_y(view, "pane-9", 1) + view:metrics().project_gap / 2
+    test.same(drag(view, actions, "pane-5", gap_y),
+      {move("pane-5", {mode = "group", anchor = "pane-9", side = "after"})}, "Below the fold")
+    test.same(drag(view, actions, "pane-5", tab_y(view, "pane-5", 0.9)), {}, "Its own row")
+    test.same(drag(view, actions, "pane-5", tab_y(view, "pane-7", 0.2)), {}, "Before the Tab after its own")
+    test.same(drag(view, actions, "pane-7", tab_y(view, "pane-5", 0.8)), {}, "After the Tab before its own")
+  end)
+
   test.it("ends the Snooze of a Snoozed Tab dropped among the other Tabs", function()
     local view, actions = sidebar(snoozed_model())
     test.same(drag(view, actions, "pane-5", tab_y(view, "pane-4", 0.95)), {

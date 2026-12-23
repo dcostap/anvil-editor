@@ -31,7 +31,8 @@ local icons = require("core.context_menu").icons
 -- click acts on the row that moves to the pointer.
 -- Drag and drop: a dragged Tab or a drop from another application lands on a line between Tabs, which places a new
 -- Pane there, or on a row. A Tab's middle takes the drop into its Pane; a Project's row takes it into that Project.
--- The Snoozed fold takes a drop after the Project's other Tabs. A dropped Snoozed Tab wakes.
+-- A Snoozed Tab moves between the other Snoozed Tabs of its Project, and wakes when it drops anywhere else. The Snoozed
+-- fold takes other drops after the Project's other Tabs.
 -- The receiving Project performs each request and reports its new Tabs, which then slide to their places.
 local SidebarView = Object:extend()
 local TOOLTIP_DELAY = 0.4
@@ -1581,10 +1582,16 @@ end
 
 -- Whether placing the dragged Tab `source` beside `anchor` leaves its Project's layout as it is.
 function SidebarView:unchanged(source, place, anchor)
-  -- A dropped Snoozed Tab wakes.
-  if anchor.project.path ~= source.project.path or source.tab.snoozed then return false end
+  if anchor.project.path ~= source.project.path then return false end
+  -- A Snoozed Tab wakes beside a Tab that is not Snoozed.
+  if source.tab.snoozed and not anchor.tab.snoozed then return false end
   local single = not source.bracket
   if anchor.id_key == source.id_key then return place.mode == "join" or single end
+  if source.tab.snoozed then
+    -- The fold hides the Pane Groups between Snoozed ones, so their numbers do not show which Tabs are neighbours.
+    local next = self:neighbor(anchor, place.side == "after" and 1 or -1)
+    return next and next.id_key == source.id_key or false
+  end
   local group, own = anchor.tab.group, source.tab.group
   if place.mode == "join" then
     local next = group == own and self:neighbor(anchor, place.side == "after" and 1 or -1)
@@ -1614,6 +1621,11 @@ function SidebarView:end_target(project, source)
   return last and self:line_target(last, "after", true, source) or nil
 end
 
+-- Whether a drop of `source` on the Snoozed Tab `row` or beside it changes the order of their Snoozed fold.
+local function reorders_snoozed(row, source)
+  return source and source.tab.snoozed and row.tab and row.tab.snoozed and row.project.path == source.project.path
+end
+
 -- The drop target at a point: a line between Tabs, or a row. `source` is the dragged Tab's row, or nil for a drop
 -- from another application.
 function SidebarView:drop_target_at(x, y, source)
@@ -1625,16 +1637,21 @@ function SidebarView:drop_target_at(x, y, source)
     -- Just below a Project's last Tab: in the gap before the next Project, or below the list.
     local above = lines and self:tab_above(y)
     if not above or not accepts(above.project) then return nil end
-    if above.tab.snoozed then return self:end_target(above.project, source) end
+    if above.tab.snoozed and not reorders_snoozed(above, source) then
+      return self:end_target(above.project, source)
+    end
     return self:line_target(above, "after", true, source)
   end
   if not row.project or not accepts(row.project) then return nil end
-  -- A drop cannot snooze, and the Snoozed Panes have no visible place in the Project's order. So the Snoozed
-  -- fold takes a drop after the Project's other Tabs.
+  local part = (y - self:row_y(index)) / row.h
+  -- Each Snoozed Pane is its own Pane Group, so a Snoozed Tab has no middle to join.
+  if reorders_snoozed(row, source) then
+    return lines and self:line_target(row, part < 0.5 and "before" or "after", true, source) or nil
+  end
+  -- A drop cannot snooze, so the Snoozed fold takes any other drop after the Project's other Tabs.
   if row.snoozed or row.kind == "tab" and row.tab.snoozed then
     return lines and self:end_target(row.project, source) or nil
   end
-  local part = (y - self:row_y(index)) / row.h
   if row.kind == "project" then
     local first = self.rows[index + 1]
     if lines and part > 1 - EDGE and first and first.kind == "tab" and first.project == row.project then
@@ -1761,8 +1778,9 @@ function SidebarView:finish_drag(x, y)
   self:update_drag()
   if not self.drag then return end
   local target, source = drag.target, drag.row
-  -- A dropped Snoozed Tab wakes. Its saved time goes first, so the Project's check does not snooze it again.
-  local session = source.tab.snoozed and source.tab.terminal and source.tab.terminal.session
+  -- A Snoozed Tab that leaves its fold wakes. Its saved time goes first, so the Project's check does not snooze it again.
+  local session = source.tab.snoozed and not (target and reorders_snoozed(target.row, source))
+    and source.tab.terminal and source.tab.terminal.session
   if session and (target or drag.x >= self.width) then
     if not self:set_snooze({session = session, pane = source.tab.id, path = source.project.path}, nil) then
       self:end_drag(nil)
