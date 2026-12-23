@@ -344,6 +344,22 @@ test("adds the Project and its AGENTS.md to Pi's instructions", async () => {
   } finally { await t.close(); }
 });
 
+test("tells Pi when the other Machine runs PowerShell instead of bash", async () => {
+  const t = await setup({}, (method, params, bytes, reply) => {
+    if (method === "hello") {
+      return reply({ result: { protocol: 1, machine: LAPTOP, os: "Windows", level: "full", features: ["exec.start"], shell: "powershell" } });
+    }
+    if (method === "exec.start") return reply({ result: { id: "7" } });
+    if (method === "exec.read") return reply({ result: { done: true, code: 1 } }, Buffer.from("not recognized"));
+  });
+  try {
+    const { systemPrompt } = await t.handlers.get("before_agent_start")({ systemPrompt: "Base." });
+    assert.match(systemPrompt, /device_bash runs Windows PowerShell/);
+    // Pi can miss the instructions while the Machine is offline, so a failed command names the shell too.
+    await assert.rejects(t.run("device_bash", { command: "ls -la" }), /Windows PowerShell/);
+  } finally { await t.close(); }
+});
+
 test("adds nothing in a Terminal of a local Project or of this PC's own Machine key", async () => {
   for (const project of ["C:\\notes", `anvil-machine://${OWN}/C:\\notes`]) {
     const t = await setup({}, undefined, { project });

@@ -420,7 +420,7 @@ function M.new(ctx)
       link.dead = true
     end
     local hello = link.link.hello
-    return {protocol = hello.protocol, machine = hello.machine, epoch = hello.epoch, os = hello.os,
+    return {protocol = hello.protocol, machine = hello.machine, epoch = hello.epoch, os = hello.os, shell = hello.shell,
       features = hello.features, level = hello.level}
   end
 

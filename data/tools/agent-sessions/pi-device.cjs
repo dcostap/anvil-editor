@@ -352,7 +352,7 @@ module.exports = function (pi) {
     } });
 
   pi.registerTool({ name: "device_bash", label: "Run on the Project's Machine",
-    description: "Run a bash command on the Project's Machine, in the Project's folder. Standard error goes into the output. Gives the last 2000 lines.",
+    description: "Run a shell command on the Project's Machine, in the Project's folder. Standard error goes into the output. Gives the last 2000 lines.",
     parameters: { type: "object", required: ["command"], properties: { command: { type: "string" },
       timeout: { type: "number", description: "Seconds before the command stops" } } },
     async execute(_id, { command, timeout }, signal, onUpdate) {
@@ -375,7 +375,9 @@ module.exports = function (pi) {
           });
         output += utf8.end();
         const shown = tail(output) || "(no output)";
-        if (result.code !== 0) throw new Error(`${shown}\n\nCommand exited with code ${result.code ?? result.error}`);
+        // Pi expects bash. Its instructions name PowerShell only when the Machine was online before the turn.
+        const shell = connection.hello.shell === "powershell" ? " in Windows PowerShell, because that PC has no Git Bash" : "";
+        if (result.code !== 0) throw new Error(`${shown}\n\nCommand exited with code ${result.code ?? result.error}${shell}`);
         return text(shown);
       } catch (error) {
         if (controller.signal.aborted && !signal?.aborted) throw new Error(`${tail(output)}\n\nCommand timed out after ${timeout} seconds`);
@@ -480,10 +482,18 @@ module.exports = function (pi) {
     return instructions.text;
   }
 
+  // True when the other Machine runs PowerShell. An offline Machine gives false.
+  async function powershell() {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), INSTRUCTIONS_MS);
+    try { return (await connect(controller.signal)).hello.shell === "powershell"; } catch { return false; } finally { clearTimeout(timer); }
+  }
+
   pi.on("before_agent_start", async event => {
     const agents = await projectInstructions();
+    const shell = await powershell() ? `device_bash runs Windows PowerShell 5.1 commands there, not bash, because ${device.name()} has no Git Bash. ` : "";
     const paragraph = `\n\n# Project on another Machine\nYour Project is ${folder} on ${device.name()}, another computer. ` +
-      `Use device_copy to copy files between Machines. Use device_read, device_write, device_edit, device_bash and device_search for its files and commands; relative paths start at ${folder}. ` +
+      `Use device_copy to copy files between Machines. Use device_read, device_write, device_edit, device_bash and device_search for its files and commands; relative paths start at ${folder}. ` + shell +
       `Your other tools, such as read, edit, write and bash, act on this PC, where you run. Your working folder on this PC holds no Project files.` +
       (agents ? `\n\nProject instructions from ${device.name()} (${folder}), AGENTS.md:\n${agents}` : "");
     return { systemPrompt: event.systemPrompt + paragraph };

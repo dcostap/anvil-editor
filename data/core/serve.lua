@@ -873,7 +873,7 @@ local function handle(client, id, body, bytes)
     client.name = device and device.name
     client.decoder:limits(MAX_REQUEST_JSON, MAX_FILE)
     return reply(client, id, {result = {protocol = PROTOCOL, machine = server.machine, epoch = server.epoch,
-      os = PLATFORM, features = FEATURES, level = level, device = token and {id = device.id, token = token}}})
+      os = PLATFORM, shell = require("core.serve_exec").shell(), features = FEATURES, level = level, device = token and {id = device.id, token = token}}})
   end
   if not client.authorized then
     client.closing = true

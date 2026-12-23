@@ -295,7 +295,7 @@ function MachineClient:connect()
       return self:fail("The connected Machine does not match the saved host")
     end
     self.state, self.machine, self.epoch, self.features = "ready", hello.machine, hello.epoch, hello.features
-    self.level = hello.level
+    self.level, self.shell = hello.level, hello.shell
     core.log_quiet("Machine connection ready: machine=%s epoch=%s", tostring(hello.machine), tostring(hello.epoch))
     for _, request in ipairs(self.held) do self.socket:write(request.frame) end
     self.held = {}

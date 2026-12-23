@@ -249,7 +249,7 @@ All three methods accept only the local owner. Run `runtime/machine_guest.lua` a
 
 `core.serve_exec` runs a command for a Pi on another Machine. All three methods need Full control:
 
-- `exec.start {cwd, command}` needs an absolute `cwd` that exists. It can be any folder of the Machine. The method starts Git Bash with `exec 2>&1` before the command, so standard error goes into the output. Windows finds Git Bash only under the Program Files folders, never on the PATH, because Windows' own `bash.exe` starts WSL. The method gives an `id`. The command has the rights of this PC's user, like a Terminal, so a limit on its folder would protect nothing.
+- `exec.start {cwd, command}` needs an absolute `cwd` that exists. It can be any folder of the Machine. Standard error goes into the output. The method starts Git Bash. Windows finds it only under the Program Files folders, never on the PATH, because Windows' own `bash.exe` starts WSL. Without Git Bash, the method runs Windows PowerShell with the command in a script file under `USERDIR/machine/commands`, and removes the file when the command ends. The last command decides the exit code, as in bash. The `hello` reply names the `shell`, `bash` or `powershell`, and the Device Tools tell Pi when it is PowerShell. The method gives an `id`. The command has the rights of this PC's user, like a Terminal, so a limit on its folder would protect nothing.
 - `exec.read {id}` waits for output. The reply carries at most 1 MiB in its bytes. The last reply has `done = true`, the exit `code` and an `error`. A second waiting read gets `busy`.
 - `exec.cancel {id}` stops the command.
 

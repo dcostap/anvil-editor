@@ -234,6 +234,53 @@ test.describe("Reverse Dial", function()
     test.equal(missing and missing.code, "not_a_folder")
   end)
 
+  test.it("runs commands with PowerShell on a laptop without Git Bash", function(context)
+    test.skip_if(PLATFORM ~= "Windows", "Only Windows needs Git Bash")
+    machine_server.stop(context.laptop)
+    local none = context.root .. PATHSEP .. "no-programs"
+    context.laptop, context.laptop_discovery = machine_server.start(context.laptop_user,
+      {"--test-root", context.store, context.project},
+      {ProgramFiles = none, ["ProgramFiles(x86)"] = none, ProgramW6432 = none})
+    context.laptop_owner:close()
+    context.laptop_owner = context.client(machine_server.discovery_path(context.laptop_user))
+    call(context.laptop_owner, "work.set", {machine = context.main_discovery.machine, on = true})
+    wait_until(function() return system.get_file_info(context.relay_file) ~= nil end, "The laptop did not dial")
+    local laptop = context.client(context.relay_file)
+    wait_ready(laptop)
+    test.equal(laptop.shell, "powershell")
+    local function run(command)
+      local err, started = call(laptop, "exec.start", {cwd = context.project, command = command})
+      test.is_nil(err, err and err.message)
+      local output, result = ""
+      repeat
+        local read_err, bytes
+        read_err, result, bytes = call(laptop, "exec.read", {id = started.id})
+        test.is_nil(read_err)
+        output = output .. (bytes or "")
+      until result.done
+      return output, result.code
+    end
+    -- Several lines, quotes and text that is not ASCII stay whole. Standard error is in the output.
+    local output, code = run("$name = 'caf\u{e9} \u{20ac}'\nif ($true) {\n  \"<$name>\"\n}\ncmd.exe /c 'echo to-error 1>&2'\nGet-Content notes.md")
+    test.ok(output:find("<caf\u{e9} \u{20ac}>", 1, true), output)
+    test.ok(output:find("to-error", 1, true), output)
+    test.ok(output:find("Laptop copy", 1, true), output)
+    test.equal(code, 0)
+    -- As in bash, the last command decides the exit code, and `exit` wins.
+    test.equal(select(2, run("cmd.exe /c 'exit 4'")), 4)
+    test.equal(select(2, run("cmd.exe /c 'exit 4'; 'fine'")), 0)
+    test.equal(select(2, run("exit 3")), 3)
+    local missing, missing_code = run("Get-Item C:\\no-such-file-here")
+    test.not_equal(missing_code, 0)
+    test.ok(missing:find("no-such-file-here", 1, true), missing)
+    test.not_equal(select(2, run("if (")), 0)
+    -- A script is long, and no copy of it stays on the laptop.
+    local long = run("'" .. string.rep("x", 40000) .. "'.Length")
+    test.ok(long:find("40000", 1, true), long)
+    local scripts = context.laptop_user .. PATHSEP .. "machine" .. PATHSEP .. "commands"
+    wait_until(function() return #(system.list_dir(scripts) or {}) == 0 end, "A command's script stayed on the laptop")
+  end)
+
   test.it("ends the link when the laptop removes the Work Permission", function(context)
     call(context.laptop_owner, "work.set", {machine = context.main_discovery.machine, on = true})
     wait_until(function() return system.get_file_info(context.relay_file) ~= nil end, "The laptop did not dial")

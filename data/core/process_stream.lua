@@ -32,7 +32,7 @@ local function ack_channel_name()
 end
 
 ---Start `command` in a worker.
----Options: `cwd`, `stderr = true` to capture stderr, `window_bytes`, `kill_tree = true` to stop the process's
+---Options: `cwd`, `stderr = true` to capture stderr or `"merge"` to put it in stdout, `window_bytes`, `kill_tree = true` to stop the process's
 ---children too when the stream is cancelled, and `pool`, a worker pool for streams that can run for a long time.
 ---Returns a stream, or nil and an error when the worker pool rejects the job.
 function process_stream.start(command, options)
@@ -66,7 +66,7 @@ function process_stream.start(command, options)
     payload = {
       command = command,
       cwd = options.cwd,
-      stderr = options.stderr and "pipe" or "discard",
+      stderr = options.stderr == "merge" and "merge" or options.stderr and "pipe" or "discard",
       ack_channel = ack_name,
       window_bytes = options.window_bytes,
       kill_tree = options.kill_tree,
