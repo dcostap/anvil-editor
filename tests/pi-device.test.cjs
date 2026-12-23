@@ -1,5 +1,5 @@
 "use strict";
-// Device Tools against a fake Machine server that speaks the Machine frame protocol, as the Reverse Dial file names it.
+// Remote Tools against a fake Machine server that speaks the Machine frame protocol, as the Reverse Dial file names it.
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
@@ -126,11 +126,11 @@ test("copies a binary larger than one file frame in either direction", async () 
   try {
     const pi_path = path.join(t.dir, "sample.exe"), params = { pi_path, project_path: "sample.exe" };
     await fs.writeFile(pi_path, source);
-    const sent = await t.run("device_copy", { ...params, direction: "send" });
+    const sent = await t.run("remote_copy", { ...params, direction: "send" });
     assert.match(sent.content[0].text, /SHA-256:/);
     assert.ok(Buffer.concat(chunks).equals(source));
     await fs.unlink(pi_path);
-    await t.run("device_copy", { ...params, direction: "receive" });
+    await t.run("remote_copy", { ...params, direction: "receive" });
     assert.ok((await fs.readFile(pi_path)).equals(source));
   } finally { await t.close(); }
 });
@@ -139,23 +139,23 @@ test("reads, writes and edits the Project's files on the other Machine", async (
   const files = { "C:\\notes\\a.md": "one\r\ntwo\r\nthree\r\n" };
   const t = await setup(files);
   try {
-    assert.deepEqual([...t.tools.keys()].sort(), ["device_bash", "device_copy", "device_edit", "device_read", "device_search", "device_write"]);
-    const read = await t.run("device_read", { path: "a.md", offset: 2, limit: 1 });
+    assert.deepEqual([...t.tools.keys()].sort(), ["remote_bash", "remote_copy", "remote_edit", "remote_read", "remote_search", "remote_write"]);
+    const read = await t.run("remote_read", { path: "a.md", offset: 2, limit: 1 });
     assert.equal(read.content[0].text, "two\r\n\n[2 more lines. Use offset=3 to continue.]");
 
     // A relative path starts at the Project's folder, and a file with Windows line ends matches \n text.
-    await t.run("device_edit", { path: "a.md", edits: [{ oldText: "two\nthree", newText: "2\n3" }] });
+    await t.run("remote_edit", { path: "a.md", edits: [{ oldText: "two\nthree", newText: "2\n3" }] });
     assert.equal(files["C:\\notes\\a.md"], "one\r\n2\r\n3\r\n");
     // New lines in the replacement get the file's line ends, also when the old text has none.
-    await t.run("device_edit", { path: "a.md", edits: [{ oldText: "one", newText: "zero\none" }] });
+    await t.run("remote_edit", { path: "a.md", edits: [{ oldText: "one", newText: "zero\none" }] });
     assert.equal(files["C:\\notes\\a.md"], "zero\r\none\r\n2\r\n3\r\n");
-    await assert.rejects(t.run("device_edit", { path: "a.md", edits: [{ oldText: "missing", newText: "x" }] }), /not in/);
+    await assert.rejects(t.run("remote_edit", { path: "a.md", edits: [{ oldText: "missing", newText: "x" }] }), /not in/);
 
-    await t.run("device_write", { path: "C:/notes/new/b.md", content: "fresh" });
+    await t.run("remote_write", { path: "C:/notes/new/b.md", content: "fresh" });
     assert.equal(files["C:\\notes\\new\\b.md"], "fresh");
-    await t.run("device_write", { path: "new/b.md", content: "replaced" });
+    await t.run("remote_write", { path: "new/b.md", content: "replaced" });
     assert.equal(files["C:\\notes\\new\\b.md"], "replaced");
-    await assert.rejects(t.run("device_read", { path: "\\notes\\a.md" }), /not clear on Windows/);
+    await assert.rejects(t.run("remote_read", { path: "\\notes\\a.md" }), /not clear on Windows/);
 
     // The tools log in once, with the main PC's owner token and the Machine of the Project key as the relay.
     assert.deepEqual(t.sent("hello").map(r => [r.params.token, r.params.relay]), [["owner-token", LAPTOP]]);
@@ -165,7 +165,7 @@ test("reads, writes and edits the Project's files on the other Machine", async (
 test("keeps reads in the line and byte limits, also for one long line", async () => {
   const t = await setup({ "C:\\notes\\min.js": "a".repeat(60 * 1024) + "\nnext" });
   try {
-    const { content: [{ text }] } = await t.run("device_read", { path: "min.js", limit: 5000 });
+    const { content: [{ text }] } = await t.run("remote_read", { path: "min.js", limit: 5000 });
     assert.ok(text.startsWith("a".repeat(50 * 1024) + "\n\n[Line 1 is longer than 50 KiB"), text.slice(-200));
     assert.match(text, /offset=2/);
   } finally { await t.close(); }
@@ -175,7 +175,7 @@ test("refuses to edit a file that is not UTF-8", async () => {
   const files = { "C:\\notes\\latin.txt": Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0a, 0x78]) };
   const t = await setup(files);
   try {
-    await assert.rejects(t.run("device_edit", { path: "latin.txt", edits: [{ oldText: "x", newText: "y" }] }), /not UTF-8/);
+    await assert.rejects(t.run("remote_edit", { path: "latin.txt", edits: [{ oldText: "x", newText: "y" }] }), /not UTF-8/);
     assert.equal(t.sent("files.write").length, 0);
   } finally { await t.close(); }
 });
@@ -185,9 +185,9 @@ test("keeps the BOM and the line ends of the file", async () => {
   const t = await setup(files);
   try {
     // A \n never matches the inside of \r\n.
-    await t.run("device_edit", { path: "bom.txt", edits: [{ oldText: "\nb", newText: "\nc" }] });
+    await t.run("remote_edit", { path: "bom.txt", edits: [{ oldText: "\nb", newText: "\nc" }] });
     assert.equal(files["C:\\notes\\bom.txt"], "\ufeffa\r\nc");
-    await t.run("device_edit", { path: "lf.txt", edits: [{ oldText: "b", newText: "b\r\nc" }] });
+    await t.run("remote_edit", { path: "lf.txt", edits: [{ oldText: "b", newText: "b\r\nc" }] });
     assert.equal(files["C:\\notes\\lf.txt"], "a\nb\nc");
   } finally { await t.close(); }
 });
@@ -198,7 +198,7 @@ test("searches the Project's folder on the other Machine", async () => {
     if (method === "search.read") return reply({ result: { done: true, code: 0 } }, Buffer.from("C:\\notes\\a.md:3:hit\n"));
   });
   try {
-    const { content: [{ text }] } = await t.run("device_search", { pattern: "hit", literal: true });
+    const { content: [{ text }] } = await t.run("remote_search", { pattern: "hit", literal: true });
     assert.equal(text, "C:\\notes\\a.md:3:hit");
     const { params } = t.sent("search.start")[0];
     assert.equal(params.cwd, FOLDER);
@@ -211,7 +211,7 @@ test("a reply that is not valid fails the request", async () => {
     if (method === "files.write") return reply({});
   });
   try {
-    await assert.rejects(t.run("device_write", { path: "a.md", content: "y" }), /not valid/);
+    await assert.rejects(t.run("remote_write", { path: "a.md", content: "y" }), /not valid/);
   } finally { await t.close(); }
 });
 
@@ -221,7 +221,7 @@ test("a stop before the start sends nothing, also without a connection", async (
   const listen = error => unhandled.push(error);
   process.on("unhandledRejection", listen);
   const params = { path: "a.md", content: "", edits: [{ oldText: "a", newText: "b" }], pattern: "a", command: "echo" };
-  const tools = ["device_read", "device_write", "device_edit", "device_search", "device_bash"];
+  const tools = ["remote_read", "remote_write", "remote_edit", "remote_search", "remote_bash"];
   const connect = net.connect;
   let connects = 0;
   net.connect = (...args) => { connects++; return connect.apply(net, args); };
@@ -245,7 +245,7 @@ test("refuses an edit when the file changed after the read", async () => {
     if (method === "files.write") { files[params.path] = "someone else"; return undefined; }
   });
   try {
-    await assert.rejects(t.run("device_edit", { path: "a.md", edits: [{ oldText: "start", newText: "mine" }] }), /changed on Laptop/);
+    await assert.rejects(t.run("remote_edit", { path: "a.md", edits: [{ oldText: "start", newText: "mine" }] }), /changed on Laptop/);
     assert.equal(files["C:\\notes\\a.md"], "someone else");
   } finally { await t.close(); }
 });
@@ -263,13 +263,13 @@ test("runs a command in the Project's folder and reports its exit code", async (
     }
   });
   try {
-    const ok = await t.run("device_bash", { command: "pwd" });
+    const ok = await t.run("remote_bash", { command: "pwd" });
     assert.equal(ok.content[0].text, "half a li\u20acne\n");
     assert.deepEqual(commands[0], { cwd: FOLDER, command: "pwd" });
     reads = 0;
-    await assert.rejects(t.run("device_bash", { command: "false" }), /exited with code 3/);
+    await assert.rejects(t.run("remote_bash", { command: "false" }), /exited with code 3/);
     // The Machine server closes a connection for a request that is too large, so the tool never sends it.
-    await assert.rejects(t.run("device_bash", { command: "x".repeat(70 * 1024) }), /larger than 64 KiB/);
+    await assert.rejects(t.run("remote_bash", { command: "x".repeat(70 * 1024) }), /larger than 64 KiB/);
     assert.equal(commands.length, 2);
   } finally { await t.close(); }
 });
@@ -280,7 +280,7 @@ test("a stop during the start cancels the command when its ID arrives", async ()
   });
   try {
     const controller = new AbortController();
-    const run = t.run("device_bash", { command: "sleep 100" }, controller.signal);
+    const run = t.run("remote_bash", { command: "sleep 100" }, controller.signal);
     await eventually(() => t.sent("exec.start").length === 1, "The command did not start");
     controller.abort();
     await assert.rejects(run, /Stopped/);
@@ -288,7 +288,7 @@ test("a stop during the start cancels the command when its ID arrives", async ()
     assert.deepEqual(t.sent("exec.cancel")[0].params, { id: "9" });
 
     // A stop before the start sends nothing.
-    await assert.rejects(t.run("device_bash", { command: "echo" }, AbortSignal.abort()), /Stopped/);
+    await assert.rejects(t.run("remote_bash", { command: "echo" }, AbortSignal.abort()), /Stopped/);
     assert.equal(t.sent("exec.start").length, 1);
   } finally { await t.close(); }
 });
@@ -298,7 +298,7 @@ test("a lost answer says that the other Machine can have done the request, and n
     if (method === "files.write") { socket.destroy(); return true; }
   });
   try {
-    await assert.rejects(t.run("device_write", { path: "a.md", content: "y" }), /can have done the request/);
+    await assert.rejects(t.run("remote_write", { path: "a.md", content: "y" }), /can have done the request/);
     assert.equal(t.sent("files.write").length, 1);
   } finally { await t.close(); }
 });
@@ -307,7 +307,7 @@ test("an offline Machine fails the tool and never falls back to this PC", async 
   const t = await setup({});
   try {
     await fs.rm(path.join(t.dir, "machine", "reverse", `${LAPTOP}.json`));
-    await assert.rejects(t.run("device_read", { path: "a.md" }), /has not dialed this PC/);
+    await assert.rejects(t.run("remote_read", { path: "a.md" }), /has not dialed this PC/);
   } finally { await t.close(); }
 
   // A server that is gone fails the tool at once.
@@ -317,7 +317,7 @@ test("an offline Machine fails the tool and never falls back to this PC", async 
   await new Promise(resolve => closed.close(resolve));
   const refused = await setup({}, undefined, { record: { port } });
   try {
-    await assert.rejects(refused.run("device_read", { path: "a.md" }), /not connected/);
+    await assert.rejects(refused.run("remote_read", { path: "a.md" }), /not connected/);
     const { systemPrompt } = await refused.handlers.get("before_agent_start")({ systemPrompt: "Base." });
     assert.match(systemPrompt, /^Base\.\n\n# Project on another Machine/);
   } finally { await refused.close(); }
@@ -329,7 +329,7 @@ test("refuses a connection that another Machine answers", async () => {
     if (method === "hello") return reply({ result: { protocol: 1, machine: OWN, os: "Windows", features: [] } });
   });
   try {
-    await assert.rejects(t.run("device_write", { path: "a.md", content: "y" }), /another Machine answered/);
+    await assert.rejects(t.run("remote_write", { path: "a.md", content: "y" }), /another Machine answered/);
     assert.equal(t.sent("files.read").length + t.sent("files.write").length, 0);
   } finally { await t.close(); }
 });
@@ -340,6 +340,7 @@ test("adds the Project and its AGENTS.md to Pi's instructions", async () => {
     const { systemPrompt } = await t.handlers.get("before_agent_start")({ systemPrompt: "Base." });
     assert.match(systemPrompt, /^Base\.\n\n# Project on another Machine\nYour Project is C:\\notes on Laptop/);
     assert.match(systemPrompt, /act on this PC/);
+    assert.match(systemPrompt, /Work on Laptop\. Use this PC only when the user asks/);
     assert.match(systemPrompt, /AGENTS\.md:\nUse tabs\.$/);
   } finally { await t.close(); }
 });
@@ -354,9 +355,9 @@ test("tells Pi when the other Machine runs PowerShell instead of bash", async ()
   });
   try {
     const { systemPrompt } = await t.handlers.get("before_agent_start")({ systemPrompt: "Base." });
-    assert.match(systemPrompt, /device_bash runs Windows PowerShell/);
+    assert.match(systemPrompt, /remote_bash runs Windows PowerShell/);
     // Pi can miss the instructions while the Machine is offline, so a failed command names the shell too.
-    await assert.rejects(t.run("device_bash", { command: "ls -la" }), /Windows PowerShell/);
+    await assert.rejects(t.run("remote_bash", { command: "ls -la" }), /Windows PowerShell/);
   } finally { await t.close(); }
 });
 

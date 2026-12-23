@@ -938,12 +938,12 @@ _Avoid_: Remote, host, server, node
 The Machine whose Pi process runs an agent session. Usually it is the Project's Machine; with New Pi on X, it is Machine X.
 _Avoid_: Agent host, brain, remote Pi
 
-**Device Tools**:
+**Remote Tools**:
 The tools that Anvil adds to a Pi whose Pi Machine is not the Project's Machine. They read and write files, run commands and search on the Project's Machine.
-_Avoid_: Remote tools, routed tools
+_Avoid_: Device Tools, routed tools
 
 **Work Permission**:
-A permission that a Machine gives a paired Machine, so that a Pi on that Pi Machine can use Device Tools on it.
+A permission that a Machine gives a paired Machine, so that a Pi on that Pi Machine can use Remote Tools on it.
 _Avoid_: Reverse pairing, reverse permission
 
 **Reverse Dial**:

@@ -180,7 +180,7 @@ local function start_directory(mode)
 end
 
 -- A View's host is the Machine where its session runs, when that is not the Project's Machine. It runs Pi, which
--- works on the Project's Machine through Device Tools. See docs/pi-from-another-machine.md. Two hosts are possible:
+-- works on the Project's Machine through Remote Tools. See docs/pi-from-another-machine.md. Two hosts are possible:
 -- this PC for a Project on another Machine, and another Machine for a Project on this PC. Returns the host or nil.
 local function valid_host(host)
   if not machine_project.valid_id(host) then return nil end
@@ -3810,7 +3810,7 @@ end, {
 })
 
 -- A Project on this PC can run Pi on a Machine that has its Work Permission. Pi keeps that Machine's tools and works
--- on this PC through Device Tools. The Sidebar names the Machine. A key or palette command opens the picker.
+-- on this PC through Remote Tools. The Sidebar names the Machine. A key or palette command opens the picker.
 command.add(function(wanted)
   -- As in the Sidebar, the Scratch Project has no such command.
   if fs.machine or core.is_scratch_project(project_path("project")) then return false end

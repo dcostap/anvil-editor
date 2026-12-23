@@ -1,4 +1,4 @@
-// Device Tools for a Pi from another Machine. See docs/pi-from-another-machine.md.
+// Remote Tools for a Pi from another Machine. See docs/pi-from-another-machine.md.
 // A Terminal whose Project is on another Machine, `anvil-machine://<id>/<folder>`, gives Pi these tools. They read,
 // write, edit, search and run commands on that Machine, through the Reverse Dial that it opened to this PC. Pi's other
 // tools keep acting on this PC. In other Terminals the extension adds nothing.
@@ -152,7 +152,7 @@ function link(file, machine) {
       if (closed) return Promise.reject(failure("closed", "Pi ended"));
       if (current) return current;
       const found = record();
-      if (!found) return Promise.reject(failure("offline", `${name()} has not dialed this PC. Device Tools work again when it does.`));
+      if (!found) return Promise.reject(failure("offline", `${name()} has not dialed this PC. Remote Tools work again when it does.`));
       // A connection that ends lets the next request connect again.
       const attempt = open(found, machine, () => { if (current === attempt) current = undefined; });
       attempt.catch(() => {});
@@ -270,7 +270,7 @@ module.exports = function (pi) {
     }
   }
 
-  pi.registerTool({ name: "device_read", label: "Read on the Project's Machine",
+  pi.registerTool({ name: "remote_read", label: "Read on the Project's Machine",
     description: "Read a text file on the Project's Machine. A relative path starts at the Project's folder. Gives up to 2000 lines or 50 KiB; use offset and limit for more.",
     parameters: { type: "object", required: ["path"], properties: { path: { type: "string" },
       offset: { type: "number", description: "First line, from 1" }, limit: { type: "number", description: "Number of lines, up to 2000" } } },
@@ -290,7 +290,7 @@ module.exports = function (pi) {
         if (used + size > MAX_BYTES) {
           if (!shown.length) {
             shown.push(Buffer.from(line).subarray(0, MAX_BYTES).toString("utf8"));
-            note = `\n\n[Line ${first} is longer than 50 KiB and is cut. Use device_bash with cut or head -c to see more.]`;
+            note = `\n\n[Line ${first} is longer than 50 KiB and is cut. Use remote_bash with cut or head -c to see more.]`;
           }
           break;
         }
@@ -303,7 +303,7 @@ module.exports = function (pi) {
       return text(shown.join("\n") + note, { path: target });
     } });
 
-  pi.registerTool({ name: "device_write", label: "Write on the Project's Machine",
+  pi.registerTool({ name: "remote_write", label: "Write on the Project's Machine",
     description: "Create or replace a whole text file on the Project's Machine. A relative path starts at the Project's folder.",
     parameters: { type: "object", required: ["path", "content"], properties: { path: { type: "string" }, content: { type: "string" } } },
     async execute(_id, { path: file, content }, signal) {
@@ -316,7 +316,7 @@ module.exports = function (pi) {
       return text(`Wrote ${Buffer.byteLength(content)} bytes to ${target} on ${device.name()}.`, { path: target });
     } });
 
-  pi.registerTool({ name: "device_edit", label: "Edit on the Project's Machine",
+  pi.registerTool({ name: "remote_edit", label: "Edit on the Project's Machine",
     description: "Replace exact text in a UTF-8 file on the Project's Machine. Each oldText must match one place in the original file. A relative path starts at the Project's folder.",
     parameters: { type: "object", required: ["path", "edits"], properties: { path: { type: "string" },
       edits: { type: "array", items: { type: "object", required: ["oldText", "newText"],
@@ -329,7 +329,7 @@ module.exports = function (pi) {
       let original;
       // The BOM stays in the text, so the write keeps it.
       try { original = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes); } catch {
-        throw new Error(`${target} is not UTF-8 text. Use device_bash to change it.`);
+        throw new Error(`${target} is not UTF-8 text. Use remote_bash to change it.`);
       }
       // Old and new text get the file's line ends, so a \n never matches inside \r\n.
       const crlf = original.includes("\r\n");
@@ -351,7 +351,7 @@ module.exports = function (pi) {
       return text(`Edited ${target} on ${device.name()}: ${places.length} replacement${places.length === 1 ? "" : "s"}.`, { path: target });
     } });
 
-  pi.registerTool({ name: "device_bash", label: "Run on the Project's Machine",
+  pi.registerTool({ name: "remote_bash", label: "Run on the Project's Machine",
     description: "Run a shell command on the Project's Machine, in the Project's folder. Standard error goes into the output. Gives the last 2000 lines.",
     parameters: { type: "object", required: ["command"], properties: { command: { type: "string" },
       timeout: { type: "number", description: "Seconds before the command stops" } } },
@@ -388,7 +388,7 @@ module.exports = function (pi) {
       }
     } });
 
-  pi.registerTool({ name: "device_copy", label: "Copy between Machines",
+  pi.registerTool({ name: "remote_copy", label: "Copy between Machines",
     description: "Copy one file, including large binaries, between the Pi Machine and the Project's Machine. Never overwrites. Use send for Pi to Project or receive for Project to Pi. Give an absolute path on the Pi Machine.",
     parameters: { type: "object", required: ["direction", "pi_path", "project_path"], properties: {
       direction: { type: "string", enum: ["send", "receive"] }, pi_path: { type: "string" }, project_path: { type: "string" } } },
@@ -441,7 +441,7 @@ module.exports = function (pi) {
     },
   });
 
-  pi.registerTool({ name: "device_search", label: "Search on the Project's Machine",
+  pi.registerTool({ name: "remote_search", label: "Search on the Project's Machine",
     description: "Search file contents on the Project's Machine with ripgrep. Gives file:line:text for each match. path is a folder or file in the Project's folder.",
     parameters: { type: "object", required: ["pattern"], properties: { pattern: { type: "string", description: "A regular expression, or text with literal" },
       path: { type: "string" }, ignore_case: { type: "boolean" }, literal: { type: "boolean" } } },
@@ -491,10 +491,10 @@ module.exports = function (pi) {
 
   pi.on("before_agent_start", async event => {
     const agents = await projectInstructions();
-    const shell = await powershell() ? `device_bash runs Windows PowerShell 5.1 commands there, not bash, because ${device.name()} has no Git Bash. ` : "";
+    const shell = await powershell() ? `remote_bash runs Windows PowerShell 5.1 commands there, not bash, because ${device.name()} has no Git Bash. ` : "";
     const paragraph = `\n\n# Project on another Machine\nYour Project is ${folder} on ${device.name()}, another computer. ` +
-      `Use device_copy to copy files between Machines. Use device_read, device_write, device_edit, device_bash and device_search for its files and commands; relative paths start at ${folder}. ` + shell +
-      `Your other tools, such as read, edit, write and bash, act on this PC, where you run. Your working folder on this PC holds no Project files.` +
+      `Use remote_copy to copy files between Machines. Use remote_read, remote_write, remote_edit, remote_bash and remote_search for its files and commands; relative paths start at ${folder}. ` + shell +
+      `Your other tools, such as read, edit, write and bash, act on this PC, where you run. Work on ${device.name()}. Use this PC only when the user asks for something on it, such as its files or its browser. Your working folder on this PC holds no Project files.` +
       (agents ? `\n\nProject instructions from ${device.name()} (${folder}), AGENTS.md:\n${agents}` : "");
     return { systemPrompt: event.systemPrompt + paragraph };
   });

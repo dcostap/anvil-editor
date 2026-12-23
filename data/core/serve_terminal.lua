@@ -348,7 +348,7 @@ function terminal.new(server)
   -- `pi.start {project, shell, scrollback_lines, cols, rows, cell_width, cell_height}` starts a shell on this PC for
   -- `project`, the key of a Project on another Machine, and attaches the Client as its Controller. The shell starts
   -- in the key's work folder. The Client types `pi`, so a shell whose reply was lost ends before Pi starts, as for
-  -- `terminal.start`. Pi then works on the other Machine with Device Tools, through that Machine's Reverse Dial.
+  -- `terminal.start`. Pi then works on the other Machine with Remote Tools, through that Machine's Reverse Dial.
   local function start_pi(client, id, params)
     if not valid_size(client, id, params) then return end
     local key = server.machine_key(client, params.project)

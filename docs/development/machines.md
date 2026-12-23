@@ -248,22 +248,22 @@ While a helper has access, the Sidebar of the helped PC shows "<PC> controls thi
 
 All three methods accept only the local owner. Tests start servers with `--test-guest-address`, so they never change the tailnet. Run `runtime/machine_invite.lua`, `runtime/machine_guest.lua`, `runtime/machine_reverse.lua` and `ui/machine_dialog.lua` after changes. Check the `machines-dialog-invites` render scenario after visual changes.
 
-### Commands and Device Tools
+### Commands and Remote Tools
 
 `core.serve_exec` runs a command for a Pi on another Machine. All three methods need Full control:
 
-- `exec.start {cwd, command}` needs an absolute `cwd` that exists. It can be any folder of the Machine. Standard error goes into the output. The method starts Git Bash. Windows finds it only under the Program Files folders, never on the PATH, because Windows' own `bash.exe` starts WSL. Without Git Bash, the method runs Windows PowerShell with the command in a script file under `USERDIR/machine/commands`, and removes the file when the command ends. The last command decides the exit code, as in bash. The `hello` reply names the `shell`, `bash` or `powershell`, and the Device Tools tell Pi when it is PowerShell. The method gives an `id`. The command has the rights of this PC's user, like a Terminal, so a limit on its folder would protect nothing.
+- `exec.start {cwd, command}` needs an absolute `cwd` that exists. It can be any folder of the Machine. Standard error goes into the output. The method starts Git Bash. Windows finds it only under the Program Files folders, never on the PATH, because Windows' own `bash.exe` starts WSL. Without Git Bash, the method runs Windows PowerShell with the command in a script file under `USERDIR/machine/commands`, and removes the file when the command ends. The last command decides the exit code, as in bash. The `hello` reply names the `shell`, `bash` or `powershell`, and the Remote Tools tell Pi when it is PowerShell. The method gives an `id`. The command has the rights of this PC's user, like a Terminal, so a limit on its folder would protect nothing.
 - `exec.read {id}` waits for output. The reply carries at most 1 MiB in its bytes. The last reply has `done = true`, the exit `code` and an `error`. A second waiting read gets `busy`.
 - `exec.cancel {id}` stops the command.
 
 At most 8 commands run at the same time, on their own worker pool, so they never stop a search. A new command gets `busy` when 8 run. A command stops when its Client closes, or when the Client sends no read for 60 seconds after the last reply. A finished command keeps its last output until a read takes it. Commands start with `process.start {kill_tree = true}`. On Windows the command and its children are in a Job Object, so a stop also ends a child that keeps the output open after the shell ended. On POSIX the process group does this.
 
-`data/tools/agent-sessions/pi-device.cjs` gives a hosted Pi the Device Tools `device_read`, `device_write`, `device_edit`, `device_bash`, `device_search` and `device_copy`. `pi.cjs` loads them when `ANVIL_TERMINAL_PROJECT` identifies a Project on another Machine. `ANVIL_PI_DEVICE=0` turns them off. `device_copy` uses a separate Full connection for each transfer. Each request carries at most 1 MiB of file data. The receiver publishes the temporary file only after verification.
+`data/tools/agent-sessions/pi-device.cjs` gives a hosted Pi the Remote Tools `remote_read`, `remote_write`, `remote_edit`, `remote_bash`, `remote_search` and `remote_copy`. `pi.cjs` loads them when `ANVIL_TERMINAL_PROJECT` identifies a Project on another Machine. `ANVIL_PI_DEVICE=0` turns them off. `remote_copy` uses a separate Full connection for each transfer. Each request carries at most 1 MiB of file data. The receiver publishes the temporary file only after verification.
 
 - The tools connect only through the Reverse Dial file, never through a paired record, so the end of the Work Permission stops them. `hello` sends the Machine ID from the key as `relay`, and the reply must name that Machine.
 - Paths use the form of the other Machine, from its `hello`. A relative path starts at the Project's folder. On Windows a drive-relative or root-relative path is refused.
 - Writes send the version of the last read as `base`. A lost answer fails the tool with a message that the other Machine can have done the request. The tools never send a write or a command again.
-- `device_edit` refuses a file that is not UTF-8. It keeps the BOM, and it gives old and new text the line ends of the file.
+- `remote_edit` refuses a file that is not UTF-8. It keeps the BOM, and it gives old and new text the line ends of the file.
 - Reads give at most 2000 lines and 50 KiB. Commands give their last 2000 lines.
 - Before each turn, the extension adds the Project, the rule for the tools and the Project folder's `AGENTS.md` to the system prompt.
 

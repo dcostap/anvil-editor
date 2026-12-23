@@ -113,7 +113,7 @@ function machine_project.use(key)
 end
 
 -- This PC's Machine ID when the Project `key` is on a guest's PC, or nil. A guest's PC has no Pi of the user, so New Pi
--- runs Pi here. Pi keeps this PC's tools and works on the guest's PC through Device Tools.
+-- runs Pi here. Pi keeps this PC's tools and works on the guest's PC through Remote Tools.
 function machine_project.pi_host(key)
   local machine = machine_project.parse(key)
   if not machine then return end
@@ -126,7 +126,7 @@ function machine_project.pi_host(key)
 end
 
 -- The folder on this PC where a shell starts for the Project `key` on another Machine. The sessions of one Project
--- share it. The Project's files are not there: Pi reaches them with Device Tools.
+-- share it. The Project's files are not there: Pi reaches them with Remote Tools.
 function machine_project.work_folder(key)
   local common = require "core.common"
   local text, a, b = common.path_compare_key(key), 0, 0
