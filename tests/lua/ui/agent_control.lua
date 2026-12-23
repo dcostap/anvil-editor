@@ -229,6 +229,29 @@ test.describe("Agent editor control", function()
     assert(ok, err)
   end)
 
+  -- The Sidebar finds a Project on another Machine by its key. The bare path can name another Project on this PC.
+  test.it("names a Project on another Machine by its key when it snoozes", function()
+    local machine_project = require "core.machine_project"
+    local pane = panes.create {factory = function()
+      local view = View()
+      view.terminal_view, view.session_id = true, "remote-terminal"
+      return view
+    end}
+    local current, send, target, request = machine_project.current, system.pane_request
+    machine_project.current = machine_project.key("0123456789abcdef", control.project)
+    system.pane_request = function(_, path, text)
+      target, request = path, require("core.json").decode(text)
+      return true
+    end
+    local ok, err = pcall(function()
+      require("core.control").new():call("snooze", {action = "set", seconds = 60, pane = pane.id, request_id = "remote"}, "local")
+      test.equal(target, machine_project.current)
+      test.equal(request.path, machine_project.current)
+    end)
+    system.pane_request, machine_project.current = send, current
+    assert(ok, err)
+  end)
+
   -- A device folds a Project's Sidebar row through the control tool. The Sidebar keeps and saves the fold.
   test.it("folds and unfolds a Project's Sidebar row through the Sidebar", function()
     local SidebarView = require "core.sidebar_view"

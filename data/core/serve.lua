@@ -719,8 +719,56 @@ local function start_pairing(client, id, params)
   reply(client, id, {result = {code = code, expires_in = PAIRING_TIME, pin = server.tls:fingerprint()}})
 end
 
+-- The Machine ID of `key`, the key of a Project on another Machine with Terminals on this PC, such as a Pi for it. Only
+-- the owner and devices with Full control reach such a key. Path comparison normalizes the whole key, so the key must
+-- be canonical: a lowercase Machine ID, and an absolute path with no `.` or `..` part and no nested key.
+local function key_machine(client, key)
+  local machine_project = require "core.machine_project"
+  local machine_id, path = machine_project.parse(key)
+  if client.level ~= "full" or not machine_id or machine_id == server.machine or not machine_id:match("^[0-9a-f]+$")
+      or machine_project.is_key(path) or not (path:match("^%a:[/\\]") or path:match("^[/\\]")) then
+    return nil
+  end
+  for part in path:gmatch("[^/\\]+") do
+    if part == "." or part == ".." then return nil end
+  end
+  return machine_id
+end
+
+-- Returns `key` when `client` may start Pi here for it: the owner, or the device whose Reverse Dial binding names the
+-- key's Machine.
+local function machine_key(client, key)
+  local machine_id = key_machine(client, key)
+  if not machine_id then return nil end
+  if not client.device then return key end
+  local device = find_device(client.device)
+  return device and device.machine == machine_id and key or nil
+end
+
+-- Returns `key` when `client` may reach the sessions of this Project here: the owner, or a device that the owner paired
+-- with Full control. Such a device can already run any program on this PC. A Work Permission is not a pairing.
+local function session_key(client, key)
+  if not key_machine(client, key) then return nil end
+  if not client.device then return key end
+  local device = find_device(client.device)
+  return device and not device.work and key or nil
+end
+
+-- The name of another Machine, from its Reverse Dial or its device.
+local function machine_name(id)
+  local name = reverse and reverse.name(id)
+  for _, devices in ipairs({server.devices, server.temporary}) do
+    for _, device in ipairs(devices) do
+      if not name and device.machine == id then name = device.name end
+    end
+  end
+  return name or "Machine " .. id:sub(1, 8)
+end
+
 -- `loaded` marks a Project that a desktop Window shows. `activity` is its last activity in Unix seconds.
--- `projects.list {sessions, deferred}` optionally includes saved sessions as well as running ones.
+-- `projects.list {sessions, deferred, machines}` optionally includes saved sessions as well as running ones. With
+-- `machines` and `sessions`, the list ends with the Projects on other Machines that have sessions here. Their `path` is
+-- the Project's key, not a folder of this Machine, and `machine_name` names the other Machine.
 -- The Projects that the desktop Sidebar folds, from its saved state. Each Window saves its own folds. A Project folds
 -- when a Window folds it.
 local function sidebar_folds()
@@ -740,11 +788,23 @@ end
 
 local function list_projects(client, id, params)
   local state, folds, list = shell_state(), sidebar_folds(), {}
-  local sessions = params.sessions == true and server.sessions_by_project and server.sessions_by_project(nil, params.deferred == true)
-  for i, project in ipairs(projects()) do
-    local key = common.path_compare_key(project.path)
-    list[i] = {path = project.path, scratch = project.scratch, loaded = state.loaded[key], activity = state.activity[key],
-      collapsed = folds[key], sessions = sessions and (sessions[key] or {}) or nil}
+  local sessions, paths
+  if params.sessions == true and server.sessions_by_project then
+    sessions, paths = server.sessions_by_project(nil, params.deferred == true)
+  end
+  local function add(path, scratch, name)
+    local key = common.path_compare_key(path)
+    list[#list + 1] = {path = path, scratch = scratch, machine_name = name, loaded = state.loaded[key],
+      activity = state.activity[key], collapsed = folds[key], sessions = sessions and (sessions[key] or {}) or nil}
+  end
+  for _, project in ipairs(projects()) do add(project.path, project.scratch) end
+  if params.machines == true and sessions then
+    local others = {}
+    for _, path in pairs(paths) do
+      if session_key(client, path) then others[#others + 1] = path end
+    end
+    table.sort(others)
+    for _, path in ipairs(others) do add(path, nil, machine_name(key_machine(client, path))) end
   end
   reply(client, id, {result = {projects = list}})
 end
@@ -1044,26 +1104,7 @@ local function start(listed)
     end,
     project_root = project_root, holds_project = holds_project, log = log,
     private = server.private, on_close = function(fn) server.on_close[#server.on_close + 1] = fn end,
-    -- A Project on another Machine with Terminals on this PC, such as a Pi for it. The owner reaches its sessions.
-    -- A Full device reaches them when its Reverse Dial binding names the key's Machine. A View device never does:
-    -- after a revoke, it could bind the same Machine ID. Path comparison normalizes the whole key, so the key must
-    -- be canonical: a lowercase Machine ID, and an absolute path with no `.` or `..` part and no nested key.
-    -- Returns the key, or nil.
-    machine_key = function(client, key)
-      local machine_project = require "core.machine_project"
-      local machine_id, path = machine_project.parse(key)
-      if not machine_id or machine_id == server.machine or not machine_id:match("^[0-9a-f]+$")
-          or machine_project.is_key(path) or not (path:match("^%a:[/\\]") or path:match("^[/\\]")) then
-        return nil
-      end
-      for part in path:gmatch("[^/\\]+") do
-        if part == "." or part == ".." then return nil end
-      end
-      if client.level ~= "full" then return nil end
-      if not client.device then return key end
-      local device = find_device(client.device)
-      return device and device.machine == machine_id and key or nil
-    end,
+    machine_key = machine_key, session_key = session_key,
     dialed = function(machine_id) return reverse ~= nil and reverse.dialed(machine_id) end}
   for _, module in ipairs(SERVICES) do
     for name, method in pairs(require(module).new(service_context)) do services[name] = method end

@@ -142,7 +142,7 @@ The host also decides where agent operations go.
 
 The main PC serves Terminals only for its own Projects today (`project_root` in `core.serve_terminal`). For a Machine key:
 
-- The owner and the bound Full device can list and attach the key's sessions. A View device cannot attach. Revoking the pairing reserves the Machine ID. To authorize a replacement, run `anvil machine code full <revoked-machine-id>` on the Pi Machine and pair with that code. An ordinary pairing cannot inherit the old route.
+- The owner and each paired device with Full control can list and attach the key's sessions, because such a device can already run any program on the main PC. A View device cannot. Only the owner and the bound device can start Pi for the key. Revoking the pairing reserves the Machine ID. To authorize a replacement, run `anvil machine code full <revoked-machine-id>` on the Pi Machine and pair with that code. An ordinary pairing cannot inherit the old route.
 - A new `pi.start {project, shell, scrollback_lines, cols, rows, cell_width, cell_height}` needs Full control. It starts the shell in the work folder with the key as its Project and attaches the caller as Controller. The Client then types `pi`, as for a local New Pi. A shell whose Client never read it ends with its link, as for `terminal.start`. So after a lost reply, no Pi runs, and the Client can start again. It never falls back to `terminal.start`. `pi.new` stays unchanged: it loads a desktop Project and opens a Pane.
 - `pi.start` refuses a key whose Machine has no live Reverse Dial with `not_dialed`, "The Project's Machine has not dialed this PC".
 - A laptop View whose session is gone on the main PC does not start a new shell there, because that shell would have no Pi. The user starts a new Pi.
@@ -166,7 +166,7 @@ For the user's own Machines, **New Pi** runs Pi on the Project's Machine. A Gues
 
 - The main PC shows the session only while **notes @ Laptop** is in its Sidebar. A start from the laptop does not add the row.
 - The laptop shows the session while its Pane is open, through the Pane report. After a detach, the laptop does not list the session.
-- The Companion does not see these sessions. Its Project list holds only local folders, and the binding rule excludes a phone. A later design adds discovery and access rules, without exposing Machine keys as local folders.
+- The Companion shows these sessions and their conversations, but not the Project's files, and it cannot start a new Pi there. See [Companion](development/machines.md#companion-android).
 
 ### Checks
 
@@ -180,13 +180,13 @@ For the user's own Machines, **New Pi** runs Pi on the Project's Machine. A Gues
 - A layout capture and apply leave such a Pane alone.
 - Drops and pastes go to the host.
 - A cross-Project transfer is refused before the detach.
-- Another device cannot list or attach the laptop's sessions on the main PC.
+- A phone with Full control lists the laptop's sessions on the main PC and writes to their Pi. A View device cannot.
 
 ## Limits
 
 - The editor route accepts only Workspace State, Pane operations within the Project, and Open File within its root. Other editor tools do not fall back to the Pi Machine for this Project.
 - Two Machines can both have the same path, such as `C:\Projects\x`. A normal tool with that absolute path acts on the Pi Machine. The instructions and the badge make this rare.
-- The Companion does not see these sessions yet, and the phone as a Project's Machine is out of scope for this plan.
+- The phone as a Project's Machine is out of scope for this plan.
 
 ## Order of work
 

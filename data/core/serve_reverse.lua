@@ -463,6 +463,9 @@ function M.new(ctx)
     return entry ~= nil and entry.count > 0
   end
 
+  -- The name that Machine `id` gave with its link, or nil without a link.
+  function R.name(id) return machines[id] and machines[id].name end
+
   R.methods = {["work.set"] = set_work, ["reverse.offer"] = offer}
   return R
 end

@@ -206,8 +206,8 @@ function M:snooze(args, caller)
   assert(snoozed.session(pane) == session, "The Pane shows another Terminal Session; target that Terminal instead")
   -- The Sidebar owns the shared times. Never replace its file from a Project process.
   local until_time = args.action == "set" and os.time() + args.seconds or nil
-  local request = {action = "snooze", path = self.project, pane = pane.id, session = session, until_time = until_time}
-  assert(system.pane_request("sidebar", self.project, json.encode(request)), "Anvil's Project Sidebar is unavailable")
+  local request = {action = "snooze", path = self.project_key, pane = pane.id, session = session, until_time = until_time}
+  assert(system.pane_request("sidebar", self.project_key, json.encode(request)), "Anvil's Project Sidebar is unavailable")
   return {status = "accepted", pane = pane.id, terminal = session, until_time = until_time}
 end
 

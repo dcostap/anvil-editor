@@ -610,7 +610,7 @@ class MachineLink(
     // one reply. An older Machine needs one `terminal.list` for each Project. A changed list goes to the snapshot.
     suspend fun overview(): List<Project> = coroutineScope {
         val listsTerminals = "terminal.list" in features
-        val params = JSONObject().put("sessions", listsTerminals)
+        val params = JSONObject().put("sessions", listsTerminals).put("machines", true)
         if ("terminal.revive" in features) params.put("deferred", true)
         val list = request("projects.list", params).optJSONArray("projects") ?: JSONArray()
         val items = (0 until list.length()).map { i ->
@@ -659,7 +659,7 @@ internal fun terminalsOf(list: JSONArray?) = (0 until (list?.length() ?: 0)).map
 private fun projectsOf(items: JSONArray) = (0 until items.length()).map { i ->
     val item = items.getJSONObject(i)
     Project(item.getString("path"), item.optBoolean("scratch"), terminalsOf(item.optJSONArray("sessions")),
-        item.optBoolean("loaded"), item.optLong("activity"), item.optBoolean("collapsed"))
+        item.optBoolean("loaded"), item.optLong("activity"), item.optBoolean("collapsed"), item.optString("machine_name"))
 }
 
 // Why this phone cannot reach `host` now, or null. A Tailscale name or address needs a VPN, which is Tailscale on
@@ -675,11 +675,25 @@ fun Context.networkProblem(host: String): String? {
     return if (tailscale && !vpn) "Tailscale is off on this phone" else null
 }
 
+private const val MACHINE_KEY = "anvil-machine://"
+
+internal fun projectName(path: String) = path.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\')
+
 // `loaded` marks a Project that a desktop Window shows. `activity` is its last activity in Unix seconds, or 0.
 // `collapsed` is the desktop Sidebar's fold of the Project.
+// A Project can be on another Machine, `machineName`, with only its Terminal Sessions on this one, such as a Pi that
+// works on another person's PC. Its `path` is then a key, `anvil-machine://<Machine ID>/<folder>`, and this Machine has
+// none of its files.
 data class Project(val path: String, val scratch: Boolean, val terminals: List<Terminal>, val loaded: Boolean = false,
-    val activity: Long = 0, val collapsed: Boolean = false) {
-    val name: String get() = if (scratch) "Scratch" else path.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\')
+    val activity: Long = 0, val collapsed: Boolean = false, val machineName: String = "") {
+    val elsewhere: Boolean get() = path.startsWith(MACHINE_KEY)
+    // The folder on the Machine that has it.
+    val folder: String get() = if (elsewhere) path.removePrefix(MACHINE_KEY).substringAfter('/') else path
+    val name: String get() = when {
+        scratch -> "Scratch"
+        elsewhere -> "${projectName(folder)} @ ${machineName.ifEmpty { "Machine " + path.removePrefix(MACHINE_KEY).take(8) }}"
+        else -> projectName(path)
+    }
 
     // The latest activity of the Project or of one of its Terminal Sessions.
     val lastActivity: Long get() = maxOf(activity, terminals.maxOfOrNull { it.activity } ?: 0)

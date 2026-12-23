@@ -136,14 +136,18 @@ function M.new(server, live_record, open_ids, saved_session)
     end
   end)
   -- The live record of `params.terminal` when it is in `params.project` and `client` may reach that Project: a served
-  -- Project, or the key of a Project on another Machine with a Pi here (`machine_key`). Local MCP can know more.
+  -- Project, or the key of a Project on another Machine with a Pi here (`session_key`). Local MCP can know more.
   local function reachable(client, params)
     local record = type(params.terminal) == "string" and live_record(params.terminal)
     if not record or type(params.project) ~= "string" or not common.path_equals(record.project_path, params.project)
-        or not (server.project_root(params.project) or server.machine_key(client, params.project)) then
+        or not (server.project_root(params.project) or server.session_key(client, params.project)) then
       return nil
     end
     return record
+  end
+  -- The Project whose Terminals `client` may resume, snooze and close on this desktop, or nil.
+  local function desktop_project(client, project)
+    return server.project_root(project) or server.session_key(client, project)
   end
   local function call(method, client, id, args)
     local record = reachable(client, args)
@@ -261,7 +265,8 @@ function M.new(server, live_record, open_ids, saved_session)
   end
   -- New Pi and revival both load the Project without focus, then wait for its shell before answering.
   local function start_terminal(client, id, params, revive)
-    local root = server.project_root(params.project)
+    -- A new Terminal starts in a folder of this Machine. A saved one can be a Pi for another Machine's Project.
+    local root = revive and desktop_project(client, params.project) or server.project_root(params.project)
     if not root then return server.fail(client, id, "outside_project", "This Machine has no such Project") end
     if revive and not saved_session(params.terminal, root) then
       return server.fail(client, id, "not_found", "This Project has no such Terminal Session")
@@ -329,7 +334,7 @@ function M.new(server, live_record, open_ids, saved_session)
   -- `terminal.snooze {project, terminal, seconds}` snoozes the Terminal's Pane in the loaded Project, as the Sidebar
   -- does. Without `seconds`, it removes the Snooze.
   methods["terminal.snooze"] = function(client, id, params)
-    local root = server.project_root(params.project)
+    local root = desktop_project(client, params.project)
     if not root then return server.fail(client, id, "outside_project", "This Machine has no such Project") end
     if not hub then return server.fail(client, id, "disabled", "Agent control is disabled") end
     local seconds = params.seconds
@@ -346,7 +351,7 @@ function M.new(server, live_record, open_ids, saved_session)
   -- `projects.fold {project, collapsed}` folds or unfolds the Project's row in the desktop Sidebar. The Project's
   -- process sends the fold to the Sidebar, so the Project must be open on the desktop. `projects.list` reports it.
   methods["projects.fold"] = function(client, id, params)
-    local root = server.project_root(params.project)
+    local root = desktop_project(client, params.project)
     if not root then return server.fail(client, id, "outside_project", "This Machine has no such Project") end
     if type(params.collapsed) ~= "boolean" then
       return server.fail(client, id, "invalid_request", "collapsed must be true or false")
@@ -362,7 +367,7 @@ function M.new(server, live_record, open_ids, saved_session)
   -- `terminal.close {project, terminal}` closes the Terminal's View in the loaded Project, as the Sidebar's Close
   -- does. A busy session keeps the desktop's normal confirmation, and the reply says so.
   methods["terminal.close"] = function(client, id, params)
-    local root = server.project_root(params.project)
+    local root = desktop_project(client, params.project)
     if not root then return server.fail(client, id, "outside_project", "This Machine has no such Project") end
     if not hub then return server.fail(client, id, "disabled", "Agent control is disabled") end
     if type(params.terminal) ~= "string" then return server.fail(client, id, "invalid_request", "Name a Terminal") end

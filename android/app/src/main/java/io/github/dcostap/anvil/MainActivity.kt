@@ -590,10 +590,13 @@ private fun SessionMenuSheet(shown: Menu, actions: SessionActions, now: Long, ch
             })
         else MenuSheet(terminal?.displayTitle ?: project.name, { change(null) }, buildList {
             if (terminal == null) {
-                if (full && "pi.new" in link.features) add(MenuItem("New Pi", R.drawable.agent_pi) { newPi(link, project) })
-                if (full && "terminal.start" in link.features) add(MenuItem("New Terminal", R.drawable.ic_code) { open(link, project, null) })
-                add(MenuItem("Files", R.drawable.ic_folder) { files(link, project) })
-                add(MenuItem("Copy Path", R.drawable.ic_copy) { copy(project.path, "Copied the path") })
+                // This Machine has no folder for a Project on another Machine, so nothing can start or open there.
+                if (!project.elsewhere) {
+                    if (full && "pi.new" in link.features) add(MenuItem("New Pi", R.drawable.agent_pi) { newPi(link, project) })
+                    if (full && "terminal.start" in link.features) add(MenuItem("New Terminal", R.drawable.ic_code) { open(link, project, null) })
+                    add(MenuItem("Files", R.drawable.ic_folder) { files(link, project) })
+                }
+                add(MenuItem("Copy Path", R.drawable.ic_copy) { copy(project.folder, "Copied the path") })
             } else {
                 if (terminal.deferred && !shown.opened) add(MenuItem("Resume", R.drawable.ic_play) { open(link, project, terminal) })
                 else if (terminal.isPi && !shown.opened) add(MenuItem("Open", R.drawable.ic_chat) { open(link, project, terminal) })
@@ -998,7 +1001,7 @@ private fun ChatActions(link: MachineLink, project: Project, terminal: Terminal,
     var menu by remember { mutableStateOf<Menu?>(null) }
     var now by remember { mutableStateOf(System.currentTimeMillis() / 1000) }
     val afterKeyboard = rememberAfterKeyboard()
-    IconButton(onClick = { afterKeyboard { files(link, found) } }) { Icon(painterResource(R.drawable.ic_folder), "Files") }
+    if (!found.elsewhere) IconButton(onClick = { afterKeyboard { files(link, found) } }) { Icon(painterResource(R.drawable.ic_folder), "Files") }
     IconButton(onClick = { afterKeyboard {
         now = System.currentTimeMillis() / 1000
         // The list can lack the Agent Name that the open conversation already knows.

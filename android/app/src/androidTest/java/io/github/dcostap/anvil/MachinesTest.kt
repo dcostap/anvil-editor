@@ -453,6 +453,34 @@ class MachinesTest {
         assertEquals(0, reads.get())
     }
 
+    // A Pi on this Machine can work on another person's PC. The phone talks to it, but this Machine has none of its files.
+    @Test
+    fun followsAPiThatWorksOnAnotherMachineWithoutOfferingItsFiles() = fakeMachine {
+        val key = "anvil-machine://322b1bc1741815de/C:\\Users\\Ann\\Downloads"
+        repeated["projects.list"] = JSONObject().put("projects", org.json.JSONArray().put(JSONObject().put("path", key)
+            .put("machine_name", "ANN-PC").put("sessions", org.json.JSONArray().put(JSONObject().put("id", "t1")
+                .put("title", "π - Sort photos").put("agent_app", "pi").put("agent_state", "idle"))))).toString()
+        repeated["agent_transcript"] = "{}"
+        repeatedBytes["agent_transcript"] =
+            "{\"instance\":\"i1\",\"messages\":[{\"id\":\"m1\",\"role\":\"assistant\",\"text\":\"Sorted into out/photos.png\"}]}"
+        reply(request("hello"), "{\"level\":\"full\",\"features\":[\"terminal.list\",\"pi.new\",\"terminal.start\",\"files.locate\"]}")
+        rule.waitUntil(20_000) { rule.onAllNodes(hasText("Downloads @ ANN-PC")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("Downloads @ ANN-PC").performTouchInput { longClick() }
+        rule.waitUntil(10_000) { rule.onAllNodes(hasText("Copy Path")).fetchSemanticsNodes().isNotEmpty() }
+        for (action in listOf("New Pi", "New Terminal", "Files")) rule.onNodeWithText(action).assertDoesNotExist()
+        rule.onNodeWithText("Copy Path").performClick()
+        rule.waitUntil(10_000) { rule.onAllNodes(hasText("Copy Path")).fetchSemanticsNodes().isEmpty() }
+        rule.onNodeWithText("π - Sort photos").performClick()
+        // The path is on the other Machine, so the phone asks this one for no file: any such request fails `request`.
+        rule.waitUntil(20_000) { rule.onAllNodes(hasText("Sorted into", substring = true)).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithContentDescription("Files").assertDoesNotExist()
+        rule.onNode(hasSetTextAction()).performTextReplacement("Thanks")
+        tapSend()
+        request("chat.send")
+        assertEquals(key, params.getString("project"))
+        assertEquals("t1", params.getJSONObject("recipient").getString("terminal"))
+    }
+
     // A fold of a Project that the desktop shows goes to the desktop Sidebar, and the next list keeps it.
     @Test
     fun foldsAProjectOnTheDesktop() = fakeMachine {

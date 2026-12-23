@@ -348,5 +348,3 @@ class FollowReceiver : BroadcastReceiver() {
         Swarm.of(context).unfollow(machine, terminal)
     }
 }
-
-private fun projectName(path: String) = path.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\')

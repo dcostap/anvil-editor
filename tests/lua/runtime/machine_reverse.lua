@@ -80,7 +80,6 @@ test.describe("Reverse Dial", function()
   test.after_each(function(context)
     if context.editor then context.editor:close(); context.editor = nil end
     for _, client in ipairs(context.clients) do client:close() end
-    if context.phone_record then os.remove(context.phone_record) end
     if context.fake then context.fake.listener:close() end
     machine_server.stop(context.laptop)
     machine_server.stop(context.main)
@@ -135,7 +134,7 @@ test.describe("Reverse Dial", function()
   end)
 
   -- New Pi on Main PC: the laptop starts Pi's shell on the main PC for its own Project.
-  test.it("lets the laptop start Pi's shell on the main PC for its Project, and reach only its own sessions", function(context)
+  test.it("lets the laptop start Pi's shell on the main PC for its Project, and lets a phone follow it", function(context)
     test.skip_if(PLATFORM ~= "Windows", "Terminal hosts use ConPTY")
     local machine_project = require "core.machine_project"
     call(context.laptop_owner, "work.set", {machine = context.main_discovery.machine, on = true})
@@ -172,26 +171,103 @@ test.describe("Reverse Dial", function()
     test.is_nil(attach_err, attach_err and attach_err.message)
     call(as_laptop, "terminal.detach", {link = attached.link})
 
-    -- Another Full device of the main PC has no binding to the laptop. It reaches neither the session nor the key.
-    local _, pairing = call(context.main_owner, "pairing.start", {level = "full"})
-    local paired, pair_err, other_path
-    MachineClient.pair("127.0.0.1", context.main_discovery.port, pairing.code, "Phone", function(...)
-      paired, pair_err, other_path = true, ...
-    end)
-    wait_until(function() return paired end, "The second pairing did not end")
-    test.is_nil(pair_err)
-    context.phone_record = other_path
-    local phone = context.client(other_path)
-    wait_ready(phone)
-    test.equal((call(phone, "terminal.attach", attach)).code, "not_found")
-    test.equal((call(phone, "terminal.list", {project = key})).code, "outside_project")
+    -- A phone with Full control follows the session, but only a Machine that dialed this PC starts Pi here.
+    local function pair(level, name)
+      local _, pairing = call(context.main_owner, "pairing.start", {level = level})
+      local paired, pair_err, path
+      MachineClient.pair("127.0.0.1", context.main_discovery.port, pairing.code, name, function(...)
+        paired, pair_err, path = true, ...
+      end)
+      wait_until(function() return paired end, "The pairing did not end")
+      test.is_nil(pair_err)
+      -- Each pairing with this PC writes the same file, so each device gets its own.
+      local record = context.root .. PATHSEP .. name .. ".json"
+      test.ok(os.rename(path, record))
+      local client = context.client(record)
+      wait_ready(client)
+      return client
+    end
+    local function on_machines(client, params)
+      local projects_err, result = call(client, "projects.list", params)
+      test.is_nil(projects_err)
+      local found = {}
+      for _, project in ipairs(result.projects) do
+        if machine_project.is_key(project.path) then found[#found + 1] = project end
+      end
+      return found
+    end
+    local phone = pair("full", "Phone")
+    local shown = on_machines(phone, {sessions = true, machines = true})
+    test.equal(#shown, 1)
+    test.equal(shown[1].path, key)
+    test.equal(shown[1].machine_name, "Laptop")
+    test.equal(shown[1].sessions[1] and shown[1].sessions[1].id, id)
+    -- A Client that does not know these Projects never gets their keys as folders.
+    test.equal(#on_machines(phone, {sessions = true}), 0)
+    list_err, listed = call(phone, "terminal.list", {project = key})
+    test.is_nil(list_err)
+    test.equal(listed.sessions[1] and listed.sessions[1].id, id)
+    attach_err, attached = call(phone, "terminal.attach", attach)
+    test.is_nil(attach_err, attach_err and attach_err.message)
+    call(phone, "terminal.detach", {link = attached.link})
+    -- The shell runs no Pi, so the agent operation reaches the session and finds no conversation.
+    test.equal((call(phone, "pi.models", {project = key, terminal = id})).code, "not_connected")
+    -- Pi connects in that Terminal, and the phone writes to it.
+    local endpoint
+    wait_until(function()
+      local file = io.open(context.main_user .. "/machine/agents/" .. id .. ".json", "rb")
+      if file then endpoint = json.decode(file:read("*a")); file:close() end
+      return endpoint
+    end, "No agent endpoint for the session")
+    local array = require("core.lsp.json").array
+    local report = {instance = "guest-pi", busy = false, receipts = array(), tasks = array()}
+    local function exchange()
+      local done, reply
+      require("core.http").post(endpoint.url .. "/agent", "application/json", nil, {body = json.encode(report),
+        decode_json = false, headers = {Authorization = "Bearer " .. endpoint.token, ["Content-Type"] = "application/json"},
+        on_done = function(ok, _, body) done, reply = true, ok and json.decode(body) end})
+      wait_until(function() return done end, "Pi's exchange got no reply")
+      return test.not_nil(reply)
+    end
+    exchange()
+    local send_err, sent
+    phone:request("chat.send", {project = key, text = "Sort the photos",
+      recipient = {terminal = id, instance = "guest-pi"}}, nil, function(e, r) send_err, sent = e, r end)
+    local message
+    wait_until(function()
+      for _, command in ipairs(exchange().commands) do if command.action == "human" then message = command end end
+      return message or send_err
+    end, "Pi did not get the phone's message")
+    test.is_nil(send_err, send_err and send_err.message)
+    test.equal(message.text, "Sort the photos")
+    report.receipts = {{id = message.id, status = "accepted"}}
+    exchange()
+    wait_until(function() return sent or send_err end, "The phone got no receipt")
+    test.is_nil(send_err)
+    -- External Agents belong to a Project of this PC.
+    test.equal((call(phone, "external.register", {project = key})).code, "outside_project")
+    -- The desktop does not show the Project here, so its actions pass the access check and find no Window.
+    test.equal((call(phone, "terminal.close", {project = key, terminal = id})).code, "failed")
     test.equal((start(phone, key)).code, "outside_project")
+    test.equal((call(phone, "pi.new", {project = key})).code, "outside_project")
+    test.equal((call(phone, "terminal.list", {project = key .. "\\..\\notes"})).code, "outside_project")
 
-    -- The laptop reaches no other Machine's Project, also with a key that normalizes to another key. The main PC
-    -- starts Pi only for a Machine that dialed it.
+    -- A View device gets nothing, and neither does the main PC through its Work Permission on the laptop.
+    local viewer = pair("view", "Viewer")
+    test.equal(#on_machines(viewer, {sessions = true, machines = true}), 0)
+    test.equal((call(viewer, "terminal.list", {project = key})).code, "outside_project")
+    test.equal((call(viewer, "terminal.attach", attach)).code, "not_found")
+    test.equal((call(viewer, "chat.send", {project = key, text = "No",
+      recipient = {terminal = id, instance = "guest-pi"}})).code, "forbidden")
+    local worker = context.client(context.relay_file)
+    wait_ready(worker)
+    local third = machine_project.key(string.rep("c", 32), context.project)
+    test.equal((call(worker, "terminal.list", {project = third})).code, "outside_project")
+
+    -- The laptop starts Pi for no other Machine's Project, and no key that normalizes to another key works. The main
+    -- PC starts Pi only for a Machine that dialed it.
     local other = machine_project.key(string.rep("c", 32), context.project)
     test.equal((start(as_laptop, other)).code, "outside_project")
-    test.equal((call(as_laptop, "terminal.list", {project = other})).code, "outside_project")
     local dotted = machine_project.key(context.laptop_discovery.machine, context.project .. "\\..\\notes")
     test.equal((call(as_laptop, "terminal.list", {project = dotted})).code, "outside_project")
     test.equal((start(context.main_owner, other)).code, "not_dialed")

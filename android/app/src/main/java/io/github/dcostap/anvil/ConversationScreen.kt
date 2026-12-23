@@ -408,10 +408,11 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
             }
         }
     }
-    // The Project paths that a text names. A Machine without `files.locate` gives none.
+    // The Project paths that a text names. A Machine without `files.locate` gives none. In a Project on another Machine,
+    // a path can name a file there, and the same path here would open the wrong file.
     @Composable
     fun linksOf(text: String): List<FileLink> {
-        if ("files.locate" !in link.features) return emptyList()
+        if (project.elsewhere || "files.locate" !in link.features) return emptyList()
         val key = remember(project.path, text) { project.path + "\u0000" + text }
         var links by remember(key) { mutableStateOf(link.located[key]) }
         LaunchedEffect(key, online) {
@@ -436,7 +437,7 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
     @Composable
     fun FileImages(text: String) {
         val paths = remember(text) { imagePaths(text) }
-        if (paths.isEmpty()) return
+        if (project.elsewhere || paths.isEmpty()) return
         Row(Modifier.padding(top = 8.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for (path in paths) key(path) {
                 val full = machinePath(project.path, link.separator, path)
@@ -495,7 +496,7 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
                         val inRun = block is Step && reversed.getOrNull(index + 1) is Step
                         Column(listMotion().padding(top = if (inRun) 0.dp else if (block is Step) 8.dp else 14.dp)) {
                             when (block) {
-                                is Step -> StepRow(block, project.path, live = index == 0 && working, images = { EntryImages(it) }) { readMore(it) }
+                                is Step -> StepRow(block, project.folder, live = index == 0 && working, images = { EntryImages(it) }) { readMore(it) }
                                 is Prose -> {
                                     val id = block.message.optString("id")
                                     // Text never folds behind a button: when the cut is in the entry's text, the entry

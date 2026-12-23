@@ -73,12 +73,12 @@ local function size_param(params, name, high)
   return type(value) == "number" and value % 1 == 0 and value >= 1 and value <= high
 end
 
--- `server` gives: reply, fail, project_root, machine_key, dialed, check_folder, log and on_close.
+-- `server` gives: reply, fail, project_root, machine_key, session_key, dialed, check_folder, log and on_close.
 function terminal.new(server)
   local links, sequence = {}, 0
   -- A Project of this Machine, or the key of a Project on another Machine whose sessions `client` may reach.
   local function served(client, project)
-    return server.project_root(project) or server.machine_key(client, project)
+    return server.project_root(project) or server.session_key(client, project)
   end
   -- Local MCP credentials follow live Terminal Sessions, not the saved list of shared Projects.
   local function live_record(id)
@@ -154,8 +154,9 @@ function terminal.new(server)
   end
 
   -- Only `projects.list` opts into saved sessions. Attach, Follow and remote desktop lists require a live host.
+  -- Also gives each Project's path as its records name it, by the same keys.
   local function scan(root, deferred)
-    local only, projects = root and common.path_compare_key(root), {}
+    local only, projects, paths = root and common.path_compare_key(root), {}, {}
     -- The Project Sidebar saves each Snooze time by Terminal Session. A past time is no Snooze.
     local ok, snoozes = pcall(storage.load, "sidebar", "snoozes")
     snoozes = ok and type(snoozes) == "table" and snoozes or {}
@@ -179,7 +180,7 @@ function terminal.new(server)
         session.agent_name = agent_name.for_terminal(record.session_id)
         local snoozed = tonumber(snoozes[record.session_id])
         if snoozed and snoozed > os.time() then session.snoozed_until = snoozed end
-        projects[key] = projects[key] or {}
+        projects[key], paths[key] = projects[key] or {}, record.project_path
         table.insert(projects[key], session)
       end
     end
@@ -189,7 +190,7 @@ function terminal.new(server)
         return a.id < b.id
       end)
     end
-    return projects
+    return projects, paths
   end
   server.sessions_by_project = scan
 

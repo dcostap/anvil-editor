@@ -44,7 +44,7 @@ local function clean_from(from, client)
   return result
 end
 
--- `server` gives: reply, fail, project_root, log and on_close.
+-- `server` gives: reply, fail, project_root, session_key, log and on_close.
 function M.new(server, directory)
   directory = directory or USERDIR .. PATHSEP .. "machine" .. PATHSEP .. "external"
   local projects, waits, dirty = {}, {}, {}
@@ -332,7 +332,8 @@ function M.new(server, directory)
       server.reply(client, id, {result = {agents = recipients}})
     end,
     ["chat.send"] = function(client, id, params)
-      local root = server.project_root(params.project)
+      -- A Pi here can also work for a Project on another Machine. External Agents belong only to this Machine's Projects.
+      local root = server.project_root(params.project) or server.session_key(client, params.project)
       if not root then return server.fail(client, id, "outside_project", "Unknown Project") end
       if not valid_text(params.text) then
         return server.fail(client, id, "invalid_request", "A message needs 1 to 32768 bytes")
