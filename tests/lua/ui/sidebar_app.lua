@@ -189,4 +189,20 @@ test.describe("Sidebar application keyboard routing", function()
       assert(ok, err)
     end)
   end
+
+  test.it("leaves the Sidebar for the keys that move focus inside a Pane, and sends them to no Pane", function()
+    local function check(custom, strokes)
+      with_sidebar(custom, function(focus, requests)
+        for index, stroke in ipairs(strokes) do
+          core.on_event("keypressed", stroke.key, {modifiers = 0, alt = true, shift = stroke.shift, ctrl = stroke.ctrl})
+          test.equal(#focus, index, stroke.key .. " kept the keyboard in the Sidebar")
+          test.equal(focus[index], false)
+        end
+        test.same(requests, {}, "A Pane got the key")
+      end)
+    end
+    check(nil, {{key = "`"}, {key = "`", shift = true}})
+    check({["pane:focus_local_next"] = {"ctrl+alt+f10"}, ["pane:focus_local_previous"] = {"ctrl+alt+f11"}},
+      {{key = "f10", ctrl = true}, {key = "f11", ctrl = true}})
+  end)
 end)

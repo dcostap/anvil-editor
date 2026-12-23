@@ -503,7 +503,6 @@ function core.init()
     local saved = type(custom) == "table" and custom[name]
     return type(saved) == "table" and saved or editor_bindings[name] or {}
   end
-  local bindings = bindings_for("core:focus_project_sidebar")
   local LineInput, line_bindings = require "core.line_input", {}
   for _, name in ipairs(LineInput.COMMANDS) do line_bindings[name] = bindings_for("core:" .. name) end
   local numbered_panes, number_bindings = require "core.numbered_panes", {}
@@ -514,7 +513,10 @@ function core.init()
   command.add(nil, {
     ["core:focus_project_sidebar"] = function() system.focus_project_sidebar(false) end,
   })
-  for _, binding in ipairs(bindings) do keymap.add {[binding] = "core:focus_project_sidebar"} end
+  -- The keys that move focus between the parts of a Pane also leave the Sidebar, whatever its cursor's row is.
+  for _, name in ipairs {"core:focus_project_sidebar", "pane:focus_local_next", "pane:focus_local_previous"} do
+    for _, binding in ipairs(bindings_for(name)) do keymap.add {[binding] = "core:focus_project_sidebar"} end
+  end
   for _, name in ipairs {"pane:close", "pane:close_others", "core:reopen_last_closed_pane"} do
     for _, binding in ipairs(bindings_for(name)) do
       keymap.add {[binding] = function()
