@@ -1591,6 +1591,37 @@ test.describe("Sidebar Snoozes", function()
     end)
   end)
 
+  test.it("goes up one level for each Left: from a Tab to its fold, then to the Project", function()
+    with_clock(function()
+      -- "done" is a Snoozed Pane's Tab, then a Terminal in the fold of older ones.
+      for label, projects in pairs({Snoozed = model(nil, {done=true}), older = model()}) do
+        if label == "older" then
+          projects[1].panes = {active=1, visible=1, {id="pane-1", group=1, name="init.lua"}}
+          projects[1].terminals = {{id="done", title="done", state="exited", activity=start - 20 * 24 * 60 * 60}}
+        end
+        -- P is the last Project, so End goes to its last row.
+        table.remove(projects, 2)
+        local view = SidebarView(function() end, {}, {}, label == "Snoozed" and {done=start + 3600} or {})
+        view:set_model(projects, 1)
+        view:on_focus(true)
+        view:on_key_pressed("end")
+        test.equal(view:get_cursor().kind, "terminal_group", label)
+        view:on_key_pressed("right")
+        view:on_key_pressed("end")
+        test.not_equal(view:get_cursor().kind, "terminal_group", label)
+        view:on_key_pressed("left")
+        test.equal(view:get_cursor().kind, "terminal_group", label .. ": the Tab's fold")
+        test.not_ok(view:get_cursor().collapsed, label .. ": the first Left collapsed the fold")
+        view:on_key_pressed("left")
+        test.equal(view:get_cursor().kind, "terminal_group", label .. ": the collapse moved the cursor")
+        test.ok(view:get_cursor().collapsed, label .. ": the second Left did not collapse the fold")
+        view:on_key_pressed("left")
+        test.equal(view:get_cursor().kind, "project", label .. ": the collapsed fold's Project")
+        test.not_ok(view:get_cursor().collapsed, label .. ": Left on the fold collapsed the Project")
+      end
+    end)
+  end)
+
   test.it("shows a question from a Snoozed Pi on the Snoozed fold, also in a collapsed Project", function()
     with_clock(function()
       local view = SidebarView(function() end, {["project:C:/P"] = true}, {}, {asks=start + 3600})

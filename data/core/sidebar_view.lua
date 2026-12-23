@@ -736,13 +736,17 @@ function SidebarView:on_key_pressed(key, repeating)
   elseif row and (key == "left" or key == "right") and self.query == "" then
     if key == "left" and row.kind == "project" and (row.collapsed or not row.key) then
       if not row.project.scratch then self:ask_unload(row, asked, repeating) end
-    elseif row.key then
-      if row.collapsed == (key == "right") then self:toggle(row.key, row.collapsed)
-      elseif key == "right" then self:on_key_pressed("down") end
+    elseif row.key and row.collapsed == (key == "right") then self:toggle(row.key, row.collapsed)
+    elseif row.key and key == "right" then self:on_key_pressed("down")
     elseif key == "left" and row.project then
+      -- Up one level: from a Tab in a fold to the fold, and from any other row to its Project.
       for index = self.cursor - 1, 1, -1 do
         local parent = self.rows[index]
-        if parent.kind == "project" and parent.project == row.project then self.cursor = index; break end
+        if parent.project == row.project
+          and (parent.kind == "project" or row.depth == 2 and parent.kind == "terminal_group") then
+          self.cursor = index
+          break
+        end
       end
     end
     self:reveal_cursor()

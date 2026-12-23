@@ -60,6 +60,8 @@ A marked row that the scroll hides shows in an Attention Pill at that edge of it
 
 The list scrolls by itself only for a new selected row or a keyboard cursor move. Model updates keep the user's scroll. The hover highlight stays under the pointer while the list scrolls.
 
+Left collapses the cursor's open row. On any other row it moves up one level: from a Tab in a Snoozed or age fold to the fold, and from the collapsed fold to the Project.
+
 A wheel notch scrolls three Project rows. The drawn list follows on a critically damped spring and keeps its speed between notches, so fast notches blend into one motion. A notch against the remaining motion starts from the drawn position, and the list slows down before it turns.
 
 Run `ui/sidebar_view.lua` after changes. Check the `project-sidebar-pills` render scenario after visual changes.
