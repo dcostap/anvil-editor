@@ -70,7 +70,7 @@ local function find_record(name)
 end
 
 -- `ctx` holds the server's parts: `server`, `reply`, `fail`, `log`, `find_device`, `save_devices`, `add_client`,
--- `write_file`, `stalled` and `protocol`.
+-- `write_file`, `stalled`, `remove_guest` and `protocol`.
 function M.new(ctx)
   local server, reply, fail, log = ctx.server, ctx.reply, ctx.fail, ctx.log
   local R, dialers = {}, {}
@@ -91,7 +91,8 @@ function M.new(ctx)
   -- Opens one spare connection at the Machine of a Work Permission while `active()` returns the permission.
   -- Returns the served Client, or nil and an error.
   local function open_spare(device, active)
-    local path = records_directory() .. PATHSEP .. device.work.machine .. ".json"
+    -- A guest grant keeps its record apart from the paired Machines.
+    local path = device.work.path or records_directory() .. PATHSEP .. device.work.machine .. ".json"
     local record = read_record(path)
     -- A record without a pin connects without TLS, and an empty pin accepts any certificate.
     if not record or record.machine ~= device.work.machine or not valid_pin(record.pin) then
@@ -171,6 +172,29 @@ function M.new(ctx)
     end)
   end
 
+  -- The device that a Machine logs in as through a Reverse Dial, or nil and an error.
+  local function work_device(record)
+    local token = net.random_token()
+    local protected, err = machine.protect(token)
+    if not protected then return nil, tostring(err) end
+    return {id = net.random_token():sub(1, 16), level = "full", paired = os.time(), name = record.host,
+      token = machine.content_version(token), work = {machine = record.machine, pin = record.pin, token = to_hex(protected)}}
+  end
+
+  -- Gives the helper of an accepted invite Full control through the record at `path`, in memory only, and dials it.
+  -- Returns the device, or nil, an error code and a message.
+  function R.grant_guest(path)
+    local record = read_record(path)
+    if not record or not valid_pin(record.pin) then return nil, "invalid_reply", "The invite gave no valid record" end
+    if record.machine == server.machine then return nil, "same_machine", "This invite is from this PC" end
+    local device, err = work_device(record)
+    if not device then return nil, "protect_failed", err end
+    device.work.path = path
+    server.temporary[#server.temporary + 1] = device
+    dial(device.id)
+    return device
+  end
+
   -- `work.set {machine, on}` gives or removes a Work Permission for a paired Machine, by Machine ID or host.
   -- Only the owner at this PC can change it.
   local function set_work(client, id, params)
@@ -212,11 +236,8 @@ function M.new(ctx)
         return reply(client, id, {result = {on = true, machine = record.machine, device = device.id, name = device.name}})
       end
     end
-    local token = net.random_token()
-    local protected, err = machine.protect(token)
-    if not protected then return fail(client, id, "protect_failed", tostring(err)) end
-    local device = {id = net.random_token():sub(1, 16), level = "full", paired = os.time(), name = record.host,
-      token = machine.content_version(token), work = {machine = record.machine, pin = record.pin, token = to_hex(protected)}}
+    local device, err = work_device(record)
+    if not device then return fail(client, id, "protect_failed", err) end
     local devices = require("core.common").merge(server.devices)
     devices[#devices + 1] = device
     if not pcall(ctx.save_devices, devices) then return fail(client, id, "save_failed", "Cannot save Work Permission") end
@@ -289,7 +310,22 @@ function M.new(ctx)
         return refuse("another device already offers Machine " .. hello.machine)
       end
     end
-    if not device.machine then
+    for _, other in ipairs(server.temporary) do
+      if other ~= device and other.machine == hello.machine then
+        -- A PC that lost its grant comes back with a new invite. It replaces only a guest without a connection.
+        if device.level ~= "guest"
+            or count_clients(function(old) return old.device == other.id end) > 0 then
+          return refuse("another guest already offers Machine " .. hello.machine)
+        end
+        ctx.remove_guest(other)
+        break
+      end
+    end
+    if device.level == "guest" then
+      -- A guest names its own Machine ID. It must not take the route of the owner's Machine.
+      if find_record(hello.machine) then return refuse("a guest claims paired Machine " .. hello.machine) end
+      device.machine = hello.machine
+    elseif not device.machine then
       device.machine = hello.machine
       local saved, err = pcall(ctx.save_devices)
       if not saved then

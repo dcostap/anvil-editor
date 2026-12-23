@@ -950,6 +950,14 @@ _Avoid_: Reverse pairing, reverse permission
 A connection that a Machine opens to a paired Machine that has its Work Permission, after which the paired Machine uses it as a Client.
 _Avoid_: Tunnel, callback connection
 
+**Guest**:
+A PC that accepted an Invite, so that the helper can work on it. It gets no access to the helper's PC, and the access ends with the session.
+_Avoid_: Visitor, client PC
+
+**Invite**:
+A one-time text that the helper sends to another person. When that person accepts it in Anvil, their PC becomes a Guest.
+_Avoid_: Pairing code, share link
+
 **Swarm**:
 All of the user's paired Machines.
 _Avoid_: Fleet, cluster

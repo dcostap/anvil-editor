@@ -233,6 +233,18 @@ While a Machine has links, the server keeps `USERDIR/machine/reverse/<Machine ID
 
 Run `runtime/machine_reverse.lua` after changes.
 
+### Guests
+
+`core.serve_guest` lets the owner (the helper) work on another person's PC. The other PC gets no access to the helper's PC. Both servers keep the grant in memory, so it never outlives them. No command or Dialog uses it yet.
+
+- `guest.invite {}` on the helper's server makes an invite and gives `{port, pin, secret, expires_in}`. The secret is random, works one time and lasts one hour. A new invite replaces an unused one. `guest.cancel {}` ends an unused invite.
+- The first invite opens the **guest door**, a second loopback listener on a free port. A public forwarder must point at this port, never at the normal port. The door needs TLS and accepts only an invite secret or a guest's token. The normal port refuses guests. The door holds at most 12 connections, 4 of them before login. It closes when no guest and no invite remain.
+- `guest.accept {host, port, pin, secret}` on the other PC connects, accepts only the certificate `pin`, and saves a record in `USERDIR/machine/guest`. Then it gives the helper a Work Permission in `server.temporary` and dials as in [Reverse Dial](#reverse-dial). The server deletes these records when it starts and stops.
+- A guest can call only `ping` and `reverse.offer`. It cannot offer the Machine ID of a paired Machine. A PC that comes back with a new invite replaces its old guest only when that guest has no connection.
+- `devices.list` shows grants with `temporary = true`, on both PCs. `devices.revoke` ends one at once. Each server also ends a grant after 10 minutes without a connection.
+
+All three methods accept only the local owner. Run `runtime/machine_guest.lua` and `runtime/machine_reverse.lua` after changes.
+
 ### Commands and Device Tools
 
 `core.serve_exec` runs a command for a Pi on another Machine. All three methods need Full control:

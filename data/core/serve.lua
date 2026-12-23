@@ -62,7 +62,7 @@ local FULL_CONTROL = {["projects.add"] = true, ["files.transfer"] = true, ["layo
   ["pi.image"] = true, ["pi.compact"] = true, ["sharing.set"] = true, ["external.register"] = true, ["external.post"] = true, ["chat.read"] = true,
   ["chat.recipients"] = true, ["chat.send"] = true, ["chat.reply"] = true, ["ports.open"] = true, ["ports.read"] = true,
   ["ports.write"] = true, ["ports.close"] = true, ["work.set"] = true, ["exec.start"] = true, ["exec.read"] = true,
-  ["exec.cancel"] = true, ["audio.attach"] = true, ["audio.transcribe"] = true, ["audio.speak"] = true, ["audio.cancel"] = true}
+  ["exec.cancel"] = true, ["guest.invite"] = true, ["guest.cancel"] = true, ["guest.accept"] = true, ["audio.attach"] = true, ["audio.transcribe"] = true, ["audio.speak"] = true, ["audio.cancel"] = true}
 -- Tailscale Serve and other forwarders need a port that stays the same across restarts.
 local DEFAULT_PORT, OWNER_CHECK_SECONDS = 7690, 1
 if PLATFORM == "Windows" or linux_terminal then
@@ -79,6 +79,8 @@ local TLS_HANDSHAKE = 0x16
 local server, test_root, lose_reply, fixed_port, owner, owner_created, waiting
 -- The Reverse Dial and Work Permissions (`core.serve_reverse`).
 local reverse
+-- Guests of an invite (`core.serve_guest`). `--test-guest-seconds <n>` shortens the time until an absent guest ends.
+local guest, guest_seconds
 -- `--test-lan-address <address>` replaces the address of all networks, so a test opens no port to the network.
 local lan_address = "0.0.0.0"
 
@@ -188,6 +190,10 @@ local function find_device(id)
   for i, device in ipairs(server.devices) do
     if device.id == id then return device, i end
   end
+  -- The grants of invites are in memory only, so they have no index in the saved devices.
+  for _, device in ipairs(server.temporary) do
+    if device.id == id then return device end
+  end
 end
 
 -- A pairing code works one time, for PAIRING_TIME seconds, with PAIRING_ATTEMPTS wrong attempts.
@@ -207,7 +213,7 @@ local function pair_device(params)
   server.pairing = nil
   -- Only the holder of a regular device token can renew its grant. A name or an address is not proof.
   local old, index = find_device(params.device)
-  local renew = old and not old.work and not old.machine and not pairing.replace
+  local renew = index and not old.work and not old.machine and not pairing.replace
     and type(params.token) == "string" and machine.content_version(params.token) == old.token
   local token = renew and params.token or net.random_token()
   local device = {id = renew and old.id or net.random_token():sub(1, 16), level = pairing.level, paired = os.time(),
@@ -231,20 +237,33 @@ end
 
 -- Returns the access level, the device and a new device's token. Returns nil and an error code
 -- when the credentials are not valid.
-local function log_in(params, reverse_device)
+local function log_in(params, reverse_device, at_guest_door)
+  if at_guest_door then return guest.log_in(params) end
   if params.pair ~= nil then
     local device, token = pair_device(params)
     if not device then return nil, token end
     return device.level, device, token
   elseif params.device ~= nil then
     local device = find_device(params.device)
-    if device and (not device.work or device.id == reverse_device) and type(params.token) == "string"
+    if device and device.level ~= "guest" and (not device.work or device.id == reverse_device) and type(params.token) == "string"
         and machine.content_version(params.token) == device.token then
       return device.level, device
     end
   elseif params.token == server.token then
     return "full"
   end
+end
+
+-- Opens a loopback listener on a free port. Returns the listener and the port, or nil and an error.
+local function open_free_listener(address, token)
+  local listener, err
+  for i = 1, 128 do
+    -- Spread attempts across the range: Windows can exclude many adjacent ports.
+    local port = 49152 + (tonumber(token:sub(1, 4), 16) + i * 127) % 16384
+    listener, err = net.create_server(address, port)
+    if listener then return listener, port end
+  end
+  return nil, err
 end
 
 local function open_listener(token)
@@ -255,19 +274,16 @@ local function open_listener(token)
     if not listener then error("Cannot listen on port " .. fixed_port .. ": " .. tostring(err)) end
     return listener, fixed_port
   end
-  local listener, port, err
+  local listener, err
   if not fixed_port then
     listener, err = net.create_server(address, DEFAULT_PORT)
     if listener then return listener, DEFAULT_PORT end
     log("Machine server cannot use port %d, so it uses another port: %s", DEFAULT_PORT, tostring(err))
   end
-  for i = 1, 128 do
-    -- Spread attempts across the range: Windows can exclude many adjacent ports.
-    port = 49152 + (tonumber(token:sub(1, 4), 16) + i * 127) % 16384
-    listener, err = net.create_server(address, port)
-    if listener then return listener, port end
-  end
-  error("Cannot open the Machine server's listener: " .. tostring(err))
+  local port
+  listener, port = open_free_listener(address, token)
+  if listener then return listener, port end
+  error("Cannot open the Machine server's listener: " .. tostring(port))
 end
 
 -- The server's TLS certificate stays in USERDIR, because paired Clients pin it.
@@ -772,12 +788,17 @@ local function list_devices(client, id)
     devices[#devices + 1] = {id = device.id, name = device.name, level = device.level, paired = device.paired,
       work = device.work and device.work.machine or nil, machine = device.machine}
   end
+  for _, device in ipairs(server.temporary) do
+    devices[#devices + 1] = {id = device.id, name = device.name, level = device.level, paired = device.paired,
+      work = device.work and device.work.machine or nil, machine = device.machine, temporary = true}
+  end
   reply(client, id, {result = {devices = devices}})
 end
 
 -- `devices.revoke {device}` removes the device and closes its connections at once.
 local function revoke_device(client, id, params)
   local device, index = find_device(params.device)
+  if device and guest.remove(device) then return reply(client, id, {result = true}) end
   if not index then return fail(client, id, "unknown_device", "This Machine has no such device") end
   local devices, reserved = common.merge(server.devices), common.merge(server.reserved)
   table.remove(devices, index)
@@ -826,7 +847,7 @@ local function handle(client, id, body, bytes)
       return fail(client, id, "protocol", "This Machine uses another protocol version", {protocol = PROTOCOL})
     end
     local level, device, token
-    if reverse.check_hello(client, params) then level, device, token = log_in(params, client.reverse) end
+    if reverse.check_hello(client, params) then level, device, token = log_in(params, client.reverse, client.guest) end
     if not level then
       client.closing = true
       if device == "save_failed" then return fail(client, id, device, "Cannot save device registry") end
@@ -857,6 +878,9 @@ local function handle(client, id, body, bytes)
   if not client.authorized then
     client.closing = true
     return fail(client, id, "unauthorized", "Send hello first")
+  end
+  if not guest.allows(client, request.method) then
+    return fail(client, id, "forbidden", "This PC is a guest: it cannot use this Machine")
   end
   reverse.request(client, request.method)
   if FULL_CONTROL[request.method] and client.level ~= "full" then
@@ -930,8 +954,8 @@ local function poll_client(client)
         -- The handshake reads these bytes, and the next reads give the requests.
         client.socket:start_tls(server.tls, chunk)
         chunk = ""
-      elseif client.lan then
-        log("Machine server refused a Client on the local network without TLS")
+      elseif client.lan or client.guest then
+        log("Machine server refused a Client from the network without TLS")
         client.dead = true
         return
       end
@@ -953,19 +977,22 @@ local function add_reverse_client(socket, decoder, device)
   return client
 end
 
-local function accept(listener, lan)
+local function accept(listener, lan, at_guest_door)
   for _ = 1, 4 do
     if #server.clients >= MAX_CLIENTS then break end
     local socket = listener:accept()
     if not socket then break end
     server.clients[#server.clients + 1] = {socket = socket, decoder = machine.decoder(MAX_REQUEST_JSON, 0),
-      deadline = system.get_time() + HELLO_TIMEOUT, first_read = true, lan = lan}
+      deadline = system.get_time() + HELLO_TIMEOUT, first_read = true, lan = lan, guest = at_guest_door}
   end
 end
 
 local function poll()
   accept(server.listener, false)
   if server.lan then accept(server.lan, true) end
+  guest.poll()
+  local door = guest.door()
+  if door then accept(door, false, true) end
   local now = system.get_time()
   for i = #server.clients, 1, -1 do
     local client = server.clients[i]
@@ -987,7 +1014,7 @@ local function start(listed)
   server = {listener = listener, port = port, token = token, projects = listed, clients = {},
     saves = {}, save_order = {}, devices_path = directory .. PATHSEP .. "devices.json",
     machine = machine_id(directory), epoch = net.random_token():sub(1, 16),
-    discovery = directory .. PATHSEP .. "server.json", owner_check = system.get_time(), on_close = {},
+    temporary = {}, discovery = directory .. PATHSEP .. "server.json", owner_check = system.get_time(), on_close = {},
     private = {}}
   local user = system.absolute_path(USERDIR) or USERDIR
   for _, name in ipairs({"machine", "machines", "control", "storage" .. PATHSEP .. "ws", "storage-history", "journal"}) do
@@ -1046,8 +1073,17 @@ local function start(listed)
   end
   reverse = require("core.serve_reverse").new({server = server, reply = reply, fail = fail, log = log,
     find_device = find_device, save_devices = save_devices, add_client = add_reverse_client,
-    write_file = write_file, stalled = stalled, protocol = PROTOCOL})
+    write_file = write_file, stalled = stalled, protocol = PROTOCOL,
+    remove_guest = function(device) guest.remove(device) end})
   for name, method in pairs(reverse.methods) do services[name] = method end
+  guest = require("core.serve_guest").new({server = server, reply = reply, fail = fail, log = log,
+    find_device = find_device, grant = reverse.grant_guest, max_name = MAX_NAME, gone_seconds = guest_seconds,
+    listen = function()
+      local address = net.resolve_address("127.0.0.1")
+      if not address or address:wait_until_resolved(5000) ~= "success" then return nil, "no loopback address" end
+      return open_free_listener(address, net.random_token())
+    end})
+  for name, method in pairs(guest.methods) do services[name] = method end
   server.on_close[#server.on_close + 1] = reverse.closed
   reverse.start()
   server.sessions_by_project = service_context.sessions_by_project
@@ -1071,6 +1107,8 @@ function core.init()
       lose_reply = ARGS[first + 1]
     elseif ARGS[first] == "--test-lan-address" then
       lan_address = ARGS[first + 1]
+    elseif ARGS[first] == "--test-guest-seconds" then
+      guest_seconds = tonumber(ARGS[first + 1])
     elseif ARGS[first] == "--port" or ARGS[first] == "--owner" then
       local value = tonumber(ARGS[first + 1])
       if not value then
@@ -1116,6 +1154,7 @@ local function shutdown()
   if not server then return end
   for _, client in ipairs(server.clients) do client.socket:close() end
   if reverse then reverse.stop() end
+  if guest then guest.stop() end
   server.listener:close()
   if server.lan then server.lan:close() end
   -- Another server can have replaced the discovery file. Remove only this server's file.
