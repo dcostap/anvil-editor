@@ -57,7 +57,7 @@ test.describe("Machine guest", function()
       return found
     end
     context.helper, context.helper_discovery = machine_server.start(context.helper_user,
-      {"--test-guest-seconds", "6", context.project})
+      {"--test-guest-seconds", "6", "--test-guest-address", "127.0.0.1", context.project})
     context.guest, context.guest_discovery = machine_server.start(context.guest_user,
       {"--test-root", context.store, context.project})
     context.helper_owner = context.client(machine_server.discovery_path(context.helper_user))
@@ -69,6 +69,7 @@ test.describe("Machine guest", function()
   end)
 
   test.after_each(function(context)
+    if context.restore then context.restore() end
     for _, client in ipairs(context.clients) do client:close() end
     machine_server.stop(context.guest)
     machine_server.stop(context.helper)
@@ -78,7 +79,7 @@ test.describe("Machine guest", function()
   local function invite(context)
     local err, made = call(context.helper_owner, "guest.invite", {})
     test.is_nil(err, err and err.message)
-    return {host = "127.0.0.1", port = made.port, pin = made.pin, secret = made.secret}
+    return {host = made.host, port = made.port, pin = made.pin, secret = made.secret}
   end
 
   local function join(context)
@@ -192,6 +193,62 @@ test.describe("Machine guest", function()
     test.is_nil(call(context.guest_owner, "guest.accept", invite(context)))
     coroutine.yield(3)
     test.not_ok(exists(context.relay_file), "A guest took the route of a paired Machine")
+  end)
+
+  -- A fake Tailscale CLI with the settings of a real one: `off` keeps the port's Funnel permission.
+  local function fake_tailscale(options)
+    local fake = {tcp = {["7690"] = "localhost:7690", ["443"] = options.used}, funnel = {}, commands = {}}
+    function fake.run(args, on_done)
+      local line = table.concat(args, " ")
+      fake.commands[#fake.commands + 1] = line
+      if line == "status --json" then
+        return on_done('{"BackendState":"Running","Self":{"ID":"node1","DNSName":"desk.tail1.ts.net.","CapMap":{'
+          .. (options.allowed and '"funnel": null' or '"https": null') .. '}}}')
+      elseif line == "serve status --json" then
+        local tcp = {}
+        for port, target in pairs(fake.tcp) do tcp[port] = {TCPForward = target} end
+        return on_done(json.encode({TCP = tcp}))
+      end
+      local kind, port, target = line:match("^(%l+) %-%-bg %-%-tcp (%d+) tcp://(localhost:%d+)$")
+      if kind then
+        fake.tcp[port], fake.funnel[port] = target, kind == "funnel" or nil
+        return on_done("")
+      end
+      port = line:match("^serve %-%-tcp (%d+) off$")
+      if port then fake.tcp[port] = nil; return on_done("") end
+      on_done(nil, "unexpected command: " .. line)
+    end
+    return fake
+  end
+
+  test.it("makes a port public through Funnel and leaves other Tailscale settings alone", function(context)
+    local access = require "core.machine_access"
+    local run = access.run
+    context.restore = function() access.run = run end
+    local fake = fake_tailscale({allowed = true, used = "localhost:3000"})
+    access.run = fake.run
+    local err, found
+    access.open_funnel(50123, function(...) err, found = ... end)
+    test.is_nil(err, err and err.message)
+    test.same(found, {host = "desk.tail1.ts.net", port = 8443})
+    test.ok(fake.funnel["8443"])
+    access.close_funnel(50123, function(e) err = e end)
+    test.is_nil(err)
+    test.is_nil(next(fake.funnel), "A Funnel permission stayed")
+    test.same(fake.tcp, {["7690"] = "localhost:7690", ["443"] = "localhost:3000"})
+    -- Nothing leads to this port any more, so a second end changes nothing.
+    local count = #fake.commands
+    access.close_funnel(50123, function(e) err = e end)
+    test.is_nil(err)
+    test.equal(#fake.commands, count + 1)
+
+    -- Without the permission, it names the page that gives it and runs no command that would wait.
+    fake = fake_tailscale({allowed = false})
+    access.run = fake.run
+    access.open_funnel(50123, function(...) err, found = ... end)
+    test.equal(err.code, "no_funnel")
+    test.equal(err.url, "https://login.tailscale.com/f/funnel?node=node1")
+    test.same(fake.commands, {"status --json"})
   end)
 
   test.it("refuses an invite whose certificate does not match", function(context)

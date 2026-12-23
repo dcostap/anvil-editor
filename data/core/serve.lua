@@ -81,6 +81,8 @@ local server, test_root, lose_reply, fixed_port, owner, owner_created, waiting
 local reverse
 -- Guests of an invite (`core.serve_guest`). `--test-guest-seconds <n>` shortens the time until an absent guest ends.
 local guest, guest_seconds
+-- `--test-guest-address <host>` puts this address in invites, so a test does not use Tailscale.
+local guest_address
 -- `--test-lan-address <address>` replaces the address of all networks, so a test opens no port to the network.
 local lan_address = "0.0.0.0"
 
@@ -792,7 +794,7 @@ local function list_devices(client, id)
     devices[#devices + 1] = {id = device.id, name = device.name, level = device.level, paired = device.paired,
       work = device.work and device.work.machine or nil, machine = device.machine, temporary = true}
   end
-  reply(client, id, {result = {devices = devices}})
+  reply(client, id, {result = {devices = devices, invite_expires_in = guest.invite_left()}})
 end
 
 -- `devices.revoke {device}` removes the device and closes its connections at once.
@@ -1078,6 +1080,7 @@ local function start(listed)
   for name, method in pairs(reverse.methods) do services[name] = method end
   guest = require("core.serve_guest").new({server = server, reply = reply, fail = fail, log = log,
     find_device = find_device, grant = reverse.grant_guest, max_name = MAX_NAME, gone_seconds = guest_seconds,
+    address = guest_address, write_file = write_file,
     listen = function()
       local address = net.resolve_address("127.0.0.1")
       if not address or address:wait_until_resolved(5000) ~= "success" then return nil, "no loopback address" end
@@ -1109,6 +1112,8 @@ function core.init()
       lan_address = ARGS[first + 1]
     elseif ARGS[first] == "--test-guest-seconds" then
       guest_seconds = tonumber(ARGS[first + 1])
+    elseif ARGS[first] == "--test-guest-address" then
+      guest_address = ARGS[first + 1]
     elseif ARGS[first] == "--port" or ARGS[first] == "--owner" then
       local value = tonumber(ARGS[first + 1])
       if not value then

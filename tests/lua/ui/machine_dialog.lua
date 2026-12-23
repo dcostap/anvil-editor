@@ -41,7 +41,7 @@ test.describe("Machines Dialog", function()
 
   test.before_each(function(context)
     context.run = access.run
-    context.set_clipboard = system.set_clipboard
+    context.set_clipboard, context.get_clipboard = system.set_clipboard, system.get_clipboard
     context.hosted, context.select = system.is_hosted_surface, system.select_project
     system.set_clipboard = function(text) context.clipboard = text end
     context.project = USERDIR .. PATHSEP .. "machine-dialog-" .. math.floor(system.get_time() * 1000000)
@@ -50,13 +50,13 @@ test.describe("Machines Dialog", function()
     test.ok(common.mkdirp(second))
     -- The server shares on another loopback address, so the tests open no port to the network.
     context.server, context.discovery = machine_server.start(USERDIR,
-      { "--test-lan-address", "127.0.0.2", context.project, second })
+      { "--test-lan-address", "127.0.0.2", "--test-guest-address", "127.0.0.1", context.project, second })
     context.owner = MachineClient.new(machine_server.discovery_path(USERDIR))
   end)
 
   test.after_each(function(context)
     access.run = context.run
-    system.set_clipboard = context.set_clipboard
+    system.set_clipboard, system.get_clipboard = context.set_clipboard, context.get_clipboard
     system.is_hosted_surface, system.select_project = context.hosted, context.select
     local open = dialog.current()
     if open then open:close() end
@@ -237,6 +237,113 @@ test.describe("Machines Dialog", function()
     test.equal(#MachineClient.records(), 0)
     local _, listed = call(context.owner, "devices.list", {})
     test.equal(#listed.devices, 0)
+  end)
+
+  -- One user folder holds one Dialog, so the other PC is a second server that a Client drives.
+  local function other_pc(context, name)
+    local user = context.project .. PATHSEP .. name
+    test.ok(common.mkdirp(user))
+    local discovery
+    context.other, discovery = machine_server.start(user, { "--test-guest-address", "127.0.0.1", context.project })
+    return MachineClient.new(machine_server.discovery_path(user)), discovery
+  end
+
+  test.it("invites another PC, shows it, and ends its access", function(context)
+    access.run = function(_, on_done) on_done(nil, "missing") end
+    local open = open_dialog("machine:control_another_pc")
+    wait_until(function() return context.clipboard ~= nil end, "The invite is not on the clipboard")
+    local host, port, pin, secret = context.clipboard:match("^anvil%-invite:([^:]+):(%d+)/(%x+)/(%x+)$")
+    test.not_nil(host, context.clipboard)
+    wait_until(function() return open.copy_invite_button.visible end, "The invite does not show")
+
+    local other, discovery = other_pc(context, "guest")
+    test.is_nil((call(other, "guest.accept", { host = host, port = tonumber(port), pin = pin, secret = secret })))
+    wait_until(function()
+      return open.session_list.rows[1] and open.session_list.rows[1].machine == discovery.machine
+    end, "The other PC does not show")
+    -- The invite is used, so the Dialog no longer offers it.
+    wait_until(function() return not open.copy_invite_button.visible end, "The used invite still shows")
+    -- The other PC is a Machine like any other, and not a device with access to this PC.
+    wait_until(function() return #open.machine_list.rows == 1 end, "The other PC is not in the Machines list")
+    test.equal(open.machine_list.rows[1].machine, discovery.machine)
+    test.equal(#open.device_list.rows, 0)
+    open.page_control:choose("others")
+    wait_until(function() return open.open_button.enabled end, "The other PC is not online")
+    test.ok(open.open_button:activate())
+    wait_until(function() return open.project_list:selected_row() end, "The other PC has no Projects")
+
+    open.page_control:choose("invites")
+    open.session_list:select(1)
+    test.ok(open.end_button:activate())
+    wait_until(function() return #open.session_list.rows == 0 and #open.machine_list.rows == 0 end, "The access did not end")
+    other:close()
+  end)
+
+  test.it("cancels an invite that nobody used, also after the Dialog closed", function(context)
+    access.run = function(_, on_done) on_done(nil, "missing") end
+    local open = open_dialog("machine:control_another_pc")
+    wait_until(function() return context.clipboard ~= nil end, "No invite")
+    open:close()
+    open = open_dialog("machine:manage")
+    open.page_control:choose("invites")
+    wait_until(function() return open.cancel_invite_button.visible end, "The waiting invite does not show")
+    -- Anvil keeps only the hash of the invite, so it cannot copy it again.
+    test.not_ok(open.copy_invite_button.visible)
+    test.ok(open.cancel_invite_button:activate())
+    wait_until(function() return not open.cancel_invite_button.visible end, "The invite did not end")
+    local _, listed = call(context.owner, "devices.list", {})
+    test.is_nil(listed.invite_expires_in)
+  end)
+
+  test.it("asks before it accepts an invite, and can end the access", function(context)
+    access.run = function(_, on_done) on_done(nil, "missing") end
+    local helper = other_pc(context, "helper")
+    local _, made = call(helper, "guest.invite", {})
+    local text = string.format("anvil-invite:%s:%d/%s/%s", made.host, made.port, made.pin, made.secret)
+    -- A chat app can add spaces and line breaks. The command takes the invite from the clipboard.
+    system.get_clipboard = function() return "  " .. text:sub(1, 60) .. "\n" .. text:sub(61) .. "\n" end
+    local open = open_dialog("machine:paste_invite")
+    test.ok(open.allow_button.enabled)
+    test.ok(open.invite_question.visible)
+    -- Opening the Dialog and pressing Enter in the field accept nothing.
+    test.equal(open.focused, open.invite_field)
+    open:confirm()
+    test.equal(open.focused, open.allow_button)
+    local _, before = call(context.owner, "devices.list", {})
+    test.equal(#before.devices, 0)
+
+    open:confirm()
+    wait_until(function() return #open.session_list.rows == 1 end, "The access does not show")
+    test.equal(open.session_list.rows[1].work ~= nil, true)
+    test.equal(open.invite_field:get_text(), "")
+    open.session_list:select(1)
+    test.ok(open.end_button:activate())
+    wait_until(function() return #open.session_list.rows == 0 end, "The access did not end")
+
+    -- A used invite says so, and text that is not an invite cannot be accepted.
+    type_into(open, open.invite_field, text)
+    test.ok(open.allow_button:activate())
+    wait_until(function() return open.invite_error ~= nil end, "A used invite was accepted")
+    open.invite_field:select_all()
+    type_into(open, open.invite_field, "hello")
+    test.not_ok(open.allow_button.enabled)
+    test.not_ok(open.invite_question.visible)
+    helper:close()
+  end)
+
+  test.it("offers the Tailscale page when Funnel is off", function(context)
+    access.run = function(_, on_done) on_done(nil, "missing") end
+    local open = open_dialog("machine:manage")
+    open.page_control:choose("invites")
+    local request = open.owner.request
+    function open.owner:request(method, params, bytes, on_reply)
+      if method ~= "guest.invite" then return request(self, method, params, bytes, on_reply) end
+      on_reply({ code = "no_funnel", message = "Allow Funnel first.", url = "https://login.tailscale.com/f/funnel?node=x" })
+    end
+    test.ok(open.invite_button:activate())
+    test.ok(open.funnel_button.visible)
+    test.equal(open.invite_status.text, "Allow Funnel first.")
+    test.is_nil(context.clipboard)
   end)
 
   test.it("grants and removes Work Permission without forgetting the paired Machine", function(context)

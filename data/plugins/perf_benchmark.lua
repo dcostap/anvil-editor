@@ -1454,7 +1454,8 @@ local function scenario_is_ready()
     file_types.open()
     return false
   end
-  if benchmark.scenario == "machines-dialog" or benchmark.scenario == "machines-dialog-others" then
+  if benchmark.scenario == "machines-dialog" or benchmark.scenario == "machines-dialog-others"
+      or benchmark.scenario == "machines-dialog-invites" then
     -- The Machines Dialog with fixed rows. The scene connects to no server and does not run Tailscale.
     if require("core.ui.dialog").current() then return true end
     config.transitions = false
@@ -1475,7 +1476,14 @@ local function scenario_is_ready()
       { machine = "a", host = "pc-035.tailf9fe20.ts.net", port = 7690 },
       { machine = "b", host = "laptop.tailf9fe20.ts.net", port = 7690 },
     })
-    open:show_page(benchmark.scenario == "machines-dialog-others" and "others" or "this")
+    if benchmark.scenario == "machines-dialog-invites" then
+      open.session_list:set_rows({ { id = "c", name = "PEDRO-PC", level = "guest", temporary = true } })
+      open.invite_field:set_text("anvil-invite:pc-035.tailf9fe20.ts.net:443/" .. string.rep("ab", 32) .. "/" .. string.rep("cd", 32))
+      open.update_invites = function(self, _, found) getmetatable(self).update_invites(self, 3571.5, found) end
+      open.invite, open.invite_left = { text = "", made = 0 }, system.get_time() + 3571.5
+    end
+    open:show_page(benchmark.scenario == "machines-dialog-others" and "others"
+      or benchmark.scenario == "machines-dialog-invites" and "invites" or "this")
     open.access = { state = "on", address = "desktop-toros8f.tailf9fe20.ts.net:7690" }
     open:update_buttons()
     return false

@@ -235,15 +235,16 @@ Run `runtime/machine_reverse.lua` after changes.
 
 ### Guests
 
-`core.serve_guest` lets the owner (the helper) work on another person's PC. The other PC gets no access to the helper's PC. Both servers keep the grant in memory, so it never outlives them. No command or Dialog uses it yet.
+`core.serve_guest` lets the owner (the helper) work on another person's PC. The other PC gets no access to the helper's PC. Both servers keep the grant in memory, so it never outlives them. The **Invites** page of the Machines Dialog uses it. `machine:control_another_pc` opens the page, makes an invite and copies it. `machine:paste_invite` opens the page with an invite from the clipboard. Only **Allow** accepts it.
 
-- `guest.invite {}` on the helper's server makes an invite and gives `{port, pin, secret, expires_in}`. The secret is random, works one time and lasts one hour. A new invite replaces an unused one. `guest.cancel {}` ends an unused invite.
-- The first invite opens the **guest door**, a second loopback listener on a free port. A public forwarder must point at this port, never at the normal port. The door needs TLS and accepts only an invite secret or a guest's token. The normal port refuses guests. The door holds at most 12 connections, 4 of them before login. It closes when no guest and no invite remain.
+- `guest.invite {}` on the helper's server makes an invite and gives `{host, port, pin, secret, expires_in}`. As text it is `anvil-invite:<host>:<port>/<pin>/<secret>`. The secret is random, works one time and lasts one hour. A new invite replaces an unused one. `guest.cancel {}` ends an unused invite.
+- The first invite opens the **guest door**, a second loopback listener on a free port. Tailscale Funnel makes this port public (`machine_access.open_funnel`), never the normal port. The door needs TLS and accepts only an invite secret or a guest's token. The normal port refuses guests. The door holds at most 12 connections, 4 of them before login. It closes when no guest and no invite remain.
+- Funnel uses the first free port of 443, 8443 and 10000. The helper needs Tailscale with Funnel allowed; the other PC needs neither. Without the permission, the error has the `url` of the Tailscale page. `tailscale serve --tcp <port> off` alone keeps the port's Funnel permission, so Anvil first makes the port private, then removes it. The server ends Funnel when the door closes and when it stops. `USERDIR/machine/funnel` names the forwarded port, so the next server ends a forward that a crash left. Until then, the public address leads to a closed port.
 - `guest.accept {host, port, pin, secret}` on the other PC connects, accepts only the certificate `pin`, and saves a record in `USERDIR/machine/guest`. Then it gives the helper a Work Permission in `server.temporary` and dials as in [Reverse Dial](#reverse-dial). The server deletes these records when it starts and stops.
 - A guest can call only `ping` and `reverse.offer`. It cannot offer the Machine ID of a paired Machine. A PC that comes back with a new invite replaces its old guest only when that guest has no connection.
-- `devices.list` shows grants with `temporary = true`, on both PCs. `devices.revoke` ends one at once. Each server also ends a grant after 10 minutes without a connection.
+- `devices.list` shows grants with `temporary = true`, on both PCs, and `invite_expires_in` for an unused invite. `devices.revoke` ends one at once. Each server also ends a grant after 10 minutes without a connection.
 
-All three methods accept only the local owner. Run `runtime/machine_guest.lua` and `runtime/machine_reverse.lua` after changes.
+All three methods accept only the local owner. Tests start servers with `--test-guest-address`, so they never change the tailnet. Run `runtime/machine_guest.lua`, `runtime/machine_reverse.lua` and `ui/machine_dialog.lua` after changes. Check the `machines-dialog-invites` render scenario after visual changes.
 
 ### Commands and Device Tools
 

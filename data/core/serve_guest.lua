@@ -12,6 +12,8 @@ local net = require "net"
 local M = {}
 
 local INVITE_SECONDS, GONE_SECONDS = 3600, 600
+-- A new public name takes some seconds to reach every name server.
+local RESOLVE_SECONDS, RESOLVE_INTERVAL = 45, 3
 -- The guest door can be public. It holds few connections, so strangers leave room for the owner's own devices.
 local MAX_DOOR_CLIENTS, MAX_DOOR_STRANGERS = 12, 4
 -- All that a guest can call.
@@ -27,13 +29,41 @@ local function remove_records()
   end
 end
 
+-- The loopback port of the guest door, while Tailscale may forward to it. The next server ends a forward that a
+-- forced stop left behind.
+local function funnel_file()
+  return USERDIR .. PATHSEP .. "machine" .. PATHSEP .. "funnel"
+end
+
 -- `ctx` holds the server's parts: `server`, `reply`, `fail`, `log`, `find_device`, `listen` (a new loopback listener
--- and its port), `grant` (a Work Permission from a record), `max_name`, and `gone_seconds` for tests.
+-- and its port), `grant` (a Work Permission from a record), `max_name`, `write_file`, and `gone_seconds` and `address`
+-- for tests. `address` replaces Tailscale.
 function M.new(ctx)
   local server, reply, fail, log = ctx.server, ctx.reply, ctx.fail, ctx.log
   local gone_seconds = ctx.gone_seconds or GONE_SECONDS
   local G = {}
-  local door, door_port, invite
+  -- `route` is the public address of the door, and `opening` is true while Tailscale makes it.
+  local door, door_port, invite, route, opening
+  local access = require "core.machine_access"
+
+  local function end_funnel(target)
+    access.close_funnel(target, function(err)
+      if err then return log("Machine server cannot end Funnel: %s", tostring(err)) end
+      -- A newer door can have its own record.
+      local file = io.open(funnel_file(), "rb")
+      local saved = file and file:read("*a")
+      if file then file:close() end
+      if saved == tostring(target) then os.remove(funnel_file()) end
+    end)
+  end
+
+  local function close_door()
+    if not door then return end
+    door:close()
+    if not ctx.address then end_funnel(door_port) end
+    door, door_port, route = nil, nil, nil
+    log("Machine server closed the guest door")
+  end
 
   local function owner_only(client, id)
     if not client.device then return true end
@@ -44,19 +74,36 @@ function M.new(ctx)
   -- The helper
 
   -- `guest.invite {}` makes an invite that works one time and opens the guest door. A new invite replaces an unused
-  -- one. The caller adds the address, because the server does not know its forwarder.
+  -- one. Tailscale Funnel gives the door a public address while an invite or a guest uses it.
   local function start_invite(client, id)
     if not owner_only(client, id) then return end
+    if opening then return fail(client, id, "busy", "Another invite is on its way") end
     if not door then
       local listener, port = ctx.listen()
       if not listener then return fail(client, id, "listen_failed", "Cannot open the guest door: " .. tostring(port)) end
       door, door_port = listener, port
     end
-    local secret = net.random_token()
-    invite = {hash = machine.content_version(secret), expires = system.get_time() + INVITE_SECONDS}
-    log("Machine server made an invite")
-    reply(client, id, {result = {port = door_port, pin = server.tls:fingerprint(), secret = secret,
-      expires_in = INVITE_SECONDS}})
+    local function answer()
+      local secret = net.random_token()
+      invite = {hash = machine.content_version(secret), expires = system.get_time() + INVITE_SECONDS}
+      log("Machine server made an invite")
+      reply(client, id, {result = {host = route.host, port = route.port, pin = server.tls:fingerprint(),
+        secret = secret, expires_in = INVITE_SECONDS}})
+    end
+    if ctx.address then route = {host = ctx.address, port = door_port} end
+    if route then return answer() end
+    opening = true
+    ctx.write_file(funnel_file(), tostring(door_port))
+    access.open_funnel(door_port, function(err, found)
+      opening = false
+      if err then
+        log("Machine server cannot open Funnel: %s", tostring(err.message))
+        close_door()
+        return fail(client, id, err.code, err.message, {url = err.url})
+      end
+      route = found
+      answer()
+    end)
   end
 
   -- `guest.cancel {}` ends an unused invite.
@@ -64,6 +111,11 @@ function M.new(ctx)
     if not owner_only(client, id) then return end
     invite = nil
     reply(client, id, {result = {}})
+  end
+
+  -- The seconds that an unused invite still works, or nil.
+  function G.invite_left()
+    return invite and math.max(0, invite.expires - system.get_time()) or nil
   end
 
   -- Returns the level and the device of a connection at the guest door, and a new device's token.
@@ -119,7 +171,12 @@ function M.new(ctx)
       return fail(client, id, "invalid_request", "The invite is not complete")
     end
     local name = os.getenv("COMPUTERNAME") or os.getenv("HOSTNAME") or "Guest"
-    require("core.machine_client").pair(params.host, params.port, params.secret, name, function(err, path)
+    local resolve_until = system.get_time() + RESOLVE_SECONDS
+    local try
+    local function answered(err, path)
+      if err and err.code == "unresolved" and not client.dead and system.get_time() < resolve_until then
+        return require("core").add_background_thread(function() coroutine.yield(RESOLVE_INTERVAL); try() end)
+      end
       if err then return fail(client, id, err.code or "failed", err.message or "The invite failed") end
       -- A new invite of the same helper replaces the old grant. Its record is already in place.
       for i = #server.temporary, 1, -1 do
@@ -134,7 +191,12 @@ function M.new(ctx)
       device.seen = system.get_time()
       log("Machine server accepted the invite of Machine %s", device.work.machine)
       reply(client, id, {result = {machine = device.work.machine, device = device.id}})
-    end, {invite = true, pin = params.pin:lower(), directory = guest_directory()})
+    end
+    function try()
+      require("core.machine_client").pair(params.host, params.port, params.secret, name, answered,
+        {invite = true, pin = params.pin:lower(), directory = guest_directory()})
+    end
+    try()
   end
 
   ----------------------------------------------------------------------------------------------------------------
@@ -176,20 +238,22 @@ function M.new(ctx)
         guests = true
       end
     end
-    if door and not guests and not invite then
-      door:close()
-      door, door_port = nil, nil
-      log("Machine server closed the guest door")
-    end
+    if door and not guests and not invite and not opening then close_door() end
   end
 
   function G.stop()
     if door then door:close() end
+    -- When this fails, the record stays and the next server ends the forward.
+    if route and not ctx.address and access.close_funnel_now(route.port, door_port) then os.remove(funnel_file()) end
     door = nil
     remove_records()
   end
 
   remove_records()
+  local left = io.open(funnel_file(), "rb")
+  local target = left and tonumber(left:read("*a"))
+  if left then left:close() end
+  if target and not ctx.address then end_funnel(target) end
   G.methods = {["guest.invite"] = start_invite, ["guest.cancel"] = cancel_invite, ["guest.accept"] = accept_invite}
   return G
 end

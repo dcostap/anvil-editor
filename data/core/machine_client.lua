@@ -63,7 +63,7 @@ end
 local function open_socket(host, port, deadline, stopped, pin)
   local address = net.resolve_address(host)
   while address and address:get_status() == "waiting" and system.get_time() < deadline do coroutine.yield(0.01) end
-  if not address or address:get_status() ~= "success" then return nil, "Cannot resolve " .. host end
+  if not address or address:get_status() ~= "success" then return nil, "Cannot resolve " .. host, "unresolved" end
   local socket, err = net.open_tcp(address, port, pin ~= nil, pin)
   if not socket then return nil, tostring(err) end
   local status
@@ -144,8 +144,8 @@ function MachineClient.pair(host, port, code, name, on_done, options)
   core.add_thread(function()
     local function done(...) core.try(on_done, ...) end
     local deadline = system.get_time() + CONNECT_TIMEOUT
-    local socket, err = open_socket(host, port, deadline, function() return false end, options.pin or "")
-    if not socket then return done({code = "offline", message = err}) end
+    local socket, err, code_name = open_socket(host, port, deadline, function() return false end, options.pin or "")
+    if not socket then return done({code = code_name or "offline", message = err}) end
     local pin = socket:get_peer_fingerprint()
     if not pin then
       socket:close()

@@ -1,4 +1,5 @@
--- Connect to a Machine or share this PC. Pairing and Project selection stay inside the Dialog.
+-- Connect to a Machine, share this PC, or help on another person's PC with an invite. Pairing and Project selection
+-- stay inside the Dialog.
 
 local core = require "core"
 local machine_project = require "core.machine_project"
@@ -58,6 +59,24 @@ local function parse_address(text)
   if text:match("^[^%s:/]+$") then return text, DEFAULT_PORT end
 end
 
+-- An invite as text for a chat message. `parse_invite` returns its parts, or nil. A chat app can break the line.
+local function format_invite(made)
+  return string.format("anvil-invite:%s:%d/%s/%s", made.host, made.port, made.pin, made.secret)
+end
+
+local function parse_invite(text)
+  local host, port, pin, secret = text:gsub("%s", ""):match("anvil%-invite:([%w%.%-]+):(%d+)/(%x+)/(%x+)$")
+  port = tonumber(port)
+  if not port or port < 1 or port > 65535 or #pin ~= 64 then return end
+  return { host = host, port = port, pin = pin, secret = secret }
+end
+
+-- The PC name in a tailnet host name. An address stays whole.
+local function helper_name(host)
+  if host:match("^[%d%.]+$") then return host end
+  return host:match("^[^%.]+"):upper()
+end
+
 local function machine_label(record)
   if not record.port or record.port == DEFAULT_PORT then return record.host end
   return record.host .. ":" .. tostring(record.port)
@@ -66,7 +85,8 @@ end
 function MachineDialog:new()
   MachineDialog.super.new(self, { title = "Machines", width = 640 })
   self.page_control = Segmented({
-    options = { { value = "others", label = "Connect to a Machine" }, { value = "this", label = "Share this PC" } },
+    options = { { value = "others", label = "Connect to a Machine" }, { value = "this", label = "Share this PC" },
+      { value = "invites", label = "Invites" } },
     value = "others",
     on_change = function(page)
       self:show_page(page)
@@ -183,6 +203,35 @@ function MachineDialog:new()
     layout.Row { self.add_button },
   }
   self.pair_back = Button { label = "Back", on_click = function() self:show_page("others") end }
+
+  -- Invites
+  self.invite_button = Button { label = "Create Invite", kind = "primary", on_click = function() self:make_invite() end }
+  self.copy_invite_button = Button { label = "Copy", size = "small", visible = false, on_click = function()
+    if self.invite then system.set_clipboard(self.invite.text) end
+  end }
+  self.cancel_invite_button = Button { label = "Cancel", size = "small", visible = false,
+    on_click = function() self:cancel_invite() end }
+  self.funnel_button = Button { label = "Open Tailscale", size = "small", visible = false, on_click = function()
+    if self.funnel_url then common.open_in_system(self.funnel_url) end
+  end }
+  self.invite_status = layout.Text { grow = 1 }
+  self.invite_field = TextField { grow = 1, placeholder = "Paste invite", on_change = function()
+    self.invite_error = nil
+    self:update_buttons()
+  end }
+  self.invite_question = layout.Text { visible = false }
+  self.allow_button = Button { label = "Allow", kind = "primary", on_click = function() self:accept_invite() end }
+  self.session_list = List { row_height = row_h, max_rows = VISIBLE_ROWS,
+    draw_row = function(...) self:draw_session(...) end, on_select = function() self:update_buttons() end }
+  self.end_button = Button { label = "End", kind = "danger", size = "small", on_click = function() self:end_session() end }
+  self.sessions_group = layout.Group { title = "Connected now", self.session_list, layout.Row { justify = "end", self.end_button } }
+  self.invites_page = layout.Column {
+    self.sessions_group,
+    layout.Group { title = "Control another PC", layout.Row { self.invite_status, self.funnel_button,
+      self.copy_invite_button, self.cancel_invite_button, self.invite_button } },
+    layout.Group { title = "Let someone control this PC", layout.Row { self.invite_field, self.allow_button },
+      self.invite_question },
+  }
   self.peer_list = List { visible = false, row_height = row_h, max_rows = 4, click_activates = true,
     draw_row = function(peer, x, y, w, h)
       common.draw_text(ui.font(), style.dialog_text, ui.fit_text(ui.font(), peer.name, w), "left", x, y, w, h)
@@ -222,7 +271,7 @@ function MachineDialog:new()
     Button { label = "Back", on_click = function() self:show_page("others") end }, layout.Spacer {grow=1}, self.select_button } }
   self.body = layout.Column {
     layout.Row { self.page_control },
-    self.this_page, self.others_page, self.pair_page, self.projects_page,
+    self.this_page, self.others_page, self.pair_page, self.projects_page, self.invites_page,
   }
 
   self.owner = MachineClient.new(server_file(), function()
@@ -238,7 +287,7 @@ function MachineDialog:new()
   core.add_thread(function()
     local next_devices = 0
     while self.owner do
-      if self.owner.state == "ready" and (self.page == "this" or self.page == "others") and system.get_time() >= next_devices then
+      if self.owner.state == "ready" and (self.page ~= "projects") and system.get_time() >= next_devices then
         next_devices = system.get_time() + DEVICES_INTERVAL
         self:refresh_devices()
       end
@@ -254,7 +303,8 @@ function MachineDialog:show_page(page)
   self.page = page
   self.browsing = nil
   local this = page == "this"
-  self.page_control:set_value(this and "this" or "others")
+  self.page_control:set_value((this or page == "invites") and page or "others")
+  self.invites_page.visible = page == "invites"
   self.this_page.visible, self.others_page.visible = this, page == "others"
   self.pair_page.visible, self.projects_page.visible = page == "pair", page == "projects"
   self.pair_back.visible = #self.machine_list.rows > 0
@@ -265,13 +315,15 @@ function MachineDialog:show_page(page)
       self.peer_list.visible = #peers > 0
     end)
   end
+  if page == "invites" then self:refresh_devices() end
   if this then self:refresh_devices(); self:check_access(); self:check_lan() end
   self:update_buttons()
   if self.is_open then self:focus(self:page_focus()) end
 end
 
 function MachineDialog:page_focus()
-  return self.page == "pair" and self.address_field or self.page == "others" and self.machine_list
+  return self.page == "invites" and (self.invite_field:get_text() ~= "" and self.invite_field or self.invite_button)
+    or self.page == "pair" and self.address_field or self.page == "others" and self.machine_list
     or self.page == "projects" and self.project_list or self.page_control
 end
 
@@ -300,6 +352,18 @@ function MachineDialog:update_buttons()
   self.work_button.label = self:work_granted(machine) and "Revoke" or "Allow"
   self.pair_button.enabled = not self.pairing and parse_address(self.address_field:get_text()) ~= nil
     and self:valid_code()
+  self.pair_back.visible = #self.machine_list.rows > 0
+  local left = self.invite_left and self.invite_left - system.get_time() or 0
+  self.invite_button.enabled = ready and not self.making_invite
+  self.invite_button.label = left > 0 and "New Invite" or "Create Invite"
+  self.copy_invite_button.visible = left > 0 and self.invite ~= nil
+  self.cancel_invite_button.visible = left > 0
+  self.funnel_button.visible = self.funnel_url ~= nil
+  local found = parse_invite(self.invite_field:get_text())
+  self.allow_button.enabled = ready and found ~= nil and not self.accepting
+  self.sessions_group.visible = #self.session_list.rows > 0
+  self.end_button.enabled = ready and self.session_list:selected_row() ~= nil
+  self:update_invites(left, found)
   self:update_status()
   core.redraw = true
 end
@@ -395,11 +459,33 @@ end
 function MachineDialog:refresh_devices()
   if not (self.owner and self.owner.state == "ready") or self.loading_devices then return end
   self.loading_devices = true
+  local asked = system.get_time()
   self.owner:request("devices.list", {}, nil, function(err, result)
     self.loading_devices = false
     if err or type(result) ~= "table" or type(result.devices) ~= "table" then return end
-    local devices = result.devices
+    local devices, sessions = {}, {}
+    for _, device in ipairs(result.devices) do
+      local list = device.temporary and sessions or devices
+      list[#list + 1] = device
+    end
     self.have_devices = true
+    -- An answer from before a new invite says nothing about it.
+    if not self.making_invite and not (self.invite and self.invite.made > asked) then
+      self.invite_left = result.invite_expires_in and system.get_time() + result.invite_expires_in or nil
+      if not self.invite_left then self.invite = nil end
+    end
+    local session = self.session_list:selected_row()
+    local session_index
+    for i, device in ipairs(sessions) do
+      if session and device.id == session.id then session_index = i end
+    end
+    self.session_list:set_rows(sessions, session_index)
+    -- A PC that dials this one, or stops, changes the Machines without an action in this Dialog.
+    local known = {}
+    for _, record in ipairs(self.machine_list.rows) do known[#known + 1] = record.machine end
+    local now = {}
+    for _, record in ipairs(MachineClient.records()) do now[#now + 1] = record.machine end
+    if table.concat(known, " ") ~= table.concat(now, " ") then self:refresh_machines() end
     table.sort(devices, function(a, b) return (a.paired or 0) > (b.paired or 0) end)
     local code = self:active_code()
     -- A code works one time. A device that paired after it was made used it.
@@ -442,6 +528,88 @@ function MachineDialog:revoke()
     self:refresh_devices()
   end)
   return true
+end
+
+------------------------------------------------------------------------------------------------------------------
+-- Invites
+
+-- Makes an invite and puts it on the clipboard. Tailscale takes some seconds to open the public address.
+function MachineDialog:make_invite()
+  if not self.invite_button.enabled then return false end
+  self.making_invite, self.make_error, self.funnel_url = true, nil, nil
+  self.owner:request("guest.invite", {}, nil, function(err, made)
+    self.making_invite = false
+    if not self.owner then return end
+    if err then
+      self.make_error, self.funnel_url = err.message or err.code, err.url
+      self.invite, self.invite_left = nil, nil
+    else
+      self.invite = { text = format_invite(made), made = system.get_time() }
+      self.invite_left = system.get_time() + made.expires_in
+      system.set_clipboard(self.invite.text)
+    end
+    self:update_buttons()
+  end)
+  self:update_buttons()
+  return true
+end
+
+function MachineDialog:cancel_invite()
+  self.owner:request("guest.cancel", {}, nil, function(err)
+    if err then return core.error("Cannot cancel the invite: %s", err.message or err.code) end
+    self.invite, self.invite_left = nil, nil
+    if self.owner then self:refresh_devices(); self:update_buttons() end
+  end)
+end
+
+function MachineDialog:accept_invite()
+  local found = parse_invite(self.invite_field:get_text())
+  if not (found and self.allow_button.enabled) then return false end
+  self.accepting, self.invite_error = true, nil
+  self.owner:request("guest.accept", found, nil, function(err)
+    self.accepting = false
+    if not self.owner then return end
+    if err then
+      self.invite_error = err.code == "unauthorized" and "This invite was used or has ended. Ask for a new one."
+        or err.message or err.code
+    else
+      self.invite_field:set_text("")
+      if self.is_open and self.page == "invites" then self:focus(self.session_list) end
+    end
+    self:refresh_devices()
+    self:update_buttons()
+  end)
+  self:update_buttons()
+  return true
+end
+
+function MachineDialog:end_session()
+  local device = self.session_list:selected_row()
+  if not device then return false end
+  self.owner:request("devices.revoke", { device = device.id }, nil, function(err)
+    if err then core.error("Cannot end the access: %s", err.message or err.code) end
+    if self.owner then self:refresh_devices() end
+  end)
+  return true
+end
+
+function MachineDialog:update_invites(left, found)
+  local status, color = "", style.dialog_text_muted
+  if self.making_invite then
+    status = "Opening a public address…"
+  elseif self.make_error then
+    status, color = self.make_error, style.dialog_danger
+  elseif left > 0 then
+    status = string.format("%s · %d:%02d", self.invite and "Copied" or "Waiting", math.floor(left / 60), math.floor(left % 60))
+  end
+  self.invite_status:set_text(status)
+  self.invite_status.color = color
+  local question = self.accepting and "Connecting…" or self.invite_error
+    or found and string.format("Let %s control this PC? It can run commands and change any file that you can. "
+      .. "What it reads can go to its AI provider.", helper_name(found.host))
+  self.invite_question.visible = question ~= nil and question ~= false
+  self.invite_question:set_text(question or "")
+  self.invite_question.color = self.invite_error and not self.accepting and style.dialog_danger or nil
 end
 
 ------------------------------------------------------------------------------------------------------------------
@@ -566,6 +734,11 @@ end
 -- Enter in the address field moves to the code. Enter in the code field pairs. A focus change only keeps the text.
 function MachineDialog:confirm()
   if self.focused == self.project_filter then return self:select_project() end
+  -- Enter in the invite field moves to Allow, so a paste and Enter accepts nothing.
+  if self.focused == self.invite_field then
+    if self.allow_button.enabled then return self:focus(self.allow_button) end
+    return false
+  end
   if self.focused == self.address_field then
     if not self.address_field:submit() or not parse_address(self.address_field:get_text()) then return false end
     return self:focus(self.code_field)
@@ -589,6 +762,7 @@ function MachineDialog:perform(name)
   if name == "delete" then
     if self.focused == self.device_list then return self:revoke() end
     if self.focused == self.machine_list then return self:forget() end
+    if self.focused == self.session_list then return self:end_session() end
   end
   return MachineDialog.super.perform(self, name)
 end
@@ -611,6 +785,14 @@ local function draw_name(text, right_w, x, y, w, h)
   local font, m = ui.font(), ui.metrics()
   local name_w = w - 2 * m.pad_x - right_w - m.gap
   common.draw_text(font, style.dialog_text, ui.fit_text(font, text, name_w), "left", x + m.pad_x, y, name_w, h)
+end
+
+function MachineDialog:draw_session(device, x, y, w, h)
+  local font, pad = ui.role_font("description"), ui.metrics().pad_x
+  local text = device.work and "Controls this PC" or "You control it"
+  local text_w = font:get_width(text)
+  common.draw_text(font, style.dialog_text_muted, text, "right", x + w - pad - text_w, y, text_w, h)
+  draw_name(device.work and helper_name(tostring(device.name)) or tostring(device.name), text_w, x, y, w, h)
 end
 
 function MachineDialog:draw_device(device, x, y, w, h)
@@ -732,17 +914,32 @@ end
 
 local M = { Dialog = MachineDialog }
 
----Open the Dialog at the pairing form, the paired list, or the Projects of a known Machine.
----@param options? { pair: boolean?, browse: boolean?, machine: string? }
+---Open the Dialog at the pairing form, the paired list, the invites, or the Projects of a known Machine.
+---`invite` makes an invite at once. `accept` takes an invite from the clipboard into its field.
+---@param options? { pair: boolean?, browse: boolean?, machine: string?, invite: boolean?, accept: boolean? }
 function M.open(options)
   options = options or {}
   local open = require("core.ui.dialog").current()
   local instance = (open and open:is(MachineDialog)) and open or MachineDialog()
   if options.pair then instance:show_page("pair") end
   if options.browse then instance:show_page("others") end
-  local focus = instance:page_focus()
+  if options.accept then
+    local text = system.get_clipboard()
+    if type(text) == "string" and parse_invite(text) then instance.invite_field:set_text((text:gsub("%s", ""))) end
+  end
+  if options.invite or options.accept then instance:show_page("invites") end
+  local focus = options.accept and instance.invite_field or instance:page_focus()
   instance:open(focus)
   instance:focus(focus)
+  if options.invite then
+    -- The Dialog connects to this PC's server first.
+    core.add_thread(function()
+      while instance.owner and instance.owner.state ~= "ready" do coroutine.yield(0.05) end
+      if not instance.owner then return end
+      instance:update_buttons()
+      instance:make_invite()
+    end)
+  end
   if options.machine then
     for index, record in ipairs(instance.machine_list.rows) do
       if record.machine == options.machine then instance.machine_list:select(index); instance:open_project(); break end
