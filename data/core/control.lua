@@ -743,7 +743,9 @@ function M:project(args)
   -- The Sidebar owns the folds of its rows. Never replace its file from a Project process.
   if args.action == "fold" or args.action == "unfold" then
     assert(not args.focus, "A fold takes no focus")
-    local request = {action = "fold", path = args.path, collapsed = args.action == "fold"}
+    -- The Sidebar keys a row by the Project's own spelling of its path.
+    local path = common.path_equals(args.path, self.project_key) and self.project_key or args.path
+    local request = {action = "fold", path = path, collapsed = args.action == "fold"}
     assert(system.pane_request("sidebar", self.project, json.encode(request)), "Anvil's Project Sidebar is unavailable")
     core.log_quiet("Control: Project %s path=%s", args.action, args.path)
     return {status = "accepted", path = args.path}

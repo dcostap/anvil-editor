@@ -903,6 +903,11 @@ local function handle(client, id, body, bytes)
     return fail(client, id, "invalid_request", "The request needs a method and a params object")
   end
   if request.method == "hello" then
+    -- Terminal links and waiting requests belong to the identity of the connection, so it never changes.
+    if client.authorized then
+      client.closing = true
+      return fail(client, id, "invalid_request", "This connection has already sent hello")
+    end
     -- The version comes first: a later protocol can send its credentials in another way.
     if params.protocol ~= PROTOCOL then
       client.closing = true

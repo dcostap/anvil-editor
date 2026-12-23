@@ -145,9 +145,20 @@ function M.new(server, live_record, open_ids, saved_session)
     end
     return record
   end
-  -- The Project whose Terminals `client` may resume, snooze and close on this desktop, or nil.
+  -- The Project that `client` may fold on this desktop, and whose sessions here it may resume, or nil.
   local function desktop_project(client, project)
     return server.project_root(project) or server.session_key(client, project)
+  end
+  -- The Project of `params.terminal`, which `client` may snooze or close on this desktop. A loaded Project on another
+  -- Machine also shows Terminals of that Machine, and access to its key covers only the sessions here. Returns nothing
+  -- after it sends the error.
+  local function terminal_project(client, id, params)
+    local root = desktop_project(client, params.project)
+    if not root then return server.fail(client, id, "outside_project", "This Machine has no such Project") end
+    if not server.project_root(root) and not (type(params.terminal) == "string" and saved_session(params.terminal, root)) then
+      return server.fail(client, id, "not_found", "This Project has no such Terminal Session here")
+    end
+    return root
   end
   local function call(method, client, id, args)
     local record = reachable(client, args)
@@ -334,8 +345,8 @@ function M.new(server, live_record, open_ids, saved_session)
   -- `terminal.snooze {project, terminal, seconds}` snoozes the Terminal's Pane in the loaded Project, as the Sidebar
   -- does. Without `seconds`, it removes the Snooze.
   methods["terminal.snooze"] = function(client, id, params)
-    local root = desktop_project(client, params.project)
-    if not root then return server.fail(client, id, "outside_project", "This Machine has no such Project") end
+    local root = terminal_project(client, id, params)
+    if not root then return end
     if not hub then return server.fail(client, id, "disabled", "Agent control is disabled") end
     local seconds = params.seconds
     if type(params.terminal) ~= "string" or seconds ~= nil and (type(seconds) ~= "number" or seconds < 1 or seconds % 1 ~= 0) then
@@ -367,8 +378,8 @@ function M.new(server, live_record, open_ids, saved_session)
   -- `terminal.close {project, terminal}` closes the Terminal's View in the loaded Project, as the Sidebar's Close
   -- does. A busy session keeps the desktop's normal confirmation, and the reply says so.
   methods["terminal.close"] = function(client, id, params)
-    local root = desktop_project(client, params.project)
-    if not root then return server.fail(client, id, "outside_project", "This Machine has no such Project") end
+    local root = terminal_project(client, id, params)
+    if not root then return end
     if not hub then return server.fail(client, id, "disabled", "Agent control is disabled") end
     if type(params.terminal) ~= "string" then return server.fail(client, id, "invalid_request", "Name a Terminal") end
     hub:editor_call(root, "terminal", {action = "close", terminal = params.terminal, request_id = net.random_token()},

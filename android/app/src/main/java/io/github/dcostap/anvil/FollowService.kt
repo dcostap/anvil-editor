@@ -264,7 +264,8 @@ class FollowService : Service() {
         val status = alert?.text ?: terminal?.status()?.first.orEmpty()
         val link = swarm.links.firstOrNull { it.record.machine == follow.machine }
         val place = when (val state = link?.state) {
-            LinkState.Online, null -> projectName(follow.project)
+            LinkState.Online, null -> (link?.projects?.firstOrNull { it.path == follow.project }
+                ?: Project(follow.project, false, emptyList())).name
             LinkState.Connecting -> "Reconnecting"
             is LinkState.Offline -> state.reason ?: "Can’t reach ${link?.record?.name}"
         }

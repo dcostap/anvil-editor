@@ -748,8 +748,8 @@ class Swarm private constructor(private val context: Context) {
     var opening by mutableStateOf<Follow?>(null)
 
     // A Machine that comes online gets the recovered text of its notes.
-    private fun link(record: MachineRecord) = MachineLink(record, scope,
-        java.io.File(context.filesDir, "projects-" + record.machine + ".json"), { context.networkProblem(it) }, { foreground },
+    private fun snapshot(record: MachineRecord) = java.io.File(context.filesDir, "projects-" + record.machine + ".json")
+    private fun link(record: MachineRecord) = MachineLink(record, scope, snapshot(record), { context.networkProblem(it) }, { foreground },
         DraftFiles(draftFolder(context, record.machine))) { notes.resume(it) }
 
     init {
@@ -923,6 +923,8 @@ class Swarm private constructor(private val context: Context) {
         val records = links.filter { it !in replaced }.map { it.record } + record
         withContext(Dispatchers.IO) { store.save(records) }
         replaced.forEach { retire(it) }
+        // The new grant can have less access than the one that saved this list.
+        withContext(Dispatchers.IO) { snapshot(record).delete() }
         val link = link(record)
         links.add(link)
         notes.rebind(link)

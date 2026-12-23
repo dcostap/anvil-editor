@@ -248,6 +248,10 @@ test.describe("Reverse Dial", function()
     test.equal((call(phone, "external.register", {project = key})).code, "outside_project")
     -- The desktop does not show the Project here, so its actions pass the access check and find no Window.
     test.equal((call(phone, "terminal.close", {project = key, terminal = id})).code, "failed")
+    -- The Project's own Terminals run on the laptop. The phone has no access to them.
+    local other_terminal = string.rep("d", 32)
+    test.equal((call(phone, "terminal.close", {project = key, terminal = other_terminal})).code, "not_found")
+    test.equal((call(phone, "terminal.snooze", {project = key, terminal = other_terminal, seconds = 60})).code, "not_found")
     test.equal((start(phone, key)).code, "outside_project")
     test.equal((call(phone, "pi.new", {project = key})).code, "outside_project")
     test.equal((call(phone, "terminal.list", {project = key .. "\\..\\notes"})).code, "outside_project")

@@ -457,13 +457,18 @@ class MachinesTest {
     @Test
     fun followsAPiThatWorksOnAnotherMachineWithoutOfferingItsFiles() = fakeMachine {
         val key = "anvil-machine://322b1bc1741815de/C:\\Users\\Ann\\Downloads"
-        repeated["projects.list"] = JSONObject().put("projects", org.json.JSONArray().put(JSONObject().put("path", key)
+        val projects = JSONObject().put("projects", org.json.JSONArray().put(JSONObject().put("path", key)
             .put("machine_name", "ANN-PC").put("sessions", org.json.JSONArray().put(JSONObject().put("id", "t1")
                 .put("title", "π - Sort photos").put("agent_app", "pi").put("agent_state", "idle"))))).toString()
         repeated["agent_transcript"] = "{}"
         repeatedBytes["agent_transcript"] =
             "{\"instance\":\"i1\",\"messages\":[{\"id\":\"m1\",\"role\":\"assistant\",\"text\":\"Sorted into out/photos.png\"}]}"
         reply(request("hello"), "{\"level\":\"full\",\"features\":[\"terminal.list\",\"pi.new\",\"terminal.start\",\"files.locate\"]}")
+        // A Machine gives these Projects only to a Client that asks for them.
+        val list = request("projects.list")
+        assertEquals(true, params.optBoolean("machines"))
+        repeated["projects.list"] = projects
+        reply(list, projects)
         rule.waitUntil(20_000) { rule.onAllNodes(hasText("Downloads @ ANN-PC")).fetchSemanticsNodes().isNotEmpty() }
         rule.onNodeWithText("Downloads @ ANN-PC").performTouchInput { longClick() }
         rule.waitUntil(10_000) { rule.onAllNodes(hasText("Copy Path")).fetchSemanticsNodes().isNotEmpty() }

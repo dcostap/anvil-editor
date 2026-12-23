@@ -442,6 +442,14 @@ test.describe("Machine server", function()
     file:close()
   end)
 
+  -- Links and waiting lists belong to the identity of their connection, so it never changes.
+  test.it("ends a connection that logs in a second time", function(context)
+    local _, client = pair(context, "view")
+    test.not_nil(call(client, "hello", {protocol = 1, token = context.discovery.token}).error)
+    test.is_nil(call(client, "ping", {}), "The connection stayed open")
+    client.socket:close()
+  end)
+
   test.it("changes a paired phone's grant without adding a device", function(context)
     local device, first = pair(context, "full", "Phone")
     local local_owner = owner(context)

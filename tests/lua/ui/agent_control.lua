@@ -269,6 +269,11 @@ test.describe("Agent editor control", function()
       control:call("project", {action = "unfold", path = control.project, request_id = "unfold"}, "local")
       test.equal(folds[key], false)
       test.equal(saves, 2)
+      -- The Sidebar keys its row by the Project's own spelling of the path.
+      if PLATFORM == "Windows" then
+        control:call("project", {action = "fold", path = control.project:upper(), request_id = "fold-upper"}, "local")
+        test.equal(folds[key], true)
+      end
     end)
     system.pane_request = send
     assert(ok, err)

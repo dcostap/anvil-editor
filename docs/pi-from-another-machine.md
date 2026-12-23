@@ -135,12 +135,12 @@ These Panes stay local to each PC. The laptop owns the layout of **notes @ Lapto
 The host also decides where agent operations go.
 
 - **Step 3: local routing.** The Pi Machine already gives the session a control credential and publishes it (`core.serve_agents`, `core.control_runtime`). But a local agent call without `project` takes the caller's key and routes to the laptop, which refuses it. Agent operations for such a Terminal go to the Machine that hosts it.
-- **Step 4: addresses.** The Agent Address of such a Terminal names its host and the Project key there as one nested key: `anvil-machine://<host>/anvil-machine://<laptop>/C:\notes`. The normal routing sends a request to the host with the inner key, so agents pass the address unchanged and need no new parameter. On the host, agent operations accept a key for the owner and for the device whose binding names the key's Machine.
+- **Step 4: addresses.** The Agent Address of such a Terminal names its host and the Project key there as one nested key: `anvil-machine://<host>/anvil-machine://<laptop>/C:\notes`. The normal routing sends a request to the host with the inner key, so agents pass the address unchanged and need no new parameter. On the host, agent operations accept a key for the owner and for each paired device with Full control.
 - For a hosted Pi, `workspace_state`, `pane` and `open_file` use the laptop's loaded Project endpoint through the Reverse Dial. The main PC need not load **notes @ Laptop**. Agent calls still go to the Pi Machine.
 
 ### The Pi Machine's Terminal service (step 4)
 
-The main PC serves Terminals only for its own Projects today (`project_root` in `core.serve_terminal`). For a Machine key:
+The main PC serves the Terminals of its own Projects (`project_root`) and its sessions for Machine keys (`session_key` in `core.serve`). For a Machine key:
 
 - The owner and each paired device with Full control can list and attach the key's sessions, because such a device can already run any program on the main PC. A View device cannot. Only the owner and the bound device can start Pi for the key. Revoking the pairing reserves the Machine ID. To authorize a replacement, run `anvil machine code full <revoked-machine-id>` on the Pi Machine and pair with that code. An ordinary pairing cannot inherit the old route.
 - A new `pi.start {project, shell, scrollback_lines, cols, rows, cell_width, cell_height}` needs Full control. It starts the shell in the work folder with the key as its Project and attaches the caller as Controller. The Client then types `pi`, as for a local New Pi. A shell whose Client never read it ends with its link, as for `terminal.start`. So after a lost reply, no Pi runs, and the Client can start again. It never falls back to `terminal.start`. `pi.new` stays unchanged: it loads a desktop Project and opens a Pane.
