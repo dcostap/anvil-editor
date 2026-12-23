@@ -57,6 +57,12 @@ function invite.helper_name(host)
   return host:match("^[^%.]+"):upper()
 end
 
+-- What a person must know before they accept the invite `found`.
+function invite.question(found)
+  return string.format("Let %s control this PC? It can run commands and change any file that you can. "
+    .. "What it reads can go to its AI provider.", invite.helper_name(found.host))
+end
+
 local function read_file(path)
   local file = io.open(path, "rb")
   local bytes = file and file:read("*a")

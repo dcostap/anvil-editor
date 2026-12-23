@@ -23,6 +23,17 @@ local function guest_directory()
   return USERDIR .. PATHSEP .. "machine" .. PATHSEP .. "guest"
 end
 
+-- A Linux service has no HOSTNAME variable.
+local function pc_name()
+  local name = os.getenv("COMPUTERNAME") or os.getenv("HOSTNAME")
+  local file = not name and io.open("/etc/hostname", "rb")
+  if file then
+    name = (file:read("*l") or ""):match("%S+")
+    file:close()
+  end
+  return name or "Guest"
+end
+
 local function remove_records()
   for _, name in ipairs(system.list_dir(guest_directory()) or {}) do
     os.remove(guest_directory() .. PATHSEP .. name)
@@ -172,14 +183,17 @@ function M.new(ctx)
         or #params.pin < 24 or #params.pin > 64 or not params.pin:match("^%x+$") then
       return fail(client, id, "invalid_request", "The invite is not complete")
     end
-    local name = os.getenv("COMPUTERNAME") or os.getenv("HOSTNAME") or "Guest"
+    local name = pc_name()
     local resolve_until = system.get_time() + RESOLVE_SECONDS
     local try
     local function answered(err, path)
       if err and err.code == "unresolved" and not client.dead and system.get_time() < resolve_until then
         return require("core").add_background_thread(function() coroutine.yield(RESOLVE_INTERVAL); try() end)
       end
-      if err then return fail(client, id, err.code or "failed", err.message or "The invite failed") end
+      if err then
+        return fail(client, id, err.code or "failed", err.code == "unauthorized"
+          and "This invite was used or has ended. Ask for a new one." or err.message or "The invite failed")
+      end
       -- A new invite of the same helper replaces the old grant. Its record is already in place.
       for i = #server.temporary, 1, -1 do
         local old = server.temporary[i]

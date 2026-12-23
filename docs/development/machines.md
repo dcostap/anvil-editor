@@ -49,6 +49,17 @@ tailscale serve --bg --tcp 7690 tcp://localhost:7690
 ~/.local/bin/anvil machine code full
 ```
 
+#### Let another person's Pi work here
+
+This needs no Pi, Node or Tailscale on the Linux host. Start the server without a Project, so that the helper can open any folder. Then accept the invite that the helper sends:
+
+```sh
+~/.local/bin/anvil serve
+~/.local/bin/anvil machine accept anvil:...
+```
+
+The access ends with `anvil machine revoke <device>`, when either server stops, or after 10 minutes without a connection. See [Guests](#guests).
+
 Each Linux Terminal Session has its own process, PTY and Ghostty screen. Disconnecting all Clients or restarting `anvil serve` leaves the host and shell running. The server rediscovers them through private records in `USERDIR/terminal-sessions`. It checks the boot ID, process start time and local socket peer. Choose Detach to keep work running. **End and Close are permanent on Linux.** Rebooting Linux, stopping WSL, or killing the host also ends the session. There is no revival from disk. `terminal.close` refuses while a Client is attached.
 
 Linux `pi.new` starts `pi` directly in the Project without a Window. The control connection supplies live status and time-stamped outcomes for `terminal.list` and `projects.list`, including Android Follow. Linux does not offer desktop operations, Snooze, `clipboard.set` or `pi.start` for another Machine's Project. `terminal.start` accepts an executable name or path, not a command line. An empty name uses `$SHELL` or `/bin/bash`. The Windows Client uses this default instead of its local shell preference. Linux does not have a Recycle Bin service: the File Tree says Delete and the server refuses a request for Trash.
@@ -159,7 +170,7 @@ A `pair` without an active code gets `pairing_ended`, so the user knows to make 
 
 `USERDIR/machine/devices.json` keeps the paired devices with the SHA-256 of each token, not the token. `devices.revoke {device}` deletes the device and closes its connections at once. `--port <number>` before the Projects makes the server listen on that port.
 
-Tailscale Serve and other forwarders need a port that stays the same. `anvil machine code full|view`, `anvil machine devices`, `anvil machine revoke <device>` and `anvil machine lan on|off` manage the server that runs with the same user folder.
+Tailscale Serve and other forwarders need a port that stays the same. `anvil machine code full|view`, `anvil machine devices`, `anvil machine revoke <device>`, `anvil machine accept <invite>` and `anvil machine lan on|off` manage the server that runs with the same user folder.
 
 `sharing.set {lan}` (Full control) opens or closes a second listener on `0.0.0.0` with the server's port, and saves the choice in `USERDIR/machine/sharing.json`. `sharing.get` gives `{lan, port, error}`. Windows lets that listener share the port with the loopback listener, and loopback connections go to the loopback listener. Turning sharing off closes the connections from the network. Tests pass `--test-lan-address 127.0.0.2`, so they open no port to the network and Windows shows no firewall prompt.
 
@@ -235,7 +246,7 @@ Run `runtime/machine_reverse.lua` after changes.
 
 ### Guests
 
-`core.serve_guest` lets the owner (the helper) work on another person's PC. The other PC gets no access to the helper's PC. Both servers keep the grant in memory, so it never outlives them. The **Invites** page of the Machines Dialog uses it. `machine:control_another_pc` opens the page, makes an invite and copies it. `machine:paste_invite` opens the page with an invite from the clipboard. Only **Allow** accepts it. When Anvil opens or gets focus in Scratch, `machine_invite.offer` reads a short clipboard text in a worker. For an invite from another PC it opens the same question, one time for each invite. Other Projects do not read the clipboard.
+`core.serve_guest` lets the owner (the helper) work on another person's PC. The other PC gets no access to the helper's PC. Both servers keep the grant in memory, so it never outlives them. The **Invites** page of the Machines Dialog uses it. `machine:control_another_pc` opens the page, makes an invite and copies it. `machine:paste_invite` opens the page with an invite from the clipboard. On a PC without a desktop, `anvil machine accept <invite>` asks the same question in the terminal and needs a running `anvil serve`. A headless PC cannot make an invite. Only **Allow** accepts it. When Anvil opens or gets focus in Scratch, `machine_invite.offer` reads a short clipboard text in a worker. For an invite from another PC it opens the same question, one time for each invite. Other Projects do not read the clipboard.
 
 While a helper has access, the Sidebar of the helped PC shows "<PC> controls this PC". A click opens the **Invites** page (`machine:invites`), where **End** stops the access.
 

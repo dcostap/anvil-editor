@@ -5,7 +5,10 @@ local machine = require "machine"
 local net = require "net"
 
 local core = {}
+package.loaded.core = core
 local PROTOCOL, TIMEOUT = 1, 10
+-- A new invite's address can take most of a minute to reach every name server.
+local ACCEPT_TIMEOUT = 90
 
 local USAGE = [[
 Usage: anvil machine <command>
@@ -17,6 +20,7 @@ Usage: anvil machine <command>
   lan on|off       Share this PC on the local network, or stop
   work <machine> on|off
                    Let a paired Machine work on this PC through a Reverse Dial, or stop
+  accept <invite>  Let the PC that made the invite control this PC
 ]]
 
 local function fail(message)
@@ -49,11 +53,11 @@ local function connect(port)
 end
 
 -- Sends one request and waits for its reply. Exits with the Machine's message on an error.
-local function call(client, method, params)
+local function call(client, method, params, timeout)
   local id = client.next_id
   client.next_id = id + 1
   client.socket:write(machine.frame("request", id, json.encode({method = method, params = params})))
-  local deadline = system.get_time() + TIMEOUT
+  local deadline = system.get_time() + (timeout or TIMEOUT)
   while system.get_time() < deadline do
     local kind, reply_id, body = client.decoder:next()
     if kind == "reply" and reply_id == id then
@@ -85,7 +89,7 @@ function core.init()
     if #devices == 0 then io.stdout:write("No paired devices.\n") end
     for _, device in ipairs(devices) do
       io.stdout:write(string.format("%s  %-4s  %s  %s\n", device.id, device.level,
-        os.date("%Y-%m-%d", device.paired), device.name .. (device.machine and "  Machine " .. device.machine or "")))
+        os.date("%Y-%m-%d", device.paired), device.name .. (device.temporary and "  Invite" or device.machine and "  Machine " .. device.machine or "")))
     end
   elseif name == "revoke" and argument then
     local found = read_discovery()
@@ -114,6 +118,19 @@ function core.init()
     else
       io.stdout:write("Removed the Work Permission for " .. argument .. ".\n")
     end
+  elseif name == "accept" and argument then
+    local invites = require "core.machine_invite"
+    local invite = invites.parse(argument) or fail("This is not an invite. It starts with anvil:")
+    local found = read_discovery()
+    io.stdout:write(invites.question(invite), " [y/N] ")
+    io.stdout:flush()
+    local answer = (io.read("*l") or ""):lower()
+    if not answer:match("^%s*y%s*$") and not answer:match("^%s*yes%s*$") then fail("Not accepted.") end
+    local client = connect(found.port)
+    call(client, "hello", {protocol = PROTOCOL, token = found.token})
+    local result = call(client, "guest.accept", invite, ACCEPT_TIMEOUT)
+    io.stdout:write(string.format("%s can control this PC now. To end it: anvil machine revoke %s\n",
+      invites.helper_name(invite.host), result.device))
   else
     io.stdout:write(USAGE)
     os.exit(name and 1 or 0)

@@ -109,6 +109,42 @@ test.describe("Machine guest", function()
     test.equal((call(context.guest_owner, "guest.accept", made)).code, "unauthorized")
   end)
 
+  -- Runs `anvil machine ...` on the other PC with `answer` as its typed text. Returns its exit code and output.
+  local function guest_command(context, answer, ...)
+    local proc = assert(process.start({EXEFILE, "machine", ...}, {
+      stdin = process.REDIRECT_PIPE, stdout = process.REDIRECT_PIPE, stderr = process.REDIRECT_PIPE,
+      env = {ANVIL_USERDIR = context.guest_user},
+    }))
+    if answer then proc:write(answer) end
+    proc:close_stream(process.STREAM_STDIN)
+    local code = proc:wait(60000, 0.01)
+    return code, (proc:read_stdout(65536) or "") .. (proc:read_stderr(65536) or "")
+  end
+
+  test.it("accepts an invite from the command line only after a yes", function(context)
+    local text = require("core.machine_invite").format(invite(context))
+    local code, output = guest_command(context, nil, "accept", "hello")
+    test.equal(code, 1, output)
+    for _, answer in ipairs({"n\n", "\n", ""}) do
+      code, output = guest_command(context, answer, "accept", text)
+      test.equal(code, 1, output)
+      test.contains(output, "control this PC?")
+      test.not_ok(exists(context.record), "It accepted without a yes")
+    end
+    code, output = guest_command(context, "y\n", "accept", text)
+    test.equal(code, 0, output)
+    local device = test.not_nil(output:match("anvil machine revoke (%x+)"), output)
+    wait_until(function() return exists(context.relay_file) end, "The other PC did not dial")
+    code, output = guest_command(context, nil, "devices")
+    test.ok(output:find(device .. ".-Invite"), output)
+    -- The invite works one time.
+    code, output = guest_command(context, "y\n", "accept", text)
+    test.equal(code, 1, output)
+    test.contains(output, "Ask for a new one")
+    test.equal(guest_command(context, nil, "revoke", device), 0)
+    wait_until(function() return not exists(context.record) end, "The access did not end")
+  end)
+
   test.it("keeps the public door and the normal door apart", function(context)
     join(context)
     -- A guest cannot log in at the normal port.

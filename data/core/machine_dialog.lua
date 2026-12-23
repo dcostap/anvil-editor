@@ -569,8 +569,7 @@ function MachineDialog:accept_invite()
     self.accepting = false
     if not self.owner then return end
     if err then
-      self.invite_error = err.code == "unauthorized" and "This invite was used or has ended. Ask for a new one."
-        or err.message or err.code
+      self.invite_error = err.message or err.code
     else
       -- The Sidebar shows who controls this PC.
       require("core.pane_report").wake_sidebar()
@@ -606,8 +605,7 @@ function MachineDialog:update_invites(left, found)
   self.invite_status:set_text(status)
   self.invite_status.color = color
   local question = self.accepting and "Connecting…" or self.invite_error
-    or found and string.format("Let %s control this PC? It can run commands and change any file that you can. "
-      .. "What it reads can go to its AI provider.", invites.helper_name(found.host))
+    or found and invites.question(found)
   self.invite_question.visible = question ~= nil and question ~= false
   self.invite_question:set_text(question or "")
   self.invite_question.color = self.invite_error and not self.accepting and style.dialog_danger or nil
