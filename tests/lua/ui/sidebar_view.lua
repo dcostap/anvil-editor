@@ -1389,6 +1389,21 @@ test.describe("Sidebar Snoozes", function()
     end)
   end)
 
+  test.it("shows an ended Snooze on a Terminal in any state, also in a Dormant Project", function()
+    local tab = require "core.tab"
+    local past = os.time() - 60
+    for _, state in ipairs {"running", "deferred", "reconnecting", "failed", "exited", "lost"} do
+      test.equal(tab.attention({terminal = {session = "s", state = state}}, 0, past), "snooze", state)
+    end
+    local view = SidebarView(function() end, {}, {}, {gone = past})
+    view:set_size(300, 600)
+    view:set_model({{id = 0, row_id = 1, path = "C:/D", state = "dormant", activity = os.time(), terminals = {
+      {id = "gone", title = "Pi", state = "lost", activity = os.time()}}}}, 1)
+    local pending
+    for _, row in ipairs(view.rows) do pending = pending or row.pending end
+    test.equal(pending and pending.kind, "snooze")
+  end)
+
   test.it("dims a Terminal with a Snooze and shows the time left", function()
     with_clock(function()
       local view = SidebarView(function() end, {}, {}, {done=start + 2 * 3600 + 30 * 60})

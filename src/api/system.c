@@ -1718,11 +1718,15 @@ static int f_replace_file(lua_State *L) {
       info->FileNameLength = (DWORD)name_bytes;
       memcpy(info->FileName, wtarget, name_bytes);
       for (size_t attempt = 0;; attempt++) {
-        HANDLE file = CreateFileW(wsource, DELETE,
+        HANDLE file = CreateFileW(wsource, DELETE | GENERIC_WRITE,
           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
           NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_WRITE_THROUGH, NULL);
         if (file == INVALID_HANDLE_VALUE) error = GetLastError();
         else {
+          /* The rename can reach the disk before the content. Without this flush, a power loss can leave the
+             target empty or zeroed. */
+          if (!FlushFileBuffers(file))
+            SDL_Log("File replace: flush failed (Windows error %lu)", (unsigned long)GetLastError());
           /* MoveFileEx refuses an open target, even when its reader shares deletion.
              FileRenameInfoEx (22) is hidden by the build's older SDK target. */
           replaced = SetFileInformationByHandle(file, (FILE_INFO_BY_HANDLE_CLASS)22, info, (DWORD)info_bytes);

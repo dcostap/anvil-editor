@@ -163,6 +163,9 @@ test.describe("Workspace persistence", function()
     test.ok(common.mkdirp(join_path(context.temp_root, "test_project")))
     test.ok(common.mkdirp(join_path(context.temp_root, "other_project")))
     storage.clear("ws")
+    -- Each test starts in a Project whose Workspace is restored.
+    context.original_workspace_restored = core.workspace_restored
+    core.workspace_restored = true
     project_paths.load_workspace_state(nil)
     project_paths.configure_workspace {}
     core.add_thread = function(fn, ...)
@@ -174,6 +177,7 @@ test.describe("Workspace persistence", function()
 
   test.after_each(function(context)
     config.plugins.diffview.layout = context.original_diff_layout
+    core.workspace_restored = context.original_workspace_restored
     core.projects = context.original_projects
     core.recent_projects = context.original_recent_projects
     core.buffers = context.original_buffers
@@ -585,6 +589,43 @@ test.describe("Workspace persistence", function()
     test.same(calls, {}, "the save wrote on the UI thread:\n" .. table.concat(calls, "\n"))
   end)
 
+  test.test("keeps a snapshot and a Journal entry for each change of the Panes", function(context)
+    local project_path = join_path(context.temp_root, "journal_project")
+    local _, view = make_fake_pane_host("terminal")
+    view.terminal_view, view.session_id, view.get_name = true, "s1", function() return "Fix the parser" end
+    save_panes_with_view(view)
+    local group, shown = {}, {}
+    panes.ordered = function() return shown end
+    panes.views = function(pane) return {pane.current_view} end
+    core.projects = { Project(project_path) }
+    replace_buffers()
+    core.visited_files = {}
+    local function journal()
+      local dir, text = USERDIR .. PATHSEP .. "journal", ""
+      for _, name in ipairs(system.list_dir(dir) or {}) do
+        if name:find("journal_project", 1, true) then
+          local file = assert(io.open(dir .. PATHSEP .. name, "rb")); text = text .. file:read("*a"); file:close()
+        end
+      end
+      return text
+    end
+    core.save_workspace()
+    shown[1] = {id = "pane-1", current_view = view, group = group}
+    core.save_workspace()
+    group.snoozed = true
+    core.save_workspace()
+    core.save_workspace()
+    shown[1] = nil
+    core.save_workspace()
+    local events = {}
+    for event in journal():gmatch("%d%d:%d%d:%d%d (%l+) pane%-1 session=s1 name=\"Fix the parser\"") do
+      events[#events + 1] = event
+    end
+    test.same(events, {"opened", "snoozed", "closed"})
+    local key = workspace_keys_for_path(project_path)[1]
+    test.ok(#storage.snapshots("ws", key) >= 1)
+  end)
+
   test.test("does not replace saved Workspace state before it is restored", function(context)
     local source_path = join_path(context.temp_root, "source_project")
     local project_path = join_path(context.temp_root, "test_project")
@@ -608,6 +649,10 @@ test.describe("Workspace persistence", function()
     wait_seconds(1)
 
     test.equal(saved_label("test_project-10"), "saved")
+
+    -- A Project switch and an exit during the restore keep it too.
+    core.save_workspace()
+    test.equal(saved_label("test_project-10"), "saved", "a save at exit replaced the layout that was not restored")
   end)
 
   test.test("same-window Project switch does not overwrite destination workspace with empty tabs", function(context)

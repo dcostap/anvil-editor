@@ -315,6 +315,29 @@ test.describe("Snoozed Panes", function()
     test.ok(report_item(t).snoozed, "a failed read woke the Pane")
   end)
 
+  test.it("wakes a due Pane when another saved time is invalid", function()
+    file()
+    local due = terminal("due")
+    snooze(due)
+    storage.save("sidebar", "snoozes", {due = os.time() - 1, broken = "tomorrow"})
+    refresh()
+    test.is_nil(report_item(due).snoozed, "one invalid time stopped every Snooze")
+  end)
+
+  test.it("wakes a Pane at its last known time when the saved times become unreadable", function()
+    file()
+    local t = terminal("t")
+    snooze(t)
+    storage.save("sidebar", "snoozes", {t = os.time() + 2})
+    refresh()
+    test.ok(report_item(t).snoozed)
+    local path = USERDIR .. PATHSEP .. "storage" .. PATHSEP .. "sidebar" .. PATHSEP .. "snoozes"
+    local broken = assert(io.open(path, "wb")); broken:write("return {"); broken:close()
+    local deadline = system.get_time() + 20
+    repeat coroutine.yield(0.2); refresh() until not report_item(t).snoozed or system.get_time() > deadline
+    test.is_nil(report_item(t).snoozed, "the Snooze never ended")
+  end)
+
   test.it("restores a shown Terminal's Snooze without taking focus away", function()
     file()
     local t = terminal("t")

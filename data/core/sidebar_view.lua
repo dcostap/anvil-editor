@@ -846,6 +846,7 @@ function SidebarView:look(item, session, now)
     self.action("seen", session)
   end
   if snooze and snooze <= now then
+    core.log_quiet("Sidebar Snooze seen: session=%s late=%ds", session, now - snooze)
     self.snoozes[session] = nil
     self.action("snooze", session)
   end
@@ -985,8 +986,9 @@ function SidebarView:rebuild_rows()
     for _, terminal in ipairs(project.terminals or {}) do
       local bucket = (terminal.activity or 0) > 0 and age_bucket(terminal.activity, now)
       local attention = tab.attention(tab.describe_session(terminal), self.seen[terminal.id], self.snoozes[terminal.id])
-      if not shown[terminal.id] and terminal.state == "running" then
-        project_row.pending = add_pending(project_row.pending, needs_user(attention, tab.agent(terminal)))
+      if not shown[terminal.id] then
+        project_row.pending = add_pending(project_row.pending,
+          needs_user(attention, terminal.state == "running" and tab.agent(terminal)))
       end
       if shown[terminal.id] or held[terminal.id] and not attention then
         -- Its Tab shows it, or its Pane's history keeps it.
@@ -1059,11 +1061,9 @@ function SidebarView:rebuild_rows()
       for _, project in ipairs(members) do
         local pending
         for _, terminal in ipairs(project.terminals or {}) do
-          if terminal.state == "running" then
-            local attention = tab.attention(tab.describe_session(terminal), self.seen[terminal.id],
-              self.snoozes[terminal.id])
-            pending = add_pending(pending, needs_user(attention, tab.agent(terminal)))
-          end
+          local item = tab.describe_session(terminal)
+          local attention = tab.attention(item, self.seen[terminal.id], self.snoozes[terminal.id])
+          pending = add_pending(pending, needs_user(attention, item.agent))
         end
         if pending then group_row.pending = add_pending(group_row.pending, pending.kind, pending.count) end
         if searching or not collapsed then

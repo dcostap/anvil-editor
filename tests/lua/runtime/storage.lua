@@ -135,6 +135,39 @@ test.describe("storage", function()
     test.equal(assert(load(ffi.string(bytes, count[0])))().value, "old")
   end)
 
+  test.it("loads the newest readable snapshot when a value with history is damaged", function(context)
+    context.core_error = core.error
+    core.error = function() end
+    local path = USERDIR .. PATHSEP .. "storage" .. PATHSEP .. MODULE .. PATHSEP .. "kept"
+    test.ok(storage.save(MODULE, "kept", { value = "first" }, { history = true }))
+    test.ok(storage.save(MODULE, "kept", { value = "second" }, { history = true }))
+    -- A power loss can leave a truncated, an empty or a zeroed file.
+    for _, damage in ipairs { "return {", "", ("\0"):rep(64) } do
+      local file = assert(io.open(path, "wb"))
+      assert(file:write(damage)); assert(file:close())
+      local value, err = storage.load(MODULE, "kept")
+      test.equal(value and value.value, "second", err)
+    end
+    local snapshots = storage.snapshots(MODULE, "kept")
+    test.equal(#snapshots, 2)
+    local newest = assert(io.open(snapshots[1], "wb"))
+    assert(newest:write("return {")); assert(newest:close())
+    test.equal(storage.load(MODULE, "kept").value, "first")
+  end)
+
+  test.it("keeps a bounded history without repeating an unchanged value", function()
+    for value = 1, storage.HISTORY_LIMIT + 5 do
+      test.ok(storage.save(MODULE, "bounded", { value = value }, { history = true }))
+      if value == 1 then
+        test.ok(storage.save(MODULE, "bounded", { value = value }, { history = true }))
+        test.equal(#storage.snapshots(MODULE, "bounded"), 1)
+      end
+    end
+    local snapshots = storage.snapshots(MODULE, "bounded")
+    test.equal(#snapshots, storage.HISTORY_LIMIT)
+    test.equal(dofile(snapshots[1]).value, storage.HISTORY_LIMIT + 5)
+  end)
+
   for _, failure in ipairs { "open", "write", "replace" } do
     test.it("reports a failed " .. failure .. " and retains the saved value", function(context)
       local key = "retained"

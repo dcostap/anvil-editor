@@ -44,20 +44,18 @@ function snoozed_panes.wake(target)
   return true
 end
 
--- Returns nil for times that cannot be used.
+-- Returns nil when the times cannot be read. An invalid time must not stop the other Snoozes.
 local function checked_times(times, err)
   if err or times ~= nil and type(times) ~= "table" then
     core.log_quiet("Snoozed Panes: times not read: %s", tostring(err or times))
     return nil
   end
-  times = type(times) == "table" and times or {}
-  for session, time in pairs(times) do
-    if type(session) ~= "string" or type(time) ~= "number" then
-      core.log_quiet("Snoozed Panes: invalid saved time")
-      return nil
-    end
+  local valid = {}
+  for session, time in pairs(times or {}) do
+    if type(session) == "string" and type(time) == "number" then valid[session] = time
+    else core.log_quiet("Snoozed Panes: invalid saved time for session=%s: %s", tostring(session), tostring(time)) end
   end
-  return times
+  return valid
 end
 
 -- Reads on the UI thread. The regular check uses `refresh`, because a slow disk must not stop the UI.
@@ -115,28 +113,58 @@ function snoozed_panes.check(times)
   if #due == 0 then return 0 end
   table.sort(due, function(a, b) return a.time < b.time end)
   local list = {}
-  for index, item in ipairs(due) do list[index] = item.pane end
+  for index, item in ipairs(due) do
+    list[index] = item.pane
+    core.log_quiet("Snoozed Pane %s came due: session=%s %s", item.pane.id, tostring(snoozed_panes.session(item.pane)),
+      item.time > 0 and string.format("time=%d late=%ds", item.time, now - item.time) or "no saved time")
+  end
   local count = panes.wake(list)
-  core.log_quiet("Snoozed Panes: %d came due", count)
   changed()
   return count
 end
 
+-- The last times that a worker read, and the number of changes then. A Snooze still ends when a later read fails.
+local known, failures = nil, 0
+-- How long, in seconds, to wait for a read, and how many reads in a row fail before the user sees it.
+local READ_TIMEOUT, SHOWN_FAILURES = 30, 6
+
+local function read_failed(why)
+  failures = failures + 1
+  local usable = known and known.changes == changes
+  core.log_quiet("Snoozed Panes: check %d failed, last known times %s: %s", failures, usable and "used" or "missing", why)
+  if failures == SHOWN_FAILURES then
+    core.error("Anvil cannot read the Snooze times, so Snoozed Panes can stay hidden: %s", why)
+  end
+  if usable then
+    snoozed_panes.check(known.times)
+    known.changes = changes
+  end
+end
+
 -- Reads the saved times in a worker, then checks them. Runs in a coroutine.
 function snoozed_panes.refresh()
-  local before, finished, result = changes, false, nil
-  local function done() finished = true end
+  local before, finished, result, failure = changes, false, nil, nil
+  local deadline = system.get_time() + READ_TIMEOUT
+  local function done(message)
+    finished, failure = true, type(message) == "table" and message.error or failure
+  end
   local job = require("core.worker_pool").system():submit {
     kind = "storage_load", priority = "background",
     payload = {userdir = USERDIR, module = "sidebar", keys = {"snoozes"}},
     on_result = function(message) result = message.payload end,
     on_complete = done, on_error = done, on_cancelled = done,
   }
-  while job and not finished do coroutine.yield(0.05) end
+  while job and not finished and system.get_time() < deadline do coroutine.yield(0.05) end
+  if not result then
+    return read_failed(tostring(failure or not job and "no worker" or finished and "no result" or "the worker did not answer"))
+  end
   -- The next check reads again after a change that these times can miss.
-  if not result or changes ~= before then return end
+  if changes ~= before then return end
   local times = checked_times(result.values.snoozes, result.errors.snoozes)
-  if times then snoozed_panes.check(times) end
+  if not times then return read_failed(tostring(result.errors.snoozes or "invalid file")) end
+  failures = 0
+  snoozed_panes.check(times)
+  known = {times = times, changes = changes}
 end
 
 -- How long, in seconds, a Snoozed Pi must stay idle before it unloads. Pi can look idle between two turns, such as

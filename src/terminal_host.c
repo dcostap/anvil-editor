@@ -247,6 +247,21 @@ static bool live_agent_matches(const TerminalHost *host, const char *report, con
     CompareFileTime(created, written) <= 0 && anvil_terminal_agent_matches(report, host->interrupted_pid);
 }
 
+/* A shell cannot exit by itself while Pi runs in it. A program such as a PowerShell Store update ended it. */
+static bool pi_outlived_shell(const TerminalHost *host) {
+  if (!host->interrupted_pid || host->recovery.saved.pid != host->interrupted_pid || !host->recovery.saved.agent[0])
+    return false;
+  char created[ANVIL_PROCESS_TIME_LENGTH + 1];
+  DWORD error;
+  snprintf(created, sizeof(created), "%08lx%08lx", host->interrupted_created.dwHighDateTime,
+    host->interrupted_created.dwLowDateTime);
+  HANDLE process = anvil_process_open(host->interrupted_pid, created, &error);
+  if (!process) return false;
+  bool running = WaitForSingleObject(process, 0) == WAIT_TIMEOUT;
+  CloseHandle(process);
+  return running;
+}
+
 /* Ownership is about Pi itself, not the host or a launcher that can outlive it. */
 static void save_agent(TerminalHost *host, const char *report, const FILETIME *written) {
   if (!live_agent_matches(host, report, written)) return;
@@ -1709,7 +1724,9 @@ int anvil_terminal_host_main(int argc, char **argv) {
     bool shell_exited = WaitForSingleObject(host.pty.process, 0) == WAIT_OBJECT_0;
     /* Check after blocking saves and Client cleanup. The notifier observes the shell at cancellation,
        so an exit typed after cancellation is not mistaken for an interrupted shell. */
-    if (!exited_at && !host.shell_interrupted && anvil_session_end_interrupted()) {
+    bool killed = shell_exited && !ending && !exited_at && !host.shell_interrupted && pi_outlived_shell(&host);
+    if (killed) host_log(&host, "the shell ended while its Pi still ran; treat it as interrupted");
+    if (!exited_at && !host.shell_interrupted && (killed || anvil_session_end_interrupted())) {
       EnterCriticalSection(&host.lock);
       host.recovery.held = true;
       host.recovery.session_generation = anvil_session_end_generation();
@@ -1717,11 +1734,11 @@ int anvil_terminal_host_main(int argc, char **argv) {
       host.shell_interrupted = true;
       if (!host.snapshot_at) save_snapshot(&host, false);
       host.snapshot_frozen = true;
-      host_log(&host, "Windows session end interrupted the shell; preserve its recovery record");
+      host_log(&host, "the shell was interrupted; preserve its recovery record");
     }
     ending = anvil_session_end_pending();
     if (!ending && host.shell_interrupted) {
-      host_log(&host, "Windows session end canceled after shell loss; keep the Pane for revival");
+      host_log(&host, "the shell is lost; keep the Pane for revival");
       break;
     }
     if (!ending && !exited_at && shell_exited) {

@@ -990,7 +990,7 @@ local function start(listed)
     discovery = directory .. PATHSEP .. "server.json", owner_check = system.get_time(), on_close = {},
     private = {}}
   local user = system.absolute_path(USERDIR) or USERDIR
-  for _, name in ipairs({"machine", "machines", "control", "storage" .. PATHSEP .. "ws"}) do
+  for _, name in ipairs({"machine", "machines", "control", "storage" .. PATHSEP .. "ws", "storage-history", "journal"}) do
     server.private[#server.private + 1] = assert(resolved_disk(user .. PATHSEP .. name), "Cannot resolve credential folder")
   end
   server.devices, server.reserved = load_devices(server.devices_path)

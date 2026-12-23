@@ -56,6 +56,10 @@ local pending_save
 local save_thread_running = false
 local last_saved_key
 local last_saved_text
+local last_saved_groups
+local save_failed = false
+-- What the Journal last said about each Pane.
+local journal_panes = {}
 
 local function skip_workspace()
   return core.wait_window or core.empty_window_request == true
@@ -71,7 +75,7 @@ end
 
 local function clear_duplicate_workspace_entries(entries, keep_key)
   for _, entry in ipairs(entries) do
-    if entry.key ~= keep_key then
+    if entry.key ~= keep_key and storage.snapshot(STORAGE_MODULE, entry.key) then
       storage.clear(STORAGE_MODULE, entry.key)
       if core.log_quiet then
         core.log_quiet(
@@ -124,6 +128,9 @@ local function consume_workspace(project_dir)
   -- clean exit/save and loses them after restart/crash. Only remove duplicate
   -- workspace slots for the same project.
   clear_duplicate_workspace_entries(entries, chosen.key)
+  -- The restore can leave out Views, such as missing files. Keep the state from before it.
+  local kept, keep_err = storage.snapshot(STORAGE_MODULE, chosen.key)
+  if not kept then core.log_quiet("Workspace: no snapshot of %s: %s", chosen.key, tostring(keep_err)) end
   loaded_workspace_key = chosen.key
   loaded_workspace_path = chosen.workspace.path or project_dir
   if core.log_quiet then
@@ -221,19 +228,54 @@ local background_write
 -- A save at exit waits this long for a write during use. Then it writes anyway.
 local BACKGROUND_WRITE_WAIT_SECONDS = 5
 
-local function write_in_background(key, workspace)
+-- One line for each Pane that opened, closed, snoozed, woke or shows another Terminal Session since the last save.
+local function journal_changes(key)
+  local lines, now = {}, {}
+  local session_of = require("core.snoozed_panes").session
+  local first = key ~= journal_panes.key
+  if first then
+    journal_panes = {key = key, panes = {}}
+    lines[1] = "Project " .. core.root_project().path
+    for _, item in ipairs(panes.unrestored) do
+      lines[#lines + 1] = string.format("not restored %s session=%s", item.record.id,
+        tostring(item.record.view.state.session_id))
+    end
+  end
+  for _, pane in ipairs(panes.ordered()) do
+    local view = pane.current_view
+    local session, snoozed = session_of(pane), pane.group.snoozed == true
+    local item = {session = session, snoozed = snoozed, text = string.format("%s session=%s name=%q", pane.id,
+      tostring(session), tostring(view.get_name and view:get_name()))}
+    local old = journal_panes.panes[pane.id]
+    local change = not old and (first and "has" or "opened") or old and old.session ~= session and "shows"
+      or old and old.snoozed ~= snoozed and (snoozed and "snoozed" or "woke")
+    if change then lines[#lines + 1] = change .. " " .. item.text .. (snoozed and change ~= "snoozed" and " snoozed" or "") end
+    now[pane.id] = item
+  end
+  for id, old in pairs(journal_panes.panes) do
+    if not now[id] then lines[#lines + 1] = "closed " .. old.text end
+  end
+  journal_panes.panes = now
+  return lines
+end
+
+local function write_in_background(key, workspace, history, journal)
   local write = { done = false }
   local function finish(success, err)
     write.done, write.success, write.error = true, success, err
   end
   write.job = require("core.worker_pool").named("storage", { worker_count = 1 }):submit {
     kind = "storage_save", priority = "background",
-    payload = { userdir = USERDIR, module = STORAGE_MODULE, key = key, value = workspace },
+    payload = { userdir = USERDIR, module = STORAGE_MODULE, key = key, value = workspace, history = history,
+      journal = journal },
     on_result = function(message) finish(message.payload.success, message.payload.error) end,
     on_error = function(message) finish(false, message.error) end,
     on_cancelled = function() finish(false, "save cancelled") end,
   }
-  if not write.job then return storage.save(STORAGE_MODULE, key, workspace) end
+  if not write.job then
+    require("core.journal").append(key, journal)
+    return storage.save(STORAGE_MODULE, key, workspace, { history = history })
+  end
   background_write = write
   while not write.done do coroutine.yield(0.01) end
   if background_write == write then background_write = nil end
@@ -255,6 +297,11 @@ end
 local function save_workspace(during_use)
   if skip_workspace() then
     if not during_use then core.log_quiet("Workspace: skipped save for this window") end
+    return true
+  end
+  -- The Panes do not show the saved layout yet, so a save now would replace it with a part of it.
+  if not core.workspace_restored then
+    core.log_quiet("Workspace: kept the saved state, because it did not finish its restore")
     return true
   end
 
@@ -292,19 +339,28 @@ local function save_workspace(during_use)
   local text = common.serialize(workspace, { sort = true })
   local serialization_ended = system.get_time()
   if during_use and key == last_saved_key and text == last_saved_text then return true end
+  -- A change to the Panes keeps a snapshot. Other changes, such as a cursor move, are too many.
+  local journal = journal_changes(key)
+  local groups = common.serialize(pane_state and pane_state.groups or {}, { sort = true })
+  local history = #journal > 0 or groups ~= last_saved_groups
   local saved, err
   if during_use then
-    saved, err = write_in_background(key, workspace)
+    saved, err = write_in_background(key, workspace, history, journal)
   else
     wait_for_background_write()
-    saved, err = storage.save(STORAGE_MODULE, key, workspace)
+    saved, err = storage.save(STORAGE_MODULE, key, workspace, { history = history })
+    require("core.journal").append(key, journal)
   end
   if not saved then
-    core.log_quiet("Workspace: save failed for %s: %s", project_dir, tostring(err))
+    -- A retry follows. Show only the first failure in a row.
+    local report = save_failed and core.log_quiet or core.error
+    save_failed = true
+    report("Could not save the Pane layout of %s: %s", project_dir, tostring(err))
     return false
   end
   local write_ended = system.get_time()
-  last_saved_key, last_saved_text = key, text
+  last_saved_key, last_saved_text, last_saved_groups = key, text, groups
+  save_failed = false
   loaded_workspace_key = key
   loaded_workspace_path = project_dir
   if core.log_quiet then
@@ -377,6 +433,8 @@ end
 
 local function workspace_ready(first_layout)
   core.workspace_restored = true
+  -- Requests during the restore saved nothing.
+  core.request_workspace_save("Workspace restored")
   -- The Machine can answer while a View yields during Workspace restore.
   if machine_project.paths then
     local _, changed = project_paths.load_workspace_state(machine_project.paths)

@@ -94,6 +94,46 @@ test.describe("Sidebar application display scale", function()
 end)
 
 test.describe("Sidebar result storage", function()
+  test.it("keeps the due Snooze of a session that the model does not list", function()
+    with_sidebar({}, function()
+      local storage, json = require "core.storage", require "core.json"
+      local function set(session, time)
+        core.on_event("panerequest", json.encode {action = "snooze", path = "C:/Alpha", pane = "a", session = session,
+          until_time = time})
+      end
+      local due, listed = os.time() - 5, string.rep("a", 32)
+      -- Its Project is not loaded, or the shell has not read its Terminal Sessions yet.
+      set("unlisted", due)
+      set(listed, os.time() + 3600)
+      test.equal(storage.load("sidebar", "snoozes").unlisted, due, "another Snooze removed a due one")
+      core.project_sidebar = nil
+      set(listed, nil)
+      test.equal(storage.load("sidebar", "snoozes").unlisted, due)
+    end)
+  end)
+
+  test.it("waits for events after a Snooze comes due in a Window that does not show", function()
+    with_sidebar({}, function()
+      local json = require "core.json"
+      core.on_event("panerequest", json.encode {action = "snooze", path = "C:/Alpha", pane = "a",
+        session = string.rep("a", 32), until_time = os.time() + 1})
+      local start = os.time()
+      while os.time() < start + 2 do system.sleep(0.05) end
+      local waits = {}
+      core.project_sidebar_request = nil
+      system.wait_event = function(seconds) waits[#waits + 1] = seconds end
+      core.run_step()
+      core.run_step()
+      test.ok(waits[#waits] > 0 or os.time() % 60 == 0, "the Sidebar runs without a pause")
+      local journal
+      for _, name in ipairs(system.list_dir(USERDIR .. "/journal") or {}) do
+        local file = assert(io.open(USERDIR .. "/journal/" .. name)); journal = (journal or "") .. file:read("*a"); file:close()
+      end
+      test.ok(journal and journal:find("snoozed session=" .. string.rep("a", 32), 1, true), "no record of the Snooze")
+      test.ok(journal:find("due session=" .. string.rep("a", 32), 1, true), "no record of the Snooze's end")
+    end)
+  end)
+
   test.it("keeps a Machine session read while its Project is absent", function()
     with_sidebar(nil, function()
       local storage = require "core.storage"

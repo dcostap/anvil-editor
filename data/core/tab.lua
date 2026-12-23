@@ -140,12 +140,16 @@ end
 -- at it. A shell command's result is not an Unread Result, nor is a result while the agent still reports a step, such
 -- as Pi that waits for its subagents. Returns nil when it needs nothing.
 -- A Snooze until the time `snooze` holds all of these until then. After that time, a Terminal that needs nothing
--- else needs the user for its ended "snooze" until the user looks at it.
+-- else needs the user for its ended "snooze" until the user looks at it. That is a reminder, so it shows in each state,
+-- also when the shell ended or its Machine does not answer.
 function tab.attention(item, seen, snooze)
   local terminal, agent = item.terminal, item.agent
-  if not terminal or terminal.state ~= "running" and terminal.state ~= "deferred" then return nil end
+  if not terminal then return nil end
   if snooze and snooze > os.time() then return nil end
   seen = seen or 0
+  if terminal.state ~= "running" and terminal.state ~= "deferred" then
+    return snooze and snooze > seen and "snooze" or nil
+  end
   if agent and not agent.command then
     if agent.state == "blocked" then return "blocked" end
     local result = agent.state == "unloaded" and agent.result or agent.state

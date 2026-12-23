@@ -328,9 +328,22 @@ char *anvil_shell_file_read(const wchar_t *file, size_t limit, size_t *size) {
 
 bool anvil_shell_state_load(const wchar_t *file, AnvilShellState *state) {
   *state = (AnvilShellState){0};
+  /* The copy of the last state that loaded. It replaces a damaged file, not a missing one. */
+  wchar_t backup[MAX_PATH * 4];
+  int length = _snwprintf(backup, SDL_arraysize(backup), L"%ls.bak", file);
+  bool backed = length > 0 && (size_t)length < SDL_arraysize(backup);
   size_t size = 0;
   char *data = anvil_shell_file_read(file, ANVIL_SHELL_STATE_MAX_BYTES, &size);
   bool ok = data && anvil_shell_state_decode(data, size, state);
+  if (ok) {
+    if (backed && !anvil_shell_file_replace(backup, data, size))
+      SDL_Log("Shell Window state backup failed: Windows error=%lu", (unsigned long)GetLastError());
+  } else if (backed && GetFileAttributesW(file) != INVALID_FILE_ATTRIBUTES) {
+    SDL_Log("Shell Window state is damaged or unreadable: bytes=%lu; use its backup", (unsigned long)size);
+    free(data);
+    data = anvil_shell_file_read(backup, ANVIL_SHELL_STATE_MAX_BYTES, &size);
+    ok = data && anvil_shell_state_decode(data, size, state);
+  }
   free(data);
   return ok;
 }

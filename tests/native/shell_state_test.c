@@ -292,6 +292,12 @@ static void writer(void) {
   CHECK(anvil_shell_state_writer_stop(5000), "writer did not finish");
   CHECK(anvil_shell_state_load(file, &decoded) && decoded.count == 3, "latest state was not written");
   anvil_shell_state_free(&decoded);
+  CHECK(anvil_shell_file_replace(file, "\0\0\0\0", 4), "test could not damage the state");
+  CHECK(anvil_shell_state_load(file, &decoded) && decoded.count == 3, "a damaged state lost the Windows");
+  anvil_shell_state_free(&decoded);
+  DeleteFileW(file);
+  CHECK(!anvil_shell_state_load(file, &decoded), "a missing state loaded its backup");
+  wcscat(file, L".bak");
   DeleteFileW(file);
 }
 

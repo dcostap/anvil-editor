@@ -98,7 +98,7 @@ Simple Mode also hides New Terminal and New Pi in the Project menu, and puts a N
 
 A right-click on a Terminal Tab in the Sidebar sets or removes a Snooze. The Sidebar saves each Snooze as a Unix time in `storage/sidebar/snoozes`, beside the seen times. `tab.attention` holds a Terminal's attention until that time.
 
-The Sidebar wakes at the next Snooze time. A Snooze whose time has not come stays saved, even when the model does not list its Terminal Session. The Sidebar then sends `snooze` or `unsnooze` to the Pane's Project through the direct route.
+The Sidebar wakes at the next Snooze time. A Snooze stays saved, even when the model does not list its Terminal Session. The Sidebar then sends `snooze` or `unsnooze` to the Pane's Project through the direct route.
 
 The Project moves a Snoozed Pane into its own Pane Group with the `snoozed` flag, saved in the Workspace. Pane navigation, Pane numbers and the Title Bar skip it. A focus request still shows it.
 
@@ -112,7 +112,7 @@ Collapsed age groups show their total. A Pi question counts during a Snooze. Oth
 
 Each Project checks the saved times every 5 seconds (`core.snoozed_panes`). It does not change focus. Saved times repair a current Terminal View's missing Snooze flag, also after Workspace restore.
 
-A Terminal in Navigation History cannot hide the current View. A failed or invalid read wakes nothing. The Sidebar applies a Snooze change only after its save succeeds; a failed save keeps the previous time and sends no Pane change.
+A Terminal in Navigation History cannot hide the current View. A failed read wakes only Panes whose last known time came. The Sidebar applies a Snooze change only after its save succeeds; a failed save keeps the previous time and sends no Pane change.
 
 Due Panes wake into new Pane Groups at the end, at most three side by side, oldest Snooze first. A shown Pane wakes in place. An unloaded Terminal stays unloaded when its Pane wakes, and loads when the Pane shows. Its row shows the time left and the note below too. The Sidebar also saves each Snooze's start and end in `storage/sidebar/snooze_spans`.
 
@@ -125,6 +125,31 @@ A turn that ran at the wake and ends later is not new work. A turn that starts a
 Each check also unloads a Snoozed Pane's Pi after it stays idle for `snoozed_panes.IDLE` seconds (see [Unload](terminal.md#unload)). Pi can look idle between two turns, so one idle check is not enough. The visible Pane Group keeps its Pi.
 
 Run `ui/snoozed_panes.lua`, `ui/sidebar_view.lua`, `ui/pending_panes.lua`, `ui/terminal_revival.lua` and the `terminal-focus` shell probe after changes.
+
+## Open work must not get lost
+
+Panes with Pi and their Snoozes are the user's task list. These rules protect them:
+
+- A save writes a complete new file, flushes it to the disk, then replaces the old file. A power loss leaves the old or the new file.
+- `storage.save` with `history = true` also keeps a snapshot in `USERDIR/storage-history/<module>/<key>/`, at most 200 for each key. The Workspace makes one when its Panes change, before each restore, and before it removes a duplicate slot. Each Snooze change makes one. `storage.load` uses the newest readable snapshot when the file is damaged.
+- Each Pane change requests a Workspace save, also without input or focus. No save runs before the restore finishes, also not at exit.
+- A Terminal that fails to restore stays in the Workspace for the next start (`panes.unrestored`). A View that fails to save keeps its last saved state. A failed layout save shows an error and tries again.
+- An ended Snooze stays saved until the user looks at its Terminal, for at least 30 days. A session that the Sidebar model does not list is not proof that it is gone. The mark shows in each Terminal state and on Dormant Projects.
+- One invalid saved time does not stop the others. When the times cannot be read, a Project uses the last times that it read, and shows an error after 6 failed checks.
+- The shell keeps a copy of the last Window state that loaded in `shell-windows.state.bak`, and loads it when `shell-windows.state` is damaged.
+
+The Journal (`core.journal`) is the permanent record in `USERDIR/journal/`. Nothing removes it, unlike Session Logs. Each Project writes `<Workspace key>-<year>-<month>.log`: `has` for each Pane after a start, `not restored` for each Terminal that waits for the next start, then `opened`, `closed`, `snoozed`, `woke` and `shows` (another Terminal Session), with the session ID and name. The Sidebar writes `sidebar-<year>-<month>.log`: `snoozed` with its time, `due` with its delay, `ended` when the user looked, and `removed`. Do not add frequent events to it.
+
+To put an earlier layout back:
+
+1. Find the time in the Project's Journal.
+2. Unload the Project.
+3. Copy the snapshot from before that time (names are UTC) over `USERDIR/storage/ws/<Workspace key>`.
+4. Open the Project.
+
+For Snoozes, close Anvil and do the same with `storage/sidebar/snoozes`. Closed Terminal Sessions keep their records for 30 days (see [Terminal Sessions](terminal.md)).
+
+Run `runtime/storage.lua`, `runtime/workspace.lua`, `ui/pane_workspace.lua`, `ui/snoozed_panes.lua`, `ui/sidebar_app.lua`, `ui/sidebar_view.lua`, `ui/terminal_signout.lua` and `anvil:shell-state` after changes.
 
 ## Pane numbers
 

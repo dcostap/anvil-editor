@@ -181,6 +181,53 @@ test.describe("Pane Workspace state", function()
     test.equal(panes.active().current_view:get_name(), "one")
   end)
 
+  test.it("keeps a Terminal that cannot restore now, so the next start tries it again", function()
+    local function terminal(id, session)
+      return { id = id, view = { module = "plugins.terminal", state = { session_id = session, name = session } } }
+    end
+    local state = {
+      version = 1,
+      panes = { terminal("pane-1", "good"), terminal("pane-2", "broken"), terminal("pane-3", "asleep") },
+      groups = {
+        { id = "group-1", layout = { kind = "split", axis = "x", ratio = 0.5,
+          a = { kind = "pane", pane_id = "pane-1" }, b = { kind = "pane", pane_id = "pane-2" } } },
+        { id = "group-9", snoozed = true, layout = { kind = "pane", pane_id = "pane-3" } },
+      },
+    }
+    test.ok(panes.restore_workspace_state(state, function(saved)
+      if saved.state.session_id ~= "good" then error("the Terminal host does not answer") end
+      return SavedView("good")
+    end))
+    test.same(names(), { "good" })
+    local new = panes.create { factory = factory("new") }
+    test.not_equal(new.id, "pane-2"); test.not_equal(new.id, "pane-3")
+    local saved = panes.save_workspace_state(save_view)
+    test.ok(panes.restore_workspace_state(saved, load_view))
+    test.same(names(), { "good", "new", "broken", "asleep" })
+    test.ok(panes.is_snoozed("pane-3"), "the kept Terminal lost its Snooze")
+    -- A Terminal that restored is not kept twice.
+    test.equal(#panes.save_workspace_state(save_view).panes, 4)
+  end)
+
+  test.it("keeps a Pane's last saved state when its View cannot save", function()
+    panes.create { factory = factory("one") }
+    local first = panes.save_workspace_state(save_view)
+    local second = panes.save_workspace_state(function() error("cannot read the folder") end)
+    test.equal(#second.panes, 1)
+    test.same(second.panes[1].view, first.panes[1].view)
+    test.equal(#second.groups, 1)
+  end)
+
+  test.it("requests a Workspace save for a Pane that opens without focus", function()
+    panes.create { factory = factory("one") }
+    local request, reasons = core.request_workspace_save, {}
+    core.request_workspace_save = function(reason) reasons[#reasons + 1] = reason end
+    local ok, err = pcall(panes.create, { focus = false, factory = factory("background") })
+    core.request_workspace_save = request
+    test.ok(ok, err)
+    test.ok(#reasons > 0, "a crash would lose the new Pane")
+  end)
+
   test.it("does not attach one Pane twice from invalid group state", function()
     local state = {
       version = 1,

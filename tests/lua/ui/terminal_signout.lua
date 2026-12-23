@@ -287,6 +287,40 @@ test.describe("Windows sign-out recovery", function()
   end)
   end
 
+  test.it("keeps the Pane and resumes Pi when something ends the shell under a running Pi", function()
+    test.skip_if(PLATFORM ~= "Windows", "Windows processes")
+    local exe = (os.getenv("ProgramFiles") or "") .. "/nodejs/node.exe"
+    test.skip_if(not system.get_file_info(exe), "Node is not installed")
+    terminal._set_native_for_tests(nil)
+    local _, kill = windows()
+    local dir = USERDIR .. "/killed-shell-pi"
+    test.ok(system.mkdir(dir))
+    local view = ready(terminal.open {cwd = system.getcwd()})
+    local pane, id, host = panes.pane_for_view(view), view.session_id, view.session:stats().host_pid
+    local ok, err = pcall(function()
+      test.ok(view:write_input(string.format('& "%s" "%s" --session-dir "%s"\r', exe, pi_cli, dir)))
+      test.ok(wait_for(view, function()
+        local saved = record(view)
+        return saved.interrupted_pid > 0 and saved.agent_state == "working"
+      end), "Pi did not start")
+      kill(view.session:stats().shell_pid, 1)
+      local launches
+      test.ok(wait_for(view, function()
+        launches = {}
+        local file = io.open(dir .. "/launches.log", "rb")
+        if file then for line in file:lines() do launches[#launches + 1] = json.decode(line) end; file:close() end
+        return pane.current_view ~= view or #launches == 2
+      end), "Pi did not resume")
+      test.equal(pane.current_view, view, "the killed shell removed the Terminal from its Pane")
+      test.equal(view.session_id, id)
+      test.not_equal(view.session:stats().host_pid, host)
+    end)
+    view:on_close()
+    require("terminal_native").finish_close_commands()
+    test.ok(test.remove_tree(dir))
+    test.ok(ok, err)
+  end)
+
   for _, draining in ipairs {false, true} do
   test.it(draining and "keeps an intentional shell exit when sign-out starts during its drain"
     or "allows a normal shell exit after Windows cancels sign-out", function()

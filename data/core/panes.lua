@@ -12,6 +12,8 @@ local M = {
   visible_group_value = nil,
   next_pane_id = 0,
   next_group_id = 0,
+  -- Saved Terminals that did not restore. The Workspace keeps them.
+  unrestored = {},
 }
 
 core.panes = M
@@ -203,6 +205,8 @@ local function after_mutation(reason)
   M.validate()
   request_refresh()
   quiet("Pane manager: %s count=%d active=%s", reason, M.count(), M.active_pane and M.active_pane.id or "none")
+  -- A Pane can change without input or focus, such as when an agent opens one.
+  if core.request_workspace_save then core.request_workspace_save("Pane layout") end
 end
 
 function M.count()
@@ -2025,8 +2029,14 @@ function M.save_workspace_state(save_view)
         end
       end
       state.panes[#state.panes + 1] = record
+      pane.saved_record = record
     elseif not ok then
-      quiet("Workspace: skipped Pane %s after View save failed: %s", pane.id, tostring(saved))
+      quiet("Workspace: View save failed for Pane %s, last saved state %s: %s", pane.id,
+        pane.saved_record and "kept" or "missing", tostring(saved))
+      if pane.saved_record then
+        valid[pane] = true
+        state.panes[#state.panes + 1] = pane.saved_record
+      end
     end
   end
   local saved_groups = {}
@@ -2035,6 +2045,20 @@ function M.save_workspace_state(save_view)
     if saved_layout then
       state.groups[#state.groups + 1] = { id = group.id, layout = saved_layout, snoozed = group.snoozed }
       saved_groups[group] = true
+    end
+  end
+  -- Terminals that could not restore wait for the next start, unless a Pane shows their session now.
+  if #M.unrestored > 0 then
+    local shown = {}
+    for _, pane in ipairs(M.ordered()) do
+      for _, view in ipairs(M.views(pane)) do if view.session_id then shown[view.session_id] = true end end
+    end
+    for _, item in ipairs(M.unrestored) do
+      if not shown[item.record.view.state.session_id] then
+        state.panes[#state.panes + 1] = item.record
+        state.groups[#state.groups + 1] = { id = item.group, layout = { kind = "pane", pane_id = item.record.id },
+          snoozed = item.snoozed }
+      end
     end
   end
   if M.visible_group_value and saved_groups[M.visible_group_value] then
@@ -2157,7 +2181,18 @@ function M.restore_workspace_state(state, load_view, omit_current)
         restored[pane.id] = pane
         M.next_pane_id = math.max(M.next_pane_id, numeric_id(pane.id, "pane"))
       elseif not omit then
-        quiet("Workspace: pruned invalid View for Pane %s: %s", record.id, tostring(view))
+        local saved = record.view
+        local session = saved and saved.module == "plugins.terminal" and type(saved.state) == "table"
+          and saved.state.session_id
+        if session then
+          -- The Terminal is the user's open work. A failure now must not remove it from the next save.
+          M.unrestored[#M.unrestored + 1] = { record = record }
+          M.next_pane_id = math.max(M.next_pane_id, numeric_id(record.id, "pane"))
+          core.error("Could not restore Terminal Session %s. Anvil will try again at the next start: %s",
+            tostring(session), tostring(view))
+        else
+          quiet("Workspace: pruned invalid View for Pane %s: %s", record.id, tostring(view))
+        end
       end
       local loaded_views = {}
       for _, candidate in pairs(related) do loaded_views[candidate] = true end
@@ -2182,8 +2217,13 @@ function M.restore_workspace_state(state, load_view, omit_current)
         M.next_group_id = math.max(M.next_group_id, numeric_id(group.id, "group"))
         for _, pane in ipairs(layout.leaves(root)) do pane.group = group end
       end
+      local saved = record.layout
+      for _, item in ipairs(M.unrestored) do
+        if record.snoozed and type(saved) == "table" and saved.pane_id == item.record.id then item.snoozed = true end
+      end
     end
   end
+  for _, item in ipairs(M.unrestored) do item.group = next_id("group") end
 
   for _, pane in pairs(restored) do
     if not attached[pane] then
@@ -2255,6 +2295,7 @@ function M.reset_for_tests()
   M.visible_group_value = nil
   M.next_pane_id = 0
   M.next_group_id = 0
+  M.unrestored = {}
 end
 
 function M.validate()

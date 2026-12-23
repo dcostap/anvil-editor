@@ -90,6 +90,38 @@ end
 -- sleep and a new Sidebar process.
 local snoozes = {}
 local snoozes_loaded = false
+-- What the Journal last said about each Snooze: its time, and whether that time came.
+local journal_snoozes = {}
+local function journal_snooze_changes()
+  -- Each step calls this, and most steps have no change.
+  local lines, now = nil, os.time()
+  local function add(...)
+    lines = lines or {}
+    lines[#lines + 1] = string.format(...)
+  end
+  for session, time in pairs(snoozes) do
+    local known = journal_snoozes[session]
+    if not known or known.time ~= time then
+      known = {time = time}
+      journal_snoozes[session] = known
+      add("snoozed session=%s until=%s time=%d", session,
+        os.date("%Y-%m-%d %H:%M:%S", time), time)
+    end
+    if time <= now and not known.due then
+      known.due = true
+      add("due session=%s time=%d late=%ds", session, time, now - time)
+    end
+  end
+  for session, known in pairs(journal_snoozes) do
+    if not snoozes[session] then
+      journal_snoozes[session] = nil
+      add("%s session=%s time=%d", known.due and "ended" or "removed", session, known.time)
+    end
+  end
+  if not lines then return end
+  local ok, written, err = pcall(require("core.journal").append, "sidebar", lines)
+  if not ok or not written then core.log_quiet("Sidebar Journal not written: %s", tostring(ok and err or written)) end
+end
 local function load_snoozes()
   local ok, saved, err = pcall(storage.load, "sidebar", "snoozes")
   if not ok or err or saved ~= nil and type(saved) ~= "table" then
@@ -98,12 +130,9 @@ local function load_snoozes()
   end
   if type(saved) == "table" then
     for session, time in pairs(saved) do
-      if type(session) ~= "string" or type(time) ~= "number" then
-        core.log_quiet("Sidebar Snoozes not read: invalid saved time")
-        return false
-      end
+      if type(session) == "string" and type(time) == "number" then snoozes[session] = time
+      else core.log_quiet("Sidebar Snooze dropped: session=%s has an invalid time %s", tostring(session), tostring(time)) end
     end
-    for session, time in pairs(saved) do snoozes[session] = time end
   end
   snoozes_loaded = true
   core.log_quiet("Sidebar Snoozes: %s", ok and saved and "loaded" or "none")
@@ -129,23 +158,27 @@ local function load_snooze_spans()
   spans_loaded = true
   return true
 end
--- A Snooze whose time has not come stays, even when the model does not list its Terminal Session yet.
+-- A Snooze stays until the user looks at its Terminal, also when the model does not list its Terminal Session: the
+-- Project can be unloaded, or the shell has not read its sessions yet. A closed session never comes back, so an ended
+-- Snooze of an unlisted session goes after this time.
+local FORGET_SECONDS = 30 * 24 * 60 * 60
 local function save_snoozes(session)
   if not snoozes_loaded then
     local requested = snoozes[session]
     if not load_snoozes() then return false, "Saved Snoozes could not be read" end
     snoozes[session] = requested
   end
-  local live, now, pruned = live_sessions(), os.time(), 0
+  local live, old, pruned = live_sessions(), os.time() - FORGET_SECONDS, 0
   for session, time in pairs(snoozes) do
-    if not live[session] and time <= now then snoozes[session], pruned = nil, pruned + 1 end
+    if not live[session] and time <= old then snoozes[session], pruned = nil, pruned + 1 end
   end
-  local ok, saved, err = pcall(storage.save, "sidebar", "snoozes", snoozes)
+  local ok, saved, err = pcall(storage.save, "sidebar", "snoozes", snoozes, {history = true})
   if not ok or not saved then return false, tostring(ok and err or saved) end
+  journal_snooze_changes()
   -- A span only explains a note, so its save failure does not fail the Snooze.
   if spans_loaded or load_snooze_spans() then
     for session, span in pairs(snooze_spans) do
-      if not live[session] and span.to <= now then snooze_spans[session] = nil end
+      if not live[session] and span.to <= old then snooze_spans[session] = nil end
     end
     local spans_ok, spans_saved, spans_err = pcall(storage.save, "sidebar", "snooze_spans", snooze_spans)
     if not spans_ok or not spans_saved then
@@ -733,7 +766,7 @@ function core.run_step()
     if core.session_log then core.session_log:close(); core.session_log = nil end
     return false
   end
-  local pending, spin_at, next_snooze = false, nil, nil
+  local pending, spin_at = false, nil
   for id, surface in pairs(surfaces) do
     if activate(id) then
       local visible, now = system.window_should_render(core.window), system.get_time()
@@ -782,9 +815,6 @@ function core.run_step()
       if release then surface.spin_at = math.min(surface.spin_at or math.huge, release) end
       if not visible then surface.spin_at = nil end
       if surface.spin_at then spin_at = math.min(spin_at or math.huge, surface.spin_at) end
-      if surface.view.next_snooze then
-        next_snooze = math.min(next_snooze or math.huge, surface.view.next_snooze)
-      end
       pending = pending or core.project_sidebar_request ~= nil
       save()
     end
@@ -795,8 +825,12 @@ function core.run_step()
   for scale in pairs(fonts) do if not used[scale] then fonts[scale] = nil end end
   -- Wake each minute so ages stay current, and when a Snooze comes due. The wait can stop counting while the
   -- computer sleeps, so each wake compares Snoozes with the clock again.
-  local minute = 60 - os.time() % 60
-  if next_snooze then minute = math.max(0, math.min(minute, next_snooze - os.time())) end
+  local now = os.time()
+  local minute = 60 - now % 60
+  for _, time in pairs(snoozes) do
+    if time > now then minute = math.min(minute, time - now) end
+  end
+  journal_snooze_changes()
   if pending then system.wait_event(.01)
   elseif spin_at then system.wait_event(math.max(0, math.min(minute, spin_at - system.get_time())))
   else system.wait_event(minute) end

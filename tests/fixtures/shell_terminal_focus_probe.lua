@@ -157,13 +157,13 @@ elseif path == root .. "/Project" then
   local ok, err = pcall(function()
    local terminal_plugin = require "plugins.terminal"
    local editor = core.open_file(path .. "/edited.txt")
-   local terminal = terminal_plugin.open {cwd = path, shell = "cmd.exe /D /Q", focus = true}
+   local terminal = terminal_plugin.open {cwd = path, shell = "cmd.exe /D /Q", focus = true, placement = "new"}
    wait(function()
     return terminal.session and terminal.state == "running" and terminal.session_id
    end, 15, "The Terminal Session did not start")
    wait(function() return core.active_view == terminal end, 5)
    coroutine.yield(.5)
-   core.set_active_view(editor)
+   require("core.panes").focus(require("core.panes").pane_for_view(editor))
    -- Real Project -> shell -> Sidebar -> Project round trip, without focusing the Terminal.
    local panes, storage = require "core.panes", require "core.storage"
    local control = require("core.control").new()
