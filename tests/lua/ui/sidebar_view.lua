@@ -1339,9 +1339,14 @@ test.describe("Sidebar Snoozes", function()
   -- Runs `fn` with os.time returning `clock`, which `fn` can change through the setter it receives.
   local function with_clock(fn)
     local saved, clock = os.time, start
+    local app_focus, idle = system.app_has_focus, system.get_idle_time
+    -- The user works in Anvil, unless `away` names the time when they left.
+    local away
+    system.app_has_focus = function() return true end
+    system.get_idle_time = function() return away and clock - away or 0 end
     os.time = function(date) return date and saved(date) or clock end
-    local ok, err = pcall(fn, function(time) clock = time end)
-    os.time = saved
+    local ok, err = pcall(fn, function(time) clock = time end, function(time) away = time end)
+    os.time, system.app_has_focus, system.get_idle_time = saved, app_focus, idle
     if not ok then error(err, 0) end
   end
 
@@ -1446,6 +1451,33 @@ test.describe("Sidebar Snoozes", function()
       test.same(actions, {{"seen", "done"}, {"snooze", "done"}})
       test.is_nil(snoozes.done)
       test.equal(seen.done, start + 600)
+    end)
+  end)
+
+  test.it("keeps an ended Snooze on the shown Terminal until the user is back", function()
+    with_clock(function(set_clock, set_away)
+      local actions, action = recorder()
+      local snoozes = {done=start + 600}
+      local view = SidebarView(action, {}, {}, snoozes)
+      view:set_model(model(2), 1)
+      -- The Terminal stays on screen when the user leaves the PC.
+      set_away(start + 60)
+      set_clock(start + 600)
+      view:refresh_ages()
+      set_clock(start + 8 * 3600)
+      view:refresh_ages()
+      test.equal(snoozes.done, start + 600, "the Snooze ended while nobody looked")
+      test.ok(attention(view):find("done=", 1, true), "the ended Snooze shows no mark")
+      -- The user works in another application.
+      set_away(nil)
+      system.app_has_focus = function() return false end
+      set_clock(start + 9 * 3600)
+      view:refresh_ages()
+      test.equal(snoozes.done, start + 600, "the Snooze ended behind another application")
+      system.app_has_focus = function() return true end
+      set_clock(start + 9 * 3600 + 60)
+      view:refresh_ages()
+      test.is_nil(snoozes.done, "the Snooze stayed after the user looked")
     end)
   end)
 

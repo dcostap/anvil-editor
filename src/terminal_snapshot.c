@@ -30,7 +30,21 @@ static wchar_t *wide(const char *text) {
   return out;
 }
 
-/* The Project mutex serializes eviction and atomic publication across hosts. */
+/* An open Terminal has a record without a closed marker. A sleeping one does not save its screen again, so its file
+ * is often the oldest. */
+static bool is_open(const wchar_t *snapshot) {
+  wchar_t file[32768];
+  wcscpy(file, snapshot);
+  wchar_t *extension = wcsrchr(file, L'.');
+  if (!extension || extension - file > 32750) return true;
+  wcscpy(extension, L".closed");
+  if (GetFileAttributesW(file) != INVALID_FILE_ATTRIBUTES) return false;
+  wcscpy(extension, L".lua");
+  return GetFileAttributesW(file) != INVALID_FILE_ATTRIBUTES;
+}
+
+/* The Project mutex serializes eviction and atomic publication across hosts. Only screens of closed Terminals go, so
+ * a Project with many open Terminals can exceed the bound. */
 static bool make_room(const wchar_t *path, uint64_t project) {
   wchar_t directory[32768], pattern[32768];
   if (wcslen(path) >= 32750) return false;
@@ -56,12 +70,12 @@ static bool make_room(const wchar_t *path, uint64_t project) {
       if (!owned) continue;
       count++;
       uint64_t time = ((uint64_t)data.ftLastWriteTime.dwHighDateTime << 32) | data.ftLastWriteTime.dwLowDateTime;
-      if (time < oldest_time) { oldest_time = time; wcscpy(oldest, candidate); }
+      if (time < oldest_time && !is_open(candidate)) { oldest_time = time; wcscpy(oldest, candidate); }
     } while (FindNextFileW(search, &data));
     DWORD error = GetLastError(); FindClose(search);
     if (error != ERROR_NO_MORE_FILES) return false;
-    if (count < ANVIL_TERMINAL_PROJECT_SNAPSHOTS) return true;
-    if (!*oldest || !DeleteFileW(oldest)) return false;
+    if (count < ANVIL_TERMINAL_PROJECT_SNAPSHOTS || !*oldest) return true;
+    if (!DeleteFileW(oldest)) return false;
   }
 }
 

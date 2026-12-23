@@ -2066,6 +2066,18 @@ static int f_get_time(lua_State *L) {
 // Bytes of this process's private memory in RAM, as Task Manager's Memory column shows them,
 // or nil where the platform does not tell.
 #ifndef ANVIL_HEADLESS
+// Seconds since the user last used the keyboard or the pointer in any application. 0 where the platform does not tell.
+static int f_get_idle_time(lua_State *L) {
+  double seconds = 0;
+#ifdef _WIN32
+  LASTINPUTINFO info = {.cbSize = sizeof(info)};
+  // Both ticks wrap after 49 days, so subtract them as 32-bit values.
+  if (GetLastInputInfo(&info)) seconds = (DWORD)(GetTickCount() - info.dwTime) / 1000.0;
+#endif
+  lua_pushnumber(L, seconds);
+  return 1;
+}
+
 static int f_get_private_memory(lua_State *L) {
   AnvilProcessMemory memory = anvil_memory_process();
   if (memory.available) {
@@ -3445,6 +3457,7 @@ static const luaL_Reg lib[] = {
   { "get_time",              f_get_time              },
 #ifndef ANVIL_HEADLESS
   { "get_private_memory",    f_get_private_memory    },
+  { "get_idle_time",         f_get_idle_time         },
   { "memory_stats",          anvil_lua_memory_stats   },
   { "timing_capture",        f_timing_capture        },
   { "set_native_single_instance_enabled", f_set_native_single_instance_enabled },

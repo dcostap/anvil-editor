@@ -228,7 +228,8 @@ local background_write
 -- A save at exit waits this long for a write during use. Then it writes anyway.
 local BACKGROUND_WRITE_WAIT_SECONDS = 5
 
--- One line for each Pane that opened, closed, snoozed, woke or shows another Terminal Session since the last save.
+-- One line for each Pane that opened, closed, snoozed, woke or shows another Terminal Session since the last save, and
+-- for each Pi that started or ended in one.
 local function journal_changes(key)
   local lines, now = {}, {}
   local session_of = require("core.snoozed_panes").session
@@ -250,6 +251,14 @@ local function journal_changes(key)
     local change = not old and (first and "has" or "opened") or old and old.session ~= session and "shows"
       or old and old.snoozed ~= snoozed and (snoozed and "snoozed" or "woke")
     if change then lines[#lines + 1] = change .. " " .. item.text .. (snoozed and change ~= "snoozed" and " snoozed" or "") end
+    if view.terminal_view and view.session_id == session then
+      local ran = old and old.session == session and old.pi
+      -- The program is unknown while the View connects, so only an idle shell is proof that Pi ended.
+      item.pi = view.agent_app == "pi" or ran and not (view.state == "running" and view.busy == false)
+      if item.pi and not ran and not change then lines[#lines + 1] = "Pi started " .. item.text
+      -- The shell's own title replaced the title of Pi.
+      elseif ran and not item.pi then lines[#lines + 1] = "Pi ended " .. old.text end
+    end
     now[pane.id] = item
   end
   for id, old in pairs(journal_panes.panes) do
@@ -338,9 +347,9 @@ local function save_workspace(during_use)
   local snapshot_ended = system.get_time()
   local text = common.serialize(workspace, { sort = true })
   local serialization_ended = system.get_time()
-  if during_use and key == last_saved_key and text == last_saved_text then return true end
-  -- A change to the Panes keeps a snapshot. Other changes, such as a cursor move, are too many.
   local journal = journal_changes(key)
+  if during_use and key == last_saved_key and text == last_saved_text and #journal == 0 then return true end
+  -- A change to the Panes keeps a snapshot. Other changes, such as a cursor move, are too many.
   local groups = common.serialize(pane_state and pane_state.groups or {}, { sort = true })
   local history = #journal > 0 or groups ~= last_saved_groups
   local saved, err
@@ -458,19 +467,22 @@ local function load_workspace()
       end
 
       local workspace = consume_workspace(machine_project.root_key(core.root_project().path))
-      diffview.load_workspace_state(workspace and workspace.diff_layout)
-      language_mode.load_workspace_state(workspace and workspace.language_modes)
-      local _, project_paths_changed = project_paths.load_workspace_state(
-        machine_project.paths or workspace and workspace.project_paths,
-        not machine_project.paths and workspace and workspace.directories
-      )
-      if project_paths_changed then
-        refresh_project_path_consumers("workspace load")
-      elseif core.log_quiet then
-        core.log_quiet("Workspace: skipped unchanged Project Path consumer refresh")
-      end
-      if workspace then
-        if workspace.visited_files then
+      -- An error in one of these parts must not stop the restore of the Panes.
+      core.try(diffview.load_workspace_state, workspace and workspace.diff_layout)
+      core.try(language_mode.load_workspace_state, workspace and workspace.language_modes)
+      core.try(function()
+        local _, project_paths_changed = project_paths.load_workspace_state(
+          machine_project.paths or workspace and workspace.project_paths,
+          not machine_project.paths and workspace and workspace.directories
+        )
+        if project_paths_changed then
+          refresh_project_path_consumers("workspace load")
+        elseif core.log_quiet then
+          core.log_quiet("Workspace: skipped unchanged Project Path consumer refresh")
+        end
+      end)
+      core.try(function()
+        if workspace and type(workspace.visited_files) == "table" then
           core.visited_files = workspace.visited_files
           local legacy_recent_files = type(core.visited_files[1]) == "string"
           if core.prune_visited_files then core.prune_visited_files() end
@@ -478,7 +490,7 @@ local function load_workspace()
             core.log_quiet("Workspace: migrated path-only Recent Files to view/edit metadata")
           end
         end
-      end
+      end)
       local times = workspace and system.is_hosted_surface() and require("core.snoozed_panes").read_times()
       local function load(t,id) return load_view(t,times,id) end
       local first
@@ -491,7 +503,11 @@ local function load_workspace()
       return first
     end
 
-    workspace_ready(restore_workspace_state())
+    local ok, first = core.try(restore_workspace_state)
+    if ok then return workspace_ready(first) end
+    -- A save now would replace the saved layout with a part of it.
+    core.error("The Panes of this Project did not restore. Anvil keeps the saved layout, and saves no changes to it "
+      .. "until you load the Project again")
   end)
 end
 

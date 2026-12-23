@@ -626,6 +626,58 @@ test.describe("Workspace persistence", function()
     test.ok(#storage.snapshots("ws", key) >= 1)
   end)
 
+  test.test("records the Pi conversation of each Terminal and the end of its Pi in the Journal", function(context)
+    local project_path = join_path(context.temp_root, "pi_journal_project")
+    local session = string.rep("5a", 16)
+    local sessions = USERDIR .. PATHSEP .. "terminal-sessions"
+    if not system.get_file_info(sessions) then test.ok(common.mkdirp(sessions)) end
+    local report = sessions .. PATHSEP .. session .. ".agent"
+    local file = assert(io.open(report, "wb"))
+    file:write("pid=1\nppid=2\nsession=C:\\pi\\volvo.jsonl\n"); file:close()
+    local _, view = make_fake_pane_host("terminal")
+    local name = "Volvo COPILOT"
+    view.terminal_view, view.session_id, view.get_name = true, session, function() return name end
+    view.state, view.busy, view.agent_app = "running", true, "pi"
+    save_panes_with_view(view)
+    panes.ordered = function() return {{id = "pane-1", current_view = view, group = {}}} end
+    panes.views = function(pane) return {pane.current_view} end
+    core.projects = { Project(project_path) }
+    replace_buffers()
+    core.visited_files = {}
+    core.save_workspace()
+    -- Pi ends, and the shell stays with its own title.
+    view.busy, view.agent_app, name = false, nil, "Terminal"
+    core.save_workspace()
+    core.save_workspace()
+    os.remove(report)
+    local dir, text = USERDIR .. PATHSEP .. "journal", ""
+    for _, item in ipairs(system.list_dir(dir) or {}) do
+      if item:find("pi_journal_project", 1, true) then
+        local log = assert(io.open(dir .. PATHSEP .. item, "rb")); text = text .. log:read("*a"); log:close()
+      end
+    end
+    test.ok(text:find('has pane-1 session=' .. session .. ' name="Volvo COPILOT" pi=C:\\pi\\volvo.jsonl', 1, true), text)
+    local _, ended = text:gsub('Pi ended pane%-1 session=%x+ name="Volvo COPILOT" pi=C:\\pi\\volvo%.jsonl', "")
+    test.equal(ended, 1, text)
+  end)
+
+  test.test("restores the Panes when another part of the Workspace cannot restore", function(context)
+    local source_path = join_path(context.temp_root, "source_project")
+    local project_path = join_path(context.temp_root, "test_project")
+    storage.save("ws", "test_project-10", { path = project_path, pane_state = leaf_state("saved"), visited_files = 5 })
+    local panel, view = make_fake_pane_host("source")
+    core.projects = { Project(source_path) }
+    core.recent_projects = {}
+    replace_buffers()
+    core.visited_files = {}
+    core.root_panel, core.active_view = panel, view
+    core.set_project(project_path)
+    context.restore_called = nil
+    pcall(run_last_captured_thread, context)
+    test.ok(context.restore_called, "a damaged file list stopped the restore of the Panes")
+    test.ok(core.workspace_restored, "Anvil saves no later change of the Panes")
+  end)
+
   test.test("does not replace saved Workspace state before it is restored", function(context)
     local source_path = join_path(context.temp_root, "source_project")
     local project_path = join_path(context.temp_root, "test_project")

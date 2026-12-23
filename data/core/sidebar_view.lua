@@ -842,9 +842,12 @@ function SidebarView:toggle(key, default)
 end
 
 -- The user looks at a Terminal Session: this reads its Unread Result, and ends its Snooze once the time came.
--- Looking at an agent's question does not answer it.
-function SidebarView:look(item, session, now)
+-- Looking at an agent's question does not answer it. `shown` means that the Terminal is on screen, which is no proof
+-- that somebody looks at it. An ended Snooze then waits until the user does something in Anvil after its time.
+function SidebarView:look(item, session, now, shown)
   local snooze = self.snoozes[session]
+  if shown and snooze and snooze <= now
+      and (now - system.get_idle_time() < snooze or not system.app_has_focus(core.window)) then return end
   local attention = tab.attention(item, self.seen[session], snooze)
   if attention and attention ~= "blocked" then
     self.seen[session] = now
@@ -966,7 +969,7 @@ function SidebarView:rebuild_rows()
       if session then
         shown[session] = true
         -- A Tab shown in any Window is read, even when that Window's Sidebar is hidden.
-        if index == seen_active then self:look(item, session, now) end
+        if index == seen_active then self:look(item, session, now, true) end
       end
       local group = item.group or 0
       -- A Pane Group with several Panes shows as one container around its Tabs. A collapsed Project shows single

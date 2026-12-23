@@ -135,6 +135,8 @@ local function load_snoozes()
     end
   end
   snoozes_loaded = true
+  -- A Snooze change makes a snapshot too, but the file must have a copy before the first change.
+  if saved then pcall(storage.snapshot, "sidebar", "snoozes") end
   core.log_quiet("Sidebar Snoozes: %s", ok and saved and "loaded" or "none")
   return true
 end

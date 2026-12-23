@@ -1973,7 +1973,22 @@ function M.save_workspace_state(save_view)
   local state = { version = 1, groups = {}, panes = {} }
   local valid = {}
   for _, pane in ipairs(M.ordered()) do
-    local ok, saved = pcall(save_view, pane.current_view)
+    local current, current_index = pane.current_view, pane.history.index
+    local ok, saved = pcall(save_view, current)
+    if ok and not saved and not M.constraint(pane) then
+      -- The Pane can hold a Terminal behind a View without saved state. Save the nearest View: Back, then Forward.
+      local entries = pane.history.entries
+      for step = 1, #entries do
+        local index = step < pane.history.index and pane.history.index - step or step
+        local entry = index ~= pane.history.index and entries[index]
+        local entry_ok, entry_saved
+        if entry then entry_ok, entry_saved = pcall(save_view, entry.view) end
+        if entry_ok and entry_saved then
+          current, current_index, saved = entry.view, index, entry_saved
+          break
+        end
+      end
+    end
     if ok and saved then
       valid[pane] = true
       local record = { id = pane.id, shared_id = pane.shared_id, view = saved, history_limit = pane.history.limit }
@@ -2003,7 +2018,7 @@ function M.save_workspace_state(save_view)
       else
         record.history_views = { saved }
         record.history = {}
-        local indices = { [pane.current_view] = 1 }
+        local indices = { [current] = 1 }
         for _, entry in ipairs(pane.history.entries) do
           if not indices[entry.view] then
             local saved_ok, history_view = pcall(save_view, entry.view)
@@ -2024,7 +2039,7 @@ function M.save_workspace_state(save_view)
               state = copy_saved_data(index == pane.history.index and current_state or entry.state),
               kind = entry.kind,
             }
-            if index == pane.history.index then record.history_index = #record.history end
+            if index == current_index then record.history_index = #record.history end
           end
         end
       end
@@ -2094,6 +2109,16 @@ local function numeric_id(id, prefix)
   return tonumber(type(id) == "string" and id:match("^" .. prefix .. "%-(%d+)$") or nil) or 0
 end
 
+-- Closes a View that the restore made but no Pane shows. A Terminal View without a live shell removes its session
+-- record on close, so it first gives the session up.
+local function discard_restored(view)
+  if view.release_session then
+    call_lifecycle(view, "detach_session")
+    view:release_session()
+  end
+  call_lifecycle(view, "on_close")
+end
+
 function M.restore_workspace_state(state, load_view, omit_current)
   M.close_all { force = true }
   M.reset_for_tests()
@@ -2135,8 +2160,8 @@ function M.restore_workspace_state(state, load_view, omit_current)
           end
         end
       end
-      -- A remote layout can omit the saved Current View. Prefer Back, then Forward.
-      if omit and selected then
+      -- Selects another View that restored. Prefer Back, then Forward.
+      local function select_nearest()
         local fallback
         for index, entry in ipairs(record.history) do
           if history_views[entry.view_index] and (not fallback or index < selected_index) then fallback = index end
@@ -2144,10 +2169,19 @@ function M.restore_workspace_state(state, load_view, omit_current)
         selected_index = fallback
         selected = record.history[fallback]
       end
+      -- A remote layout can omit the saved Current View.
+      if omit and selected then select_nearest() end
       local selected_view = selected and history_views[selected.view_index]
       local view = selected_view
       local ok = view ~= nil
       if not view and not omit then ok, view = pcall(load_view, record.view, record.shared_id) end
+      if not (ok and view) and not omit and selected and (record.view or {}).module ~= "plugins.terminal" then
+        -- A Terminal can be behind a file that is gone.
+        quiet("Workspace: Current View of Pane %s did not restore: %s", record.id, tostring(view))
+        select_nearest()
+        selected_view = selected and history_views[selected.view_index]
+        ok, view = selected_view ~= nil, selected_view
+      end
       if ok and view then
         local pane = create_restored_identity(view, record.id)
         if not omit then pane.shared_id = record.shared_id end
@@ -2176,7 +2210,9 @@ function M.restore_workspace_state(state, load_view, omit_current)
           if record.history_limit then
             pane.history.limit = math.max(1, math.floor(tonumber(record.history_limit) or 100))
           end
-          restore_navigation_state(view, pane.history.entries[pane.history.index].state)
+          -- A bad location in one View must not stop the restore of the other Panes.
+          local located, why = pcall(restore_navigation_state, view, pane.history.entries[pane.history.index].state)
+          if not located then quiet("Workspace: location of Pane %s did not restore: %s", record.id, tostring(why)) end
         end
         restored[pane.id] = pane
         M.next_pane_id = math.max(M.next_pane_id, numeric_id(pane.id, "pane"))
@@ -2198,7 +2234,7 @@ function M.restore_workspace_state(state, load_view, omit_current)
       for _, candidate in pairs(related) do loaded_views[candidate] = true end
       for _, candidate in pairs(history_views) do loaded_views[candidate] = true end
       for candidate in pairs(loaded_views) do
-        if not M.pane_for_view(candidate) then call_lifecycle(candidate, "on_close") end
+        if not M.pane_for_view(candidate) then discard_restored(candidate) end
       end
     end
   end
@@ -2231,7 +2267,7 @@ function M.restore_workspace_state(state, load_view, omit_current)
       M.panes_by_id[pane.id] = nil
       for _, view in ipairs(views) do
         release_view(pane, view)
-        call_lifecycle(view, "on_close")
+        discard_restored(view)
       end
     end
   end

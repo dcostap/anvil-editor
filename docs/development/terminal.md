@@ -235,7 +235,7 @@ An unload of a Terminal on another Machine, or of one that another View or devic
 
 ## Revival and Windows shutdown
 
-Anvil revives a Terminal Session by ID. The host reads the recovery record first. It restores the screen only if the saved screen is valid and belongs to that Project and session. Otherwise it starts with a blank screen and keeps the session ID, interrupted command and Pi conversation. Each Project keeps at most 32 saved screens and removes the oldest.
+Anvil revives a Terminal Session by ID. The host reads the recovery record first. It restores the screen only if the saved screen is valid and belongs to that Project and session. Otherwise it starts with a blank screen and keeps the session ID, interrupted command and Pi conversation. When a Project has 32 saved screens, a new one removes the oldest screen of a closed Terminal. Screens of open Terminals stay, so a Project with many open Terminals can have more.
 
 If Anvil cannot read or verify a local session record, the Terminal View shows the error. It keeps the saved ID and Snooze. Only a confirmed host exit permits automatic revival. Use **Terminal: Restart** to start a new shell instead. Run `ui/terminal_snoozed_restore.lua` and `ui/terminal_sessions.lua` after changes.
 

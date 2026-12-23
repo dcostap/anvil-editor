@@ -261,6 +261,78 @@ test.describe("Terminal on a Machine", function()
     assert(ok,err)
   end)
 
+  -- Returns a function that sends one request as another PC with its own device token.
+  local function pair_device(context, code)
+    local net, machine, json = require "net", require "machine", require "core.json"
+    local address = assert(net.resolve_address("127.0.0.1"))
+    test.equal(address:wait_until_resolved(5000), "success")
+    local socket = assert(net.open_tcp(address, context.discovery.port))
+    test.equal(socket:wait_until_connected(5000), "success")
+    local decoder, id = machine.decoder(), 0
+    local function call(method, params)
+      id = id + 1
+      test.ok(socket:write(machine.frame("request", id, json.encode {method = method, params = params})))
+      local deadline = system.get_time() + TIMEOUT
+      while system.get_time() < deadline do
+        local kind, _, body = decoder:next()
+        if kind then
+          local reply = json.decode(body)
+          return assert(reply.result, body)
+        end
+        decoder:feed(assert(socket:read(65536), "The Machine closed the connection"))
+        coroutine.yield(0.01)
+      end
+      error("No reply to " .. method)
+    end
+    test.equal(call("hello", {protocol = 1, pair = code, name = "Laptop"}).level, "full")
+    return call
+  end
+
+  test.it("keeps the host's saved Panes when only the host changed the shared layout", function(context)
+    local sync = require "core.shared_layout"
+    wait_until({}, function() return fs.machine.state == "ready" end, "Machine not ready")
+    local function path(name) return context.project .. PATHSEP .. name end
+    for _, name in ipairs {"a.txt", "b.txt", "c.txt"} do
+      test.is_nil(fs.wait(fs.write, path(name), name .. "\n", nil, nil))
+    end
+    -- The host's last write is older than its Workspace, for example because the Machine refused a later one.
+    test.equal(layout_request(context, "layout.set", {base = 0, layout = {groups = {{file = "a.txt"}}, active = 1}}).revision, 1)
+    local err, pairing = fs.wait(fs.machine.request, fs.machine, "pairing.start", {level = "full"}, nil)
+    test.is_nil(err)
+    fs.use_local()
+    local laptop = pair_device(context, pairing.code)
+    local function layout() return laptop("layout.get", {project = context.project}) end
+    local function editor(name) return function() return require("core.editor")(core.open_buffer(path(name))) end end
+    local a = panes.create {factory = editor("a.txt")}
+    local b = panes.split(a, "right", {factory = editor("b.txt")})
+    local c = panes.create {factory = editor("c.txt")}
+    local restored, userdir = core.workspace_restored, USERDIR
+    core.workspace_restored = true
+    USERDIR = context.user
+    local ok, failure = pcall(sync.start, context.project)
+    USERDIR = userdir
+    ok, failure = pcall(function()
+      assert(ok, failure)
+      wait_until({}, function() return layout().revision >= 2 end, "The host did not publish its Panes")
+      test.ok(panes.contains(a) and panes.contains(b) and panes.contains(c), "The old layout closed a saved Pane")
+      test.equal(a.group, b.group, "The old layout broke a Pane Group")
+      local state = layout()
+      test.equal(#state.layout.groups, 2)
+      -- The laptop closes c.txt. Only this Pane closes on the host, also when the host has a Pane that it could not
+      -- publish.
+      local d = panes.create {focus = false, factory = editor("b.txt")}
+      wait_until({}, function() return #layout().layout.groups == 3 end, "The host did not publish its new Pane")
+      state = layout()
+      local groups = {}
+      for _, group in ipairs(state.layout.groups) do if group.file ~= "c.txt" then groups[#groups + 1] = group end end
+      laptop("layout.set", {project = context.project, base = state.revision, layout = {groups = groups, active = 1}})
+      wait_until({}, function() return not panes.contains(c) end, "A close on another PC did not reach the host")
+      test.ok(panes.contains(a) and panes.contains(b) and panes.contains(d))
+    end)
+    core.workspace_restored = restored
+    assert(ok, failure)
+  end)
+
   test.it("shows the rest of a layout and follows a session that returns under the same ID", function(context)
     local sync = require "core.shared_layout"
     wait_until({},function() return fs.machine.state == "ready" end,"Machine not ready")

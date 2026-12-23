@@ -1360,6 +1360,8 @@ function TerminalView:apply_status(status)
   self.busy = status.busy
   if self.agent_app ~= status.agent_app then
     core.log_quiet("Terminal Session %s program identity: %s", tostring(self.session_id), status.agent_app or "none")
+    -- The save also writes the start or the end of a Pi to the Journal.
+    if core.request_workspace_save then core.request_workspace_save("terminal program") end
   end
   self.agent_app = status.agent_app
   self.agent_state = state

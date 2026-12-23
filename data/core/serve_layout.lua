@@ -65,7 +65,18 @@ function M.new(server)
       if state.revision == 0 and client.device then return server.fail(client,id,"not_ready","Open the Project on its host first") end
       local layout = checked(server,root,p.layout,state.layout)
       if not layout then return server.fail(client,id,"invalid_layout","Invalid Machine layout") end
-      state = {revision=state.revision+1, layout=layout}
+      -- The IDs of the Panes that other PCs removed since the host's last write. Without other PCs, there is no
+      -- `removed`, so the host knows that the layout has nothing new for it.
+      local removed
+      if client.device then
+        removed = common.merge(state.removed or {})
+        local function mark(n, value)
+          if n.axis then mark(n.a,value); mark(n.b,value) else removed[n.pane] = value end
+        end
+        for _,g in ipairs(state.layout and state.layout.groups or {}) do mark(g,true) end
+        for _,g in ipairs(layout.groups) do mark(g,nil) end
+      end
+      state = {revision=state.revision+1, layout=layout, removed=removed}
       states[root] = state
       for reader, pending in pairs(waiting) do
         if pending.root == root then

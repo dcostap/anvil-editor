@@ -155,6 +155,42 @@ static int disk_atomic_and_quota(void) {
   CHECK(scan != INVALID_HANDLE_VALUE);
   do { count++; } while (FindNextFileA(scan, &entry)); FindClose(scan);
   CHECK(count == ANVIL_TERMINAL_PROJECT_SNAPSHOTS);
+  /* An open Terminal has a record without a closed marker. Its screen stays, also when it is the oldest one. */
+  char marker[MAX_PATH + 340], oldest[MAX_PATH + 340];
+  for (unsigned i = 1; i <= ANVIL_TERMINAL_PROJECT_SNAPSHOTS; i++) {
+    snprintf(marker, sizeof(marker), "%s/%032x.lua", directory, i);
+    fclose(fopen(marker, "wb"));
+    if (i % 2) continue;
+    snprintf(marker, sizeof(marker), "%s/%032x.closed", directory, i);
+    fclose(fopen(marker, "wb"));
+  }
+  snprintf(oldest, sizeof(oldest), "%s/%032x.snapshot", directory, 1);
+  HANDLE file = CreateFileA(oldest, FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+  FILETIME past = { 0, 0x01d00000 };
+  CHECK(file != INVALID_HANDLE_VALUE && SetFileTime(file, NULL, NULL, &past)); CloseHandle(file);
+  char next_id[33], next_path[MAX_PATH + 340];
+  /* More new Terminals than closed ones: then the count grows, and no open screen goes. */
+  for (unsigned i = 100; i < 100 + ANVIL_TERMINAL_PROJECT_SNAPSHOTS; i++) {
+    snprintf(marker, sizeof(marker), "%s/%032x.lua", directory, i);
+    fclose(fopen(marker, "wb"));
+    snprintf(next_id, sizeof(next_id), "%032x", i);
+    snprintf(next_path, sizeof(next_path), "%s/%s.snapshot", directory, next_id);
+    CHECK(anvil_terminal_snapshot_store(next_path, "project-one", next_id, bytes, length, false, &error));
+    if (i == 100) CHECK(GetFileAttributesA(oldest) != INVALID_FILE_ATTRIBUTES);
+  }
+  for (unsigned i = 1; i <= ANVIL_TERMINAL_PROJECT_SNAPSHOTS; i++) {
+    snprintf(next_path, sizeof(next_path), "%s/%032x.snapshot", directory, i);
+    CHECK((GetFileAttributesA(next_path) != INVALID_FILE_ATTRIBUTES) == (i % 2 == 1));
+    DeleteFileA(next_path);
+  }
+  for (unsigned i = 1; i < 100 + ANVIL_TERMINAL_PROJECT_SNAPSHOTS; i++) {
+    static const char *const extensions[] = { "lua", "closed" };
+    for (size_t j = 0; j < 2; j++) {
+      snprintf(marker, sizeof(marker), "%s/%032x.%s", directory, i, extensions[j]);
+      DeleteFileA(marker);
+    }
+  }
+  CHECK(anvil_terminal_snapshot_store(path, "project-one", id, bytes, length, false, &error));
   CHECK(!anvil_terminal_snapshot_store(path, "project-one", id, bytes, length - 1, false, &error));
   GhosttyTerminal replacement = NULL;
   CHECK(anvil_terminal_model_new(&replacement, 20, 3, 8, 16, NULL, &terminal_allocator));

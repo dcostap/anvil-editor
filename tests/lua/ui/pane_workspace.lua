@@ -209,6 +209,66 @@ test.describe("Pane Workspace state", function()
     test.equal(#panes.save_workspace_state(save_view).panes, 4)
   end)
 
+  test.it("restores every Pane when the saved location of one View cannot restore", function()
+    panes.create { factory = factory("one") }
+    panes.create { factory = factory("bad") }
+    panes.create { factory = factory("three") }
+    local state = panes.save_workspace_state(save_view)
+    local ok, restored = pcall(panes.restore_workspace_state, state, function(saved)
+      local view = load_view(saved)
+      if view.name == "bad" then view.set_navigation_state = function() error("old location format") end end
+      return view
+    end)
+    test.ok(ok and restored, "one bad location stopped the restore: " .. tostring(restored))
+    test.same(names(), { "one", "bad", "three" })
+  end)
+
+  test.it("keeps a Terminal in the history of a Pane whose Current View cannot save or restore", function()
+    local function save(view)
+      if view.name == "results" then return nil end
+      return { module = view.terminal_view and "plugins.terminal" or "test.saved_view",
+        state = { name = view.name, session_id = view.session_id } }
+    end
+    local function open(name)
+      local terminal = SavedView("pi")
+      terminal.terminal_view, terminal.session_id = true, "pi"
+      local pane = panes.create { factory = function() return terminal end }
+      panes.present(SavedView(name), { pane = pane })
+      test.equal(pane.current_view.name, name)
+    end
+    -- A View without saved state, such as query results.
+    open("results")
+    local state = panes.save_workspace_state(save)
+    test.equal(#state.panes, 1, "the Pane left the saved layout with its Terminal")
+    test.ok(panes.restore_workspace_state(state, load_view))
+    test.same(names(), { "pi" })
+    -- A file that is gone at the next start.
+    panes.reset_for_tests()
+    open("deleted.txt")
+    state = panes.save_workspace_state(save)
+    test.ok(panes.restore_workspace_state(state, function(saved)
+      if saved.state.name == "deleted.txt" then return nil end
+      return load_view(saved)
+    end))
+    test.same(names(), { "pi" })
+  end)
+
+  test.it("does not remove the session of a Terminal View that the restore discards", function()
+    local terminal
+    local state = { version = 1, groups = {}, panes = {
+      { id = "pane-1", view = { module = "plugins.terminal", state = { session_id = "kept", name = "kept" } } } } }
+    panes.restore_workspace_state(state, function()
+      terminal = SavedView("kept")
+      terminal.terminal_view, terminal.session_id = true, "kept"
+      function terminal:detach_session() end
+      function terminal:release_session() self.session_id = nil end
+      -- A Terminal View without a live shell removes its session record on close.
+      function terminal:on_close() self.removed = self.session_id end
+      return terminal
+    end)
+    test.is_nil(terminal.removed, "the restore removed a saved Terminal Session")
+  end)
+
   test.it("keeps a Pane's last saved state when its View cannot save", function()
     panes.create { factory = factory("one") }
     local first = panes.save_workspace_state(save_view)

@@ -440,6 +440,8 @@ A Dormant Project on a Machine lists none. A visible Terminal Tab takes the plac
 
 Shared layout leaves carry a Pane ID as well as the file path or Terminal Session ID. Workspace save and Reopen Closed Pane keep this ID. Two Panes that show the same file keep their own Views when their order changes. Applying a layout detaches removed Terminal copies. It does not issue another user Close.
 
+The Machine's layout can be older than the host's saved Workspace. So when the host opens a Project, a Pane closes only if another PC removed it. The server lists the IDs of those Panes in `removed`, until the next write from the host. A layout without `removed` has nothing new for the host, which keeps its Panes and publishes them.
+
 A layout change matches the Pane ID before the file or Terminal Session. Navigation changes its current View and keeps its previous View in history. For a legacy write without IDs, the Machine reuses IDs for matching leaves and assigns the missing ones. Clients that read an ID-free layout from an older Machine wait for an authoritative ID.
 
 A remote reopen reuses the matching Snoozed Pane. If the Sidebar still has a future deadline, the Project asks it to remove the Snooze. The Project waits for the saved deadline to clear before applying the layout.

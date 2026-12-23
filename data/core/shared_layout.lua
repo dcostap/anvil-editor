@@ -332,7 +332,20 @@ function M.start(root, first)
           elseif applied and retry(applied) then update = applied end
           if update then
             -- Retrying the same revision is not a remote close. Keep all new local Panes.
-            local result,why = follow(root,update,update == applied and {} or restored)
+            local replaceable = update == applied and {} or restored
+            if owner and update ~= applied then
+              -- The host's saved Workspace holds the user's open work, and the Machine can have an older layout, for
+              -- example after it refused a write. So a Pane closes here only when another PC removed it.
+              replaceable = {}
+              for _, p in ipairs(panes.ordered()) do
+                if update.removed and update.removed[p.shared_id or ""] then replaceable[p] = true end
+              end
+            end
+            local result,why
+            if owner and update ~= applied and not update.removed then
+              core.log_quiet("Shared layout: no other PC changed revision %d; keep the host's Panes", update.revision)
+              result = {revision=update.revision, layout=update.layout, mirrors={}, baseline=""}
+            else result,why = follow(root,update,replaceable) end
             if result then
               applied,blocked,restored=result,nil,nil
             elseif why ~= blocked then

@@ -27,7 +27,7 @@ end
 local function failed_saves()
   local count = 0
   for _, item in ipairs(core.log_items) do
-    if tostring(item.text):find("Workspace: save failed", 1, true) then count = count + 1 end
+    if tostring(item.text):find("Could not save the Pane layout", 1, true) then count = count + 1 end
   end
   return count
 end

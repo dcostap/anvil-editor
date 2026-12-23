@@ -17,7 +17,7 @@ local function restore(target, saved)
 end
 
 -- Seam: real Sidebar startup and keyboard events. Only the native Window and shell are replaced.
-local function with_sidebar(custom, run, display)
+local function with_sidebar(custom, run, display, prepare)
   local saved = {core = copy(core), system = copy(system), renwindow = copy(renwindow),
     style = copy(style), commands = copy(command.map), keymap = copy(keymap), userdir = USERDIR, scale = SCALE,
     font_group = renderer.font.group}
@@ -29,6 +29,7 @@ local function with_sidebar(custom, run, display)
     local file = assert(io.open(folder .. "/user_settings.lua", "w"))
     file:write("return ", common.serialize({config = {custom_keybindings = custom}}, {escape = true}))
     file:close()
+    if prepare then prepare() end
     system.get_anvil_window_id = function() return 7 end
     system.activate_sidebar_surface = function() return true end
     system.sidebar_surfaces = function() return {{id = 7}} end
@@ -110,6 +111,13 @@ test.describe("Sidebar result storage", function()
       set(listed, nil)
       test.equal(storage.load("sidebar", "snoozes").unlisted, due)
     end)
+  end)
+
+  test.it("keeps a copy of the saved Snoozes before it changes them", function()
+    local storage = require "core.storage"
+    with_sidebar({}, function()
+      test.equal(#storage.snapshots("sidebar", "snoozes"), 1, "damage to the only file would lose each Snooze")
+    end, nil, function() storage.save("sidebar", "snoozes", {saved = os.time() + 3600}) end)
   end)
 
   test.it("waits for events after a Snooze comes due in a Window that does not show", function()
