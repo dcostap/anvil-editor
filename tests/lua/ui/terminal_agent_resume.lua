@@ -480,6 +480,68 @@ test.describe("Terminal agent resume", function()
     end)
   end
 
+  -- Ends Pi's own process as Windows does when it runs out of memory. Its shell stays.
+  local function kill_pi(view)
+    local pid = tonumber(record(view.session_id).recovery_agent:match("pid=(%d+)"))
+    local process = kernel.OpenProcess(0x100001, 0, pid)
+    test.ok(kernel.TerminateProcess(process, 3) ~= 0 and kernel.WaitForSingleObject(process, 5000) == 0)
+    kernel.CloseHandle(process)
+  end
+
+  for _, shell in ipairs { "PowerShell", "cmd.exe" } do
+    recovery_case("keeps a Pi that crashed in " .. shell .. " and resumes it on Enter", "pi crash " .. shell, function(exe, dir, open)
+      local view
+      if shell == "cmd.exe" then
+        view = ready(open(nil, "cmd.exe /D /Q"))
+        local cli = system.getcwd() .. "/tests/fixtures/fake-pi/dist/cli.js"
+        test.ok(view:write_input(string.format('"%s" "%s" --session-dir "%s" --model-events\r', exe, cli, dir)))
+        test.ok(wait_for(view, function() return record(view.session_id).recovery_agent ~= "" end, 30))
+      else view = start_pi(exe, dir, open()) end
+      test.ok(view:write_input("title Volvo COPILOT\r"))
+      test.ok(wait_for(view, function() return record(view.session_id).title == "Volvo COPILOT" end, 30))
+      local id, host = view.session_id, view.session:stats().host_pid
+      kill_pi(view)
+      test.ok(wait_for(view, function() return view.state == "deferred" end, 30),
+        "a crashed Pi left a plain shell: " .. view:get_name())
+      test.equal(view.session_id, id)
+      test.equal(view:get_name(), "Volvo COPILOT")
+      test.equal(view.agent_app, "pi")
+      test.equal(view.agent_state, "error", "the Sidebar shows no mark for the crash")
+      test.ok(wait_for(nil, function() return system.process_state(host) == "ended" end, 30))
+      -- A restart of Anvil reads only the record.
+      local saved = record(id)
+      test.equal(saved.title, "Volvo COPILOT")
+      test.equal(saved.agent_state, "error")
+      test.equal(#launches(dir), 1, "Pi started again before the user looked")
+      test.ok(view:on_key_pressed("return"))
+      test.ok(wait_for(view, function() return #launches(dir) == 2 end, 30), "Enter did not resume Pi")
+      test.equal(without_extension(launches(dir)[2])[2]:match("[^/\\]+$"), session_file_name(dir))
+      test.ok(wait_for(view, function() return record(id).recovery_agent ~= "" and not record(id).resume_claimed end, 30))
+      -- Pi can crash again in the resumed shell, which hides Pi's exit code.
+      kill_pi(view)
+      test.ok(wait_for(view, function() return view.state == "deferred" end, 30), "the second crash lost Pi")
+    end)
+  end
+
+  recovery_case("keeps a crashed Pi in the record while no Anvil shows it", "pi crash detached", function(exe, dir, open)
+    local view = start_pi(exe, dir, open())
+    local state = view:get_state()
+    view:detach_session()
+    test.ok(wait_for(nil, function() return not record(state.session_id).attached end, 30))
+    kill_pi(state)
+    test.ok(wait_for(nil, function() return record(state.session_id).resume_pending end, 30), "the host forgot Pi")
+    local attached = open(state)
+    test.ok(wait_for(attached, function() return #launches(dir) == 2 end, 30))
+    test.equal(without_extension(launches(dir)[2])[2]:match("[^/\\]+$"), session_file_name(dir))
+  end)
+
+  recovery_case("leaves the shell when the user quits Pi", "pi quit", function(exe, dir, open)
+    local view = start_pi(exe, dir, open())
+    test.ok(view:write_input("exit\r"))
+    test.ok(wait_for(view, function() return view.busy == false and record(view.session_id).recovery_agent == "" end, 30))
+    test.not_ok(wait_for(view, function() return view.state ~= "running" or view.agent_app end, 1.5))
+  end)
+
   recovery_case("tracks Pi ahead of a background shell child", "pi background", function(exe, dir, open)
     local view = ready(open(nil, "cmd.exe /D /Q"))
     local cli = system.getcwd() .. "/tests/fixtures/fake-pi/dist/cli.js"

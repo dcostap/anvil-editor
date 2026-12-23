@@ -911,7 +911,7 @@ function TerminalView:defer_session(record)
 end
 
 function TerminalView:resume_deferred_session()
-  self.restore_snooze, self.unloaded_in_view = nil, nil
+  self.restore_snooze, self.unloaded_in_view, self.pi_stopped = nil, nil, nil
   if self.state ~= "deferred" then return end
   self.deferred_title, self.agent_since = nil, nil
   self:start_session {session_id = self.session_id, restore = true}
@@ -1403,6 +1403,7 @@ function TerminalView:service_session(include_rows)
     perf_detail("terminal_native_update_ms", (system.get_time() - update_started) * 1000)
   end
   local state_changed = self:apply_status(status)
+  if self:unload_stopped_pi(status) then return true end
   self.reconnecting_since = self.state == "reconnecting" and (self.reconnecting_since or system.get_time()) or nil
   if self.remote and self.remote.error and status.kind == "reconnecting" then
     self:end_remote_session(status)
@@ -2039,7 +2040,8 @@ function TerminalView:draw()
     draw_composition_foreground(self, x, y)
     ime.set_location(x, y, width, self.cell_height)
   end
-  local notice = self.state == "deferred" and "Unloaded \u{B7} Enter to load" or self:connection_notice()
+  local notice = self.state == "deferred" and (self.pi_stopped and "Pi stopped \u{B7} Enter to resume"
+    or "Unloaded \u{B7} Enter to load") or self:connection_notice()
   if notice then self:draw_connection_notice(notice, background) end
   self:draw_scrollbar()
   self.find:draw_marks()
@@ -3379,6 +3381,20 @@ function TerminalView:unload()
   self.unloading, self.revival_attempted = true, nil
   self:defer_session(record)
   core.redraw = true
+  return true
+end
+
+-- Pi ended without a quit, for example because Windows ran out of memory. The host keeps such a Pi's status after its
+-- process ended. Only the user ends a Pi, so the View unloads: its Pane keeps the title and the conversation, and
+-- resumes Pi when the user shows the Pane or presses Enter. Pi does not start again by itself while memory is short.
+function TerminalView:unload_stopped_pi(status)
+  if status.kind ~= "running" or status.replaying or status.busy ~= false or status.agent_app ~= "pi"
+      or status.agent_state ~= "error" or self.agent_resume_command or not self:can_unload() then return false end
+  local record = session_record(self.session_id)
+  if not record or not record.resume_pending or not self:unload() then return false end
+  self.pi_stopped, self.agent_app, self.agent_state = true, "pi", "error"
+  core.log_quiet("Terminal Session %s: Pi stopped; keep its conversation until the Pane shows", self.session_id)
+  if core.request_workspace_save then core.request_workspace_save("Pi stopped") end
   return true
 end
 

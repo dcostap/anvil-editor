@@ -44,6 +44,7 @@ if (args.includes("--model-events")) {
       input = input.slice(end + 1);
       if (!name) continue;
       if (name === "exit") process.exit(0);
+      if (name.startsWith("title ")) { process.stdout.write("\x1b]0;" + name.slice(6) + "\x07"); continue; }
       if (name === "idle") {
         emit("agent_end", { type: "agent_end" });
         process.stdout.write("\x1b]7501;state=idle:app=pi\x1b\\");

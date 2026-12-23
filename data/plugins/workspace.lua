@@ -255,7 +255,9 @@ local function journal_changes(key)
       local ran = old and old.session == session and old.pi
       -- The program is unknown while the View connects, so only an idle shell is proof that Pi ended.
       item.pi = view.agent_app == "pi" or ran and not (view.state == "running" and view.busy == false)
-      if item.pi and not ran and not change then lines[#lines + 1] = "Pi started " .. item.text
+      item.stopped = view.pi_stopped
+      if item.stopped and not (old and old.stopped) then lines[#lines + 1] = "Pi stopped " .. item.text
+      elseif item.pi and not ran and not change then lines[#lines + 1] = "Pi started " .. item.text
       -- The shell's own title replaced the title of Pi.
       elseif ran and not item.pi then lines[#lines + 1] = "Pi ended " .. old.text end
     end

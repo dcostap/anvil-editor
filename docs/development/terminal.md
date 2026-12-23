@@ -275,6 +275,8 @@ A revived shell that ends before a command of its own also keeps the copy. For e
 
 A shell cannot exit by itself while Pi runs in it. When the shell ends and its Pi still runs, the host treats the shell as interrupted: it keeps the recovery copy and sends no EXITED, so the Pane stays and Pi resumes.
 
+Only the user ends a Pi. A quit exits with 0. The host watches Pi's own process, because a resume command hides the exit code from the shell. After any other end, such as a crash when Windows is out of memory, the host keeps Pi's conversation and title and reports the Agent Status `error` with the message "Pi stopped". The View then unloads (`unload_stopped_pi`): the Pane stays and resumes Pi when it shows again, or on Enter. Pi does not restart by itself, because memory can still be short. A View on another Machine, or one that shares its shell with another Client, does not unload; its shell stays until the next attach. A sign-out that Windows cancels after it ended Pi works the same way. `pi -p` has no TUI, so its failure changes nothing.
+
 A Project permits one automatic host revival per Windows shutdown attempt, not an unlimited crash loop. A shell that ends during sign-out sends no ordinary EXITED record. Its Pane and Snooze stay.
 
 After cancellation, its host ends without EXITED so the same View can revive. An editor also treats EXITED from an older host as an interruption while Windows ends the session. It starts no revival or prepared shell until cancellation.

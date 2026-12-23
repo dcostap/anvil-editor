@@ -196,6 +196,8 @@ test.describe("Windows sign-out recovery", function()
         return saved.interrupted_pid > 0 and saved.agent_state == "working"
       end), "Pi did not start")
       local running = record(view)
+      -- A View that shares its shell with another Client cannot unload, so the shell stays for a new command.
+      if replace then view.can_unload = function() return false end end
       message(host, 0x11)
       kill(running.interrupted_pid)
       test.ok(wait_for(view, function()
@@ -204,8 +206,13 @@ test.describe("Windows sign-out recovery", function()
       end), "the shell did not observe Pi's exit")
       test.equal(record(view).interrupted_pid, running.interrupted_pid, "sign-out cleared Pi's recovery identity")
       message(host, 0x16, false)
-      local settled = system.get_time() + 2
-      test.ok(wait_for(view, function() return system.get_time() >= settled end))
+      if replace then
+        local settled = system.get_time() + 2
+        test.ok(wait_for(view, function() return system.get_time() >= settled end))
+      else
+        test.ok(wait_for(view, function() return view.state == "deferred" end), "canceling sign-out left a plain shell")
+        test.equal(view.agent_app, "pi")
+      end
       test.equal(record(view).interrupted_pid, running.interrupted_pid, "canceling sign-out lost the interrupted Pi")
       if replace then
         test.ok(view:write_input("Write-Output SIGNOUT_NEW_COMMAND\r"))
@@ -213,10 +220,12 @@ test.describe("Windows sign-out recovery", function()
           local saved = record(view)
           return saved.interrupted_pid == 0 and saved.command_finished > 0
         end), "a new command kept the old Pi recovery identity")
+        message(host, 0x16, true)
+        view:detach_session()
+        kill(host)
+      else
+        test.ok(wait_for(nil, function() return system.process_state(host) == "ended" end))
       end
-      message(host, 0x16, true)
-      view:detach_session()
-      kill(host)
       if not replace then
         -- Another restart can arrive after a new host starts but before the editor sends Pi's resume line.
         interrupted = terminal.from_state(state)

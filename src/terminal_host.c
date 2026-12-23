@@ -106,6 +106,13 @@ struct TerminalHost {
     HANDLE claim;
     char claim_name[64];
     bool held, starting, resuming, resume_ended;
+    /* Pi's own process. Its exit code tells a quit from a crash; a resume command hides it from the shell. */
+    HANDLE agent;
+    char agent_watched[ANVIL_PROCESS_TIME_LENGTH + 1];
+    /* This Pi showed its TUI, unlike `pi -p`. */
+    bool agent_tui;
+    /* Pi ended without a quit. The recovery copy waits, as after a restart, until Pi resumes or another command runs. */
+    bool stopped;
   } recovery;
   unsigned long command_generation;
   /* The last older process that named the shell's reused ID as its parent. It is logged once. */
@@ -318,6 +325,48 @@ static bool try_claim(TerminalHost *host) {
   if (!claim) return false;
   if (GetLastError() == ERROR_ALREADY_EXISTS) { CloseHandle(claim); return false; }
   host->recovery.claim = claim;
+  return true;
+}
+
+/* Watches the process of the Pi in the recovery copy. Caller holds lock. */
+static void watch_agent(TerminalHost *host) {
+  if (!host->recovery.agent || strcmp(host->recovery.agent_watched, host->recovery.agent_created)) {
+    DWORD pid, error;
+    if (!host->recovery.agent_created[0] || sscanf(host->recovery.saved.agent, "pid=%lu", &pid) != 1) return;
+    HANDLE process = anvil_process_open(pid, host->recovery.agent_created, &error);
+    if (!process) return;
+    if (host->recovery.agent) CloseHandle(host->recovery.agent);
+    host->recovery.agent = process;
+    strcpy(host->recovery.agent_watched, host->recovery.agent_created);
+    host->recovery.agent_tui = false;
+  }
+  if (!strcmp(host->agent.app, "pi")) host->recovery.agent_tui = true;
+}
+
+/* Only the user ends a Pi: a quit exits with 0. After any other end, such as Windows out of memory, keep Pi's
+   conversation, title and status, so that its Pane stays a task and resumes it. Returns true when Pi stopped since the
+   last check. Caller holds lock. */
+static bool check_agent_stopped(TerminalHost *host) {
+  if (!host->recovery.agent || WaitForSingleObject(host->recovery.agent, 0) != WAIT_OBJECT_0) return false;
+  /* Sign-out ends Pi too. It has its own recovery, until Windows cancels it. */
+  if (anvil_session_end_pending()) return false;
+  DWORD code = 0;
+  bool ok = GetExitCodeProcess(host->recovery.agent, &code) != FALSE;
+  CloseHandle(host->recovery.agent);
+  host->recovery.agent = NULL;
+  if (!ok || !code || !host->recovery.agent_tui || !host->recovery.saved.agent[0]) return false;
+  host->recovery.held = host->recovery.starting = host->recovery.stopped = true;
+  host->recovery.resuming = host->recovery.resume_ended = false;
+  host->recovery.resume_pid = 0;
+  host->recovery.command_generation = host->command_generation;
+  host->recovery.session_generation = anvil_session_end_generation();
+  claim_name(host, host->recovery.saved.agent);
+  host->agent = (AgentRecord){ .since = (int64_t)time(NULL) };
+  strcpy(host->agent.state, "error"); strcpy(host->agent.app, "pi"); strcpy(host->agent.message, "Pi stopped");
+  host->step = (AgentRecord){0};
+  host->status_pending = true;
+  InterlockedIncrement(&host->agent_revision);
+  host_log(host, "Pi ended with exit code 0x%lx and no quit; keep its conversation", (unsigned long)code);
   return true;
 }
 
@@ -1724,8 +1773,12 @@ int anvil_terminal_host_main(int argc, char **argv) {
     bool shell_exited = WaitForSingleObject(host.pty.process, 0) == WAIT_OBJECT_0;
     /* Check after blocking saves and Client cleanup. The notifier observes the shell at cancellation,
        so an exit typed after cancellation is not mistaken for an interrupted shell. */
-    bool killed = shell_exited && !ending && !exited_at && !host.shell_interrupted && pi_outlived_shell(&host);
-    if (killed) host_log(&host, "the shell ended while its Pi still ran; treat it as interrupted");
+    EnterCriticalSection(&host.lock);
+    if (shell_exited) check_agent_stopped(&host);
+    bool stopped = host.recovery.stopped && host.command_generation == host.recovery.command_generation;
+    LeaveCriticalSection(&host.lock);
+    bool killed = shell_exited && !ending && !exited_at && !host.shell_interrupted && (stopped || pi_outlived_shell(&host));
+    if (killed) host_log(&host, "the shell ended with its Pi; treat it as interrupted");
     if (!exited_at && !host.shell_interrupted && (killed || anvil_session_end_interrupted())) {
       EnterCriticalSection(&host.lock);
       host.recovery.held = true;
@@ -1748,7 +1801,7 @@ int anvil_terminal_host_main(int argc, char **argv) {
       EnterCriticalSection(&host.lock);
       bool keep = host.recovery.held && host.recovery.starting && host.command_generation <=
         (host.recovery.resuming ? host.recovery.resume_generation : host.recovery.command_generation);
-      if (!keep) host.recovery.held = host.recovery.starting = host.recovery.resuming = false;
+      if (!keep) host.recovery.held = host.recovery.starting = host.recovery.resuming = host.recovery.stopped = false;
       host.interrupted_pid = 0;
       host.interrupted_command[0] = host.interrupted_input[0] = 0;
       LeaveCriticalSection(&host.lock);
@@ -1802,8 +1855,11 @@ int anvil_terminal_host_main(int argc, char **argv) {
       bool command_changed = reused || strcmp(command, host.interrupted_command) != 0 || command_pid != host.interrupted_pid;
       if (command_changed) { strcpy(host.interrupted_command, command); host.interrupted_pid = command_pid; }
       EnterCriticalSection(&host.lock);
+      if (check_agent_stopped(&host)) command_changed = true;
       if (reused && !host.recovery.held) host.recovery.saved.agent[0] = 0;
-      bool reported = live_agent_matches(&host, report, &written);
+      /* A launcher can outlive the Pi that stopped. */
+      bool reported = live_agent_matches(&host, report, &written) &&
+        !(host.recovery.stopped && !strcmp(report, host.recovery.saved.agent));
       /* Use this fresh process probe, not cached busy state, when a canceled shutdown releases recovery. */
       bool release = command_pid || host.command_running || host.command_generation != host.recovery.command_generation;
       if (host.recovery.starting) {
@@ -1829,7 +1885,7 @@ int anvil_terminal_host_main(int argc, char **argv) {
         }
       }
       if (!anvil_session_end_pending() && host.recovery.held && release) {
-        host.recovery.held = host.recovery.starting = host.recovery.resuming = false;
+        host.recovery.held = host.recovery.starting = host.recovery.resuming = host.recovery.stopped = false;
         host.recovery.session_generation = anvil_session_end_generation();
         command_changed = true;
         host_log(&host, "Windows session recovery: live or new command released the interrupted command");
@@ -1838,13 +1894,14 @@ int anvil_terminal_host_main(int argc, char **argv) {
         checkpoint_command(&host, report, &written);
         command_changed = true;
       }
+      if (!host.recovery.held && reported) watch_agent(&host);
       bool busy_changed = host.busy != busy;
       if (busy_changed) {
         host.busy = busy;
         host.status_pending = true;
       }
       /* The agent's records end with the program, as at a prompt. Pi clears them when it quits normally. */
-      if (!busy) clear_agent(&host);
+      if (!busy && !host.recovery.stopped) clear_agent(&host);
       if (editor_request) {
         /* The answer goes to the Client that asked, while it stays connected. */
         uint32_t token = (uint32_t)editor_request;
@@ -1894,6 +1951,9 @@ int anvil_terminal_host_main(int argc, char **argv) {
         memcpy(title, text.ptr, length);
         title[length] = 0;
       }
+      /* The shell can set its own title as soon as Pi ends. Keep Pi's title when Pi stopped. */
+      check_agent_stopped(&host);
+      if (host.recovery.stopped) strcpy(title, host.title);
       LeaveCriticalSection(&host.lock);
       /* The Tab animates these ten frames locally. Publish one stable frame. */
       if ((unsigned char)title[0] == 0xe2 && (unsigned char)title[1] == 0xa0 && title[2] &&
@@ -1967,6 +2027,7 @@ cleanup:
   anvil_session_end_watch_process(NULL);
   anvil_conpty_close(&host.pty);
   if (host.recovery.claim) CloseHandle(host.recovery.claim);
+  if (host.recovery.agent) CloseHandle(host.recovery.agent);
   if (host.listen) CloseHandle(host.listen);
   if (host.model) ghostty_terminal_free(host.model);
   DeleteCriticalSection(&host.lock); DeleteCriticalSection(&host.input_lock);
