@@ -10,6 +10,7 @@
 #include "terminal_recovery.h"
 #include "process_identity.h"
 #include <winternl.h>
+#include <io.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -438,7 +439,9 @@ static bool write_registry(TerminalHost *host) {
     }
     if (model[0]) registry_string(file, "agent_model", model);
     fputs("}\n", file);
-    ok = !ferror(file);
+    /* The rename can reach the disk before the contents. Without this flush, a Windows crash then leaves a
+       record of zeros, and the Terminal cannot restore. */
+    ok = !ferror(file) && fflush(file) == 0 && _commit(_fileno(file)) == 0;
   }
   if (file && fclose(file) != 0) ok = false;
   if (ok) {
