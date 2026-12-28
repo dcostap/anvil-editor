@@ -74,11 +74,20 @@ static bool pipe_failure(AnvilIPCPipe *pipe, bool write, const char *phase, cons
   return false;
 }
 
+#define RESOURCE_RETRY_MS 50
+/* Windows could not start the transfer because memory or kernel buffers ran out. It moved no bytes and the pipe
+ * still works, so the same transfer can succeed later. */
+static bool out_of_resources(DWORD error) {
+  return error == ERROR_NO_SYSTEM_RESOURCES || error == ERROR_NOT_ENOUGH_MEMORY || error == ERROR_OUTOFMEMORY ||
+         error == ERROR_COMMITMENT_LIMIT || error == ERROR_WORKING_SET_QUOTA || error == ERROR_NOT_ENOUGH_QUOTA;
+}
+
 static bool pipe_transfer(AnvilIPCPipe *pipe, bool write, void *data, DWORD size,
                           const char *phase, const AnvilIPCHeader *header) {
   uint8_t *cursor = (uint8_t *)data;
   DWORD requested = size;
   HANDLE event = write ? pipe->write_event : pipe->read_event;
+  ULONGLONG starved = 0;
   while (size > 0) {
     if (WaitForSingleObject(pipe->stop_event, 0) == WAIT_OBJECT_0)
       return pipe_failure(pipe, write, phase, "cancelled", header, requested, size,
@@ -92,8 +101,24 @@ static bool pipe_transfer(AnvilIPCPipe *pipe, bool write, void *data, DWORD size
       ? WriteFile(pipe->handle, cursor, size, NULL, &overlapped)
       : ReadFile(pipe->handle, cursor, size, NULL, &overlapped);
     DWORD error = ok ? ERROR_SUCCESS : GetLastError();
+    if (!ok && out_of_resources(error)) {
+      if (!starved) {
+        starved = GetTickCount64();
+        SDL_Log("IPC pipe waits for system resources: operation=%s phase=%s handle=%p bytes=%lu error=%lu",
+                write ? "write" : "read", phase, (void *)pipe->handle, (unsigned long)size, (unsigned long)error);
+      }
+      if (GetTickCount64() - starved < pipe->timeout_ms) {
+        WaitForSingleObject(pipe->stop_event, RESOURCE_RETRY_MS);
+        continue;
+      }
+    }
     if (!ok && error != ERROR_IO_PENDING)
       return pipe_failure(pipe, write, phase, "submit", header, requested, size, error, 0);
+    if (starved) {
+      SDL_Log("IPC pipe got system resources: operation=%s handle=%p waited_ms=%llu", write ? "write" : "read",
+              (void *)pipe->handle, (unsigned long long)(GetTickCount64() - starved));
+      starved = 0;
+    }
     HANDLE events[] = { pipe->stop_event, event };
     DWORD waited = WaitForMultipleObjects(2, events, FALSE, pipe->timeout_ms);
     if (waited != WAIT_OBJECT_0 + 1) {

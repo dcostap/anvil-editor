@@ -472,7 +472,7 @@ if host_machine.system() == 'windows'
         include_directories: anvil_includes, dependencies: [sdl_dep, lua_dep], c_args: anvil_cargs)
     test('sidebar-scan', sidebar_scan_test, env: anvil_test_env, suite: 'anvil')
     ipc_pipe_test = executable('ipc_pipe_test',
-        ['../tests/native/ipc_pipe_test.c', 'ipc_pipe.c'],
+        ['../tests/native/ipc_pipe_test.c'],
         include_directories: anvil_includes, dependencies: [sdl_dep], c_args: anvil_cargs)
     test('ipc-pipe', ipc_pipe_test, env: anvil_test_env, suite: 'anvil')
     hosted_routing_test = executable('hosted_routing_test',

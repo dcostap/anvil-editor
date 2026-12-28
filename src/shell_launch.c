@@ -359,11 +359,13 @@ AnvilShellLaunchResult anvil_shell_launch_own_or_forward(int argc, char **argv) 
     return ANVIL_SHELL_LAUNCH_OWN;
   }
   size_t size = 0;
-  char *request = encode_request(argc, argv, false, &size);
+  bool recover = argc == 3 && !strcmp(argv[2], ANVIL_SHELL_RECOVER_ARG);
+  char *request = recover ? NULL : encode_request(argc, argv, false, &size);
   ULONGLONG deadline = GetTickCount64() + LAUNCH_FORWARD_MS;
   AnvilShellLaunchResult result = ANVIL_SHELL_LAUNCH_FAILED;
   for (;;) {
     if (try_own()) { result = ANVIL_SHELL_LAUNCH_OWN; break; }
+    if (recover) { result = ANVIL_SHELL_LAUNCH_FORWARDED; break; }
     if (!request) { SDL_Log("Shell launch request is too large or invalid"); break; }
     AnvilShellLaunchStatus status = send_request(request, size, deadline);
     if (status == ANVIL_SHELL_LAUNCH_ACCEPTED) { result = ANVIL_SHELL_LAUNCH_FORWARDED; break; }
@@ -379,6 +381,22 @@ AnvilShellLaunchResult anvil_shell_launch_own_or_forward(int argc, char **argv) 
   SDL_Log("Shell launch result=%s", result == ANVIL_SHELL_LAUNCH_OWN ? "own" :
           result == ANVIL_SHELL_LAUNCH_FORWARDED ? "forwarded" : "failed");
   return result;
+}
+
+bool anvil_shell_launch_process(bool recover, DWORD *pid) {
+  wchar_t exe[MAX_PATH * 4], line[MAX_PATH * 4 + 64];
+  DWORD length = GetModuleFileNameW(NULL, exe, (DWORD)SDL_arraysize(exe));
+  STARTUPINFOW startup = {.cb = sizeof(startup)};
+  PROCESS_INFORMATION process;
+  if (!length || length >= SDL_arraysize(exe) ||
+      _snwprintf(line, SDL_arraysize(line), recover ? L"\"%ls\" %hs %hs" : L"\"%ls\"", exe, ANVIL_SHELL_ARG,
+                 ANVIL_SHELL_RECOVER_ARG) <= 0 ||
+      !CreateProcessW(exe, line, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &startup, &process))
+    return false;
+  *pid = process.dwProcessId;
+  CloseHandle(process.hThread);
+  CloseHandle(process.hProcess);
+  return true;
 }
 
 static void release_request(AnvilShellLaunchRequest *request) {
