@@ -33,4 +33,20 @@ function popup.place(host, x, y, w, h, flip_x, margin)
   return x, y, w
 end
 
+---Places a popup of size w, h against the rectangle `anchor`, `{x, y, w, h}`, that it belongs to.
+---Side "below" aligns the left edges. The popup goes above the anchor when only that side has space, and aligns the
+---right edges when it does not fit to the right. Side "right" aligns the tops, and goes left when that does not fit.
+---Returns x, y, w.
+---@param side "below"|"right"
+---@param gap number the space between the anchor and the popup
+function popup.place_beside(host, anchor, side, w, h, gap, margin)
+  if side == "right" then
+    return popup.place(host, anchor.x + anchor.w + gap, anchor.y, w, h, anchor.x - gap, margin)
+  end
+  local _, by, _, bh = popup.bounds(host)
+  local y, above = anchor.y + anchor.h + gap, anchor.y - gap - h
+  if y + h > by + bh - (margin or 0) and above >= by + (margin or 0) then y = above end
+  return popup.place(host, anchor.x, y, w, h, anchor.x + anchor.w, margin)
+end
+
 return popup

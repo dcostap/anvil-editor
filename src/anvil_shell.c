@@ -8800,6 +8800,7 @@ SDL_AppResult anvil_shell_init(void **appstate, int argc, char **argv) {
   /* Another shell for this executable and user directory takes the launch. This process then ends. */
   AnvilShellLaunchResult launch = anvil_shell_launch_own_or_forward(argc, argv);
   if (launch == ANVIL_SHELL_LAUNCH_FORWARDED) shell_exit(0);
+  if (argc == 3 && !strcmp(argv[2], ANVIL_SHELL_RECOVER_ARG)) argc = 2;
   if (launch == ANVIL_SHELL_LAUNCH_FAILED) {
     fprintf(stderr, "Anvil: the running Anvil did not accept this launch. Try again.\n");
     shell_exit(1);
@@ -8993,16 +8994,9 @@ SDL_AppResult anvil_shell_iterate(void *appstate) {
 }
 
 static void relaunch_shell(void) {
-  wchar_t exe[MAX_PATH * 4], line[MAX_PATH * 4 + 4];
-  DWORD length = GetModuleFileNameW(NULL, exe, (DWORD)SDL_arraysize(exe));
-  STARTUPINFOW startup = {.cb = sizeof(startup)};
-  PROCESS_INFORMATION process;
-  /* No Project argument: restore the saved Windows and their Selected Projects. */
-  if (length && length < SDL_arraysize(exe) && swprintf(line, SDL_arraysize(line), L"\"%ls\"", exe) > 0 &&
-      CreateProcessW(exe, line, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &startup, &process)) {
-    SDL_Log("Shell relaunched Anvil: pid=%lu", process.dwProcessId);
-    CloseHandle(process.hThread);
-    CloseHandle(process.hProcess);
+  DWORD pid;
+  if (anvil_shell_launch_process(false, &pid)) {
+    SDL_Log("Shell relaunched Anvil: pid=%lu", (unsigned long)pid);
   } else {
     SDL_Log("Shell could not relaunch Anvil: Windows error=%lu", GetLastError());
     SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Anvil", "Cannot restart Anvil. Start Anvil again.", NULL);

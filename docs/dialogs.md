@@ -61,7 +61,7 @@ These are the parts:
 
 ## Rules
 
-- **Each change applies at once.** There is no Save or Cancel. A Switch saves in `on_change`. A Text Field saves in `on_submit`, which runs on Enter and when the field loses focus. A Done button only closes the Dialog.
+- **Each change applies at once.** There is no Save or Cancel. A Switch saves in `on_change`. A Text Field saves in `on_submit`, which runs on Enter and when the field loses focus. A Text Area saves when it loses focus, also with Escape, because Enter starts a new line. A Done button only closes the Dialog.
 - **Refuse bad input in the control.** `on_submit` returns `false, "message"` to keep the text and show a red rim. A `Field` shows the message below the title, or below a stacked control. `on_change` returns `false` to refuse a choice.
 - **Use layout nodes, not coordinates.** Do not set a control's rect or draw over the card. A Dialog draws only its body and footer.
 - **Change the layout with state, not with new nodes.** Build the nodes once. Then change `visible`, `enabled`, `Text:set_text` or `color` in `on_update` or after an event. Hide a whole `Field` when its control does not apply, so its title hides too. `set_body` swaps between whole bodies, such as an Empty State and a form.
@@ -142,6 +142,9 @@ Column { height = 240, Text { text = "..." }, layout.Spacer { grow = 1 }, Row { 
 | One line of text | `TextField`. `secret = true` hides the text and refuses Copy. |
 | A setting that is on or off | `Switch`, in a `Field` |
 | One item of a set of items, or a "mixed" state | `Checkbox` |
+| Text with several lines | `TextArea`. It grows from `min_lines` to `max_lines`, then scrolls. |
+| Some of a set of very short choices, such as weekdays, or one color | `Chips`. The owner keeps the state. |
+| A time of day | `TimePicker`. Its `value` is in minutes after midnight. A dial sets the hour, buttons set the quarter, and typed digits set each minute. |
 | One of 2 to 4 short choices | `Segmented` |
 | One of several choices that need a description | `RadioGroup` |
 | One choice of many, such as a database | `Select`. It opens a list below or above it. Typed letters move to an option. |

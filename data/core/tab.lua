@@ -60,11 +60,19 @@ function tab.describe(pane, number)
   if view.terminal_view then
     -- Each spinner frame would otherwise change the item. The Tab turns the spinner itself.
     item.name = tab.stable_title(item.name)
+    -- A Pi that Anvil starts shows as Pi from its first frame.
+    local launch = view.launching_pi and view:launching_pi()
     item.terminal = {session = view.session_id, state = view.state, busy = view.busy, bell = view.bell_at,
       activity = view.get_activity and view:get_activity() or nil,
-      app = (view.state == "running" or view.state == "deferred") and view.agent_app or nil,
-      model = view.agent_model, host = view.host,
-      notice = view.connection_notice and view:connection_notice()}
+      app = launch and "pi" or (view.state == "running" or view.state == "deferred") and view.agent_app or nil,
+      host = view.host, starting = launch and true or nil,
+      status = view.state == "running" and view.agent_state or nil}
+    if launch then
+      item.terminal.model, item.terminal.status = launch.model, launch.blocked and "blocked" or nil
+    else
+      item.terminal.model = view.agent_model
+      item.terminal.notice = view.connection_notice and view:connection_notice()
+    end
     -- No process runs for an unloaded Terminal, so its row takes the last agent's result from the View.
     if view.state == "deferred" and view.agent_app then
       item.agent = {state = "unloaded", result = view.agent_state, app = view.agent_app, model = view.agent_model,
@@ -127,9 +135,27 @@ function tab.agent(record)
     since = record.agent_since, step = step ~= "" and step or nil, step_since = record.agent_step_since}
 end
 
+-- The agent status of a Pane's Tab item. `record` is its Terminal Session's record, if any.
+function tab.pane_agent(item, record)
+  local terminal = item.terminal
+  if terminal and terminal.starting and not terminal.status then
+    return {state = "starting", app = terminal.app, model = terminal.model, message = ""}
+  end
+  if item.agent then return item.agent end
+  local agent = record and record.state == "running" and tab.agent(record) or nil
+  -- The record arrives later than the Pane's report, so it can still name the shell command that started Pi.
+  if terminal and terminal.state == "running" and terminal.app == "pi" and terminal.status
+      and (not agent or agent.command) then
+    return {state = terminal.status, app = terminal.app, model = terminal.model, message = "",
+      since = terminal.activity}
+  end
+  return agent
+end
+
 -- Whether a Terminal Session works on something now: its agent works, or without an agent its shell runs a
 -- command. An agent that waits at its prompt or for an answer does not work.
 function tab.working(terminal, agent)
+  if agent and agent.state == "starting" then return true end
   if terminal.state ~= "running" then return false end
   if agent then return agent.state ~= "blocked" and (agent.state == "working" or agent.step ~= nil) end
   return terminal.busy == true
@@ -175,6 +201,7 @@ end
 -- Its tone is "warn", "error" or "result" for an Unread Result.
 -- A time under an hour counts seconds, so `ticking` tells the caller to draw again each second.
 function tab.agent_line(agent, now, unread)
+  if agent.failure then return agent.failure, nil, "error", false end
   if agent.command then
     local elapsed = math.max(0, (agent.finished or now) - agent.since)
     local text = agent.finished and (agent.state == "error" and "Failed" or "Done") or "Running"
@@ -184,6 +211,8 @@ function tab.agent_line(agent, now, unread)
   local text, since, tone = nil, agent.since, nil
   if agent.state == "reconnecting" then
     return agent.message, nil, nil, false
+  elseif agent.state == "starting" then
+    return "Starting", nil, nil, false
   elseif agent.state == "unloaded" then
     text = unread and (agent.result == "error" and "Error" or "Done") or "Asleep"
     tone = unread and (agent.result == "error" and "error" or "result") or nil
@@ -289,7 +318,7 @@ local TERMINAL_ICON = {kind = "ui", glyph = "t"}
 
 local function program_identity(item)
   local state = item.terminal and item.terminal.state
-  if state ~= "running" and state ~= "deferred" then return nil end
+  if state ~= "running" and state ~= "deferred" and not (item.terminal and item.terminal.starting) then return nil end
   return item.agent and item.agent.app or item.terminal.app, item.agent and item.agent.model or item.terminal.model
 end
 
@@ -408,7 +437,8 @@ function tab.draw(item, x, y, w, h, opts)
   x = x + number_width(item, opts)
   local color = opts.name_color
   local unloaded = item.terminal and item.terminal.state == "deferred"
-  if item.terminal and not unloaded and item.terminal.state ~= "running" and item.terminal.state ~= "reconnecting" then
+  if item.terminal and not unloaded and not item.terminal.starting and item.terminal.state ~= "running"
+      and item.terminal.state ~= "reconnecting" then
     color = style.dim
   end
   if unloaded then renderer.push_transform(0, 0, 1, UNLOADED_ICON_OPACITY) end

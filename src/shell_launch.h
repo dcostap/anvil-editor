@@ -20,7 +20,8 @@ typedef enum {
 
 typedef struct AnvilShellLaunchRequest AnvilShellLaunchRequest;
 
-/* Takes ownership or forwards argv[2..] to the running shell. Runs before the shell creates any Window. */
+/* Takes ownership or forwards argv[2..] to the running shell. Runs before the shell creates any Window.
+ * A recovery launch sends nothing: it reports FORWARDED when a shell already runs. */
 AnvilShellLaunchResult anvil_shell_launch_own_or_forward(int argc, char **argv);
 /* Starts the request server. `notify` runs on a server thread and must hand the request to the UI thread.
  * It returns false when it cannot. */
@@ -32,6 +33,10 @@ void anvil_shell_launch_stop(void);
 uint32_t anvil_shell_launch_key(const wchar_t *exe, const wchar_t *userdir);
 /* The user directory that keys this shell, without a trailing separator. NULL when the key is unavailable. */
 const wchar_t *anvil_shell_launch_user_directory(void);
+
+/* Starts another shell of this executable without a Project argument. It restores the saved Windows. With `recover`,
+ * the new process ends at once if a shell already runs. Sets the Windows error on failure. */
+bool anvil_shell_launch_process(bool recover, DWORD *pid);
 
 /* Helpers shared with Project adoption. */
 /* USERDIR as data/core/start.lua computes it, without a trailing separator. */

@@ -1063,6 +1063,15 @@ function Preview:cell_screen_rect(display_row, column)
   return x, y, self.column_widths[column], self:row_height()
 end
 
+-- The visible part of a cell, or of a column's header without a row, as the place of its Context Menu.
+function Preview:cell_anchor(display_row, column)
+  local x, y, w, h
+  if display_row then x, y, w, h = self:cell_screen_rect(display_row, column)
+  else x, y, w, h = self:column_screen_rect(column) end
+  local left = math.max(x, self.position.x + self:source_column_width())
+  return { x = left, y = y, w = math.max(0, math.min(x + w, self.position.x + self.size.x) - left), h = h }
+end
+
 function Preview:hit_test(x, y)
   local bottom = self.position.y + self.size.y
   if y >= bottom - self:footer_height() and y < bottom then
@@ -1145,22 +1154,23 @@ function Preview:on_mouse_pressed(button, x, y, clicks)
     return true
   end
   if button == "right" then
-    local items
+    local items, anchor
     if target.kind == "cell" then
       if not self:cell_is_selected(target.display_row, target.column) then
         self:select_cell(target.display_row, target.column, false)
       end
-      items = self:cell_menu_items()
+      items, anchor = self:cell_menu_items(), self:cell_anchor(target.display_row, target.column)
     elseif target.kind == "source_row" then
       if not self:cell_is_selected(target.display_row, 1) then
         self:select_span("rows", target.display_row)
       end
-      items = self:cell_menu_items()
+      items, anchor = self:cell_menu_items(), self:cell_anchor(target.display_row, 1)
+      anchor.x, anchor.w = self.position.x, self:source_column_width()
     elseif target.kind == "header" or target.kind == "header_filter" then
-      items = self:header_menu_items(target.column)
+      items, anchor = self:header_menu_items(target.column), self:cell_anchor(nil, target.column)
     end
     if not items then return false end
-    return require("core.context_menu").open(x, y, items, { button = button })
+    return require("core.context_menu").open(x, y, items, { button = button, anchor = anchor })
   end
   if button ~= "left" then return false end
   if target.kind == "column_divider" then
@@ -1481,7 +1491,7 @@ function Preview:press_footer_button(b)
     items[#items + 1] = "-"
     items[#items + 1] = { label = self.header and "Use First Row as Data" or "Use First Row as Headers",
       command = "tabular_data:toggle_header" }
-    return require("core.context_menu").open(b.x, b.y, items, {})
+    return require("core.context_menu").open(b.x, b.y, items, { anchor = b })
   end
   return self:export(b.id)
 end

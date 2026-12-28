@@ -467,7 +467,11 @@ _Avoid_: open file badge, tab number
 
 **Pane Group**:
 A contiguous sequence of one or more Panes shown together. A one-Pane group fills the available work area.
-_Avoid_: tab group, split group, workspace
+_Avoid_: split group, workspace
+
+**Tab Group**:
+A named group of a Project's Tabs in the Project Sidebar, as in a web browser. It holds complete Pane Groups that stay beside each other, and moves as one block. A Tab belongs to one Tab Group or to none. A Tab Group can have a color. It stays when it has no Tab, until the user removes it. "Group" is enough where no Pane Group is meant, as in the Sidebar's menus.
+_Avoid_: subgroup, section, folder
 
 **Pane Group Rotation**:
 An action that moves each Pane clockwise to the next visual position in its Pane Group. The split geometry does not change. Focus follows the moved Pane.
@@ -585,7 +589,7 @@ The Fuzzy Searcher mode used to find and run curated Anvil commands available to
 _Avoid_: Pane Command Bar, command prompt
 
 **Context Menu**:
-A small card of commands that opens at the pointer on a right-click, or at the caret from the keyboard. It lists only the commands that can run at that place, each with its shortcut.
+A small card of commands that opens beside the thing that a right-click hits, such as a row or a Tab. Over text, it opens at the pointer, or at the caret from the keyboard. It lists only the commands that can run at that place, each with its shortcut.
 _Avoid_: right-click menu, popup menu
 
 **Command Palette Usage**:
@@ -680,7 +684,7 @@ An idle Terminal View can share a Pane's Navigation History with unrelated Views
 _Avoid_: Terminal panel, terminal buffer, console
 
 **Blank Pi**:
-A Pi at its prompt with no conversation. Pi gets a conversation when it runs a turn or Anvil resumes a saved one, and loses it when its process ends. A Pi that Anvil did not see start, such as on an existing host, is not blank.
+A Pi at its prompt with no conversation, or a new Pi that Anvil started and that is not ready yet. Pi gets a conversation when it runs a turn or Anvil resumes a saved one, and loses it when its process ends. A Pi that Anvil did not see start, such as on an existing host, is not blank.
 
 **Terminal Session**:
 The running shell or terminal application behind a Terminal View. It belongs to one Project at a time and can keep running while no Terminal View shows it. Moving its Pane to another Project moves the Terminal Session there.
@@ -753,8 +757,12 @@ _Avoid_: off-screen indicator, scroll badge
 A time until which a Terminal's Pane is a Snoozed Pane. Until then, the Terminal Session needs nothing: its Unread Result, its agent's question, and its bell wait. Looking at it earlier does not end the Snooze; the user or an agent acting on request can remove it. At that time, the Pane returns to the work area and needs the user until the user looks at it, even when nothing else happened. The Project Sidebar then shows how long the Snooze was and when it ended, until the Terminal Session gets new work.
 _Avoid_: Reminder, timer
 
+**Wakeup**:
+The time of day, on every day or chosen weekdays, at which a Tab Group's Snoozed Panes return. A Snooze until the group wakes ends at the next Wakeup. A Snooze with its own time ignores Wakeups. At the Wakeup, a Tab Group can also send a prompt to each of its Pis, except to one whose Snooze lasts longer.
+_Avoid_: alarm, schedule, reminder
+
 **Snoozed Pane**:
-A Terminal's Pane with a Snooze. It is its own Pane Group, listed in its Project's Snoozed section at the end of the Project in the Project Sidebar. Pane navigation and Pane numbers skip it, but Text Search still finds its Terminal.
+A Terminal's Pane with a Snooze. It leaves its Pane Group, and the Project Sidebar lists it in the Snoozed section at the end of its Tab Group or of its Project. The user can put Snoozed Panes of one Project together in a Pane Group there. Each keeps its own Snooze and leaves that group when it wakes before the others. A Snoozed Pane stays in its Tab Group and wakes there. Pane navigation and Pane numbers skip it, but Text Search still finds its Terminal.
 _Avoid_: hidden Pane, held Pane
 
 **Unloaded Terminal**:

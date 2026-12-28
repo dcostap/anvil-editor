@@ -410,7 +410,7 @@ function ResultTabs:on_mouse_pressed(button, x, y, clicks)
     end
     self:select(view, true)
     if button == "right" then
-      require("core.context_menu").open(x, y, TAB_MENU, { button = "right" })
+      require("core.context_menu").open(x, y, TAB_MENU, { button = "right", anchor = self.tab_rects[index] })
     elseif button == "left" then
       self.pressed, self.press_x, self.press_y = view, x, y
     end

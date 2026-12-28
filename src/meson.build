@@ -203,6 +203,7 @@ if host_machine.system() == 'windows'
         'ipc_pipe.c',
         'conpty.c',
         'terminal_model.c',
+        'terminal_page.c',
         'terminal_snapshot.c',
         'terminal_host.c',
         'process_identity.c',
@@ -336,6 +337,9 @@ sql_context_test = executable('sql_context_test',
     ['../tests/native/sql_context_test.c', 'sql_context.c'],
     include_directories: include_directories('.'))
 test('sql-context', sql_context_test, env: anvil_test_env, suite: 'anvil')
+terminal_page_test = executable('terminal_page_test',
+    ['../tests/native/terminal_page_test.c', 'terminal_page.c'])
+test('terminal-page', terminal_page_test, env: anvil_test_env, suite: 'anvil')
 sql_batch_test = executable('sql_batch_test',
     ['../tests/native/sql_batch_test.c', 'sql_batch.c'],
     include_directories: include_directories('.'))
@@ -468,7 +472,7 @@ if host_machine.system() == 'windows'
         include_directories: anvil_includes, dependencies: [sdl_dep, lua_dep], c_args: anvil_cargs)
     test('sidebar-scan', sidebar_scan_test, env: anvil_test_env, suite: 'anvil')
     ipc_pipe_test = executable('ipc_pipe_test',
-        ['../tests/native/ipc_pipe_test.c', 'ipc_pipe.c'],
+        ['../tests/native/ipc_pipe_test.c'],
         include_directories: anvil_includes, dependencies: [sdl_dep], c_args: anvil_cargs)
     test('ipc-pipe', ipc_pipe_test, env: anvil_test_env, suite: 'anvil')
     hosted_routing_test = executable('hosted_routing_test',

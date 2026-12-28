@@ -20,6 +20,8 @@ Middle-click scrolling uses Terminal history when the active screen has history.
 
 Wheel input uses the original click position and keeps fractional movement between frames. Each frame sends a bounded number of events and discards excess whole ticks. Run `ui/middle_click_autoscroll.lua` and `ui/terminal_mouse_wheel.lua` after changes.
 
+SGR cell reports have no leave event, so a program such as Pi would keep its hover when the pointer leaves the Terminal View. Anvil then sends one move to the cell past the last column and row. Only a program that asks for all motion (mode 1003) in SGR format (1006) gets it. Run `ui/terminal_mouse_leave.lua` after changes.
+
 Use the `terminal-autoscroll-history` scenario to measure history scrolling.
 
 Use Remote Point of Interest Source on a Terminal opens a frozen Terminal Text Capture as the Project's source. The command also accepts an existing Terminal Text Capture. Remote POI Navigation opens its file locations in the current Pane, without focusing the capture.
@@ -94,7 +96,7 @@ Run `ui/terminal_pi_prepared.lua`, `ui/terminal_prepared.lua` and `runtime/termi
 
 A Terminal Session is busy while its shell has a child process. A new shell is idle until its host reports busy state, so closing it during startup asks nothing. A session that attaches to an existing host counts as busy until that report, because a command can still run there.
 
-A busy Terminal View keeps its Pane: an unrelated View opens in a new Pane Group. A Blank Pi (see `CONTEXT.md`) gives up its Pane as an idle shell does. The new View replaces it, and Pi stays in the Pane's Navigation History. A Pi with a conversation keeps its Pane, also while it is idle or done.
+A busy Terminal View keeps its Pane: an unrelated View opens in a new Pane Group. A Blank Pi (see `CONTEXT.md`) gives up its Pane as an idle shell does. The new View replaces it, and Pi stays in the Pane's Navigation History. A new Pi is the exception: it is a second Pi, so it opens in a new Pane Group. A Pi with a conversation keeps its Pane, also while it is idle or done.
 
 `TerminalView:apply_status` tracks the conversation. A new `working`, `done` or `error` Agent Status starts it, and so does a resume on revival. The shell's change from busy to idle ends it. A result that stays after Pi ends does not count, because only a new state counts. Pi does not report `/resume` or `pi --continue` before its first turn, so such a Pi counts as blank until then. Run `ui/terminal.lua` after changes.
 
@@ -286,6 +288,16 @@ Hosts keep their loaded native code across a dev update; existing hosts need an 
 Windows can finish console termination after cancellation; its `0x40010004` status still protects that shell after a shutdown query. A normal exit after cancellation stays normal. Run `anvil:terminal-recovery`, `ui/terminal_signout.lua`, `ui/terminal_revival.lua` and `ui/terminal_agent_resume.lua` after changes.
 
 The sign-out tests send Windows messages only to their own processes. They never sign out the user.
+
+## Pi launch
+
+A Pi that Anvil starts shows as one starting Pi until it is ready: `terminal:open_pi`, `pi_start`, New Pi in the Companion (`pi.new`) and a resume after revival. The shell, the command, Pi's status, its title and its model arrive one by one, and each would change the Tab. `TerminalView:begin_pi_launch` holds the Tab's name and icon instead, and the Sidebar says "Starting". A new Pi takes Pi's own title for its folder. A resumed Pi keeps its saved title and model.
+
+The launch ends when Pi has reported its status, title and model, or 3 seconds after its first status, for a Pi without Anvil's extension or with another title. It also ends when the shell stays idle for 5 seconds, such as when `pi` is not installed, and after 30 seconds without a status. Then the Tab shows the Terminal as it is. A question that Pi asks before it starts, such as for project trust, shows as "Needs you" and stops these limits.
+
+A new Pi covers its shell with Pi's mark until Pi draws. Input, a question from Pi or 10 seconds also remove the cover. A resumed Pi shows its restored screen. The host's busy report can follow Pi by more than a second, so the cover does not wait for it.
+
+The Sidebar reads session records later than a Project's Pane report. `tab.pane_agent` therefore uses the Pane's own Pi status while the record still names the shell command. Run `ui/terminal_pi_launch.lua` and `ui/control_pi.lua` after changes.
 
 ## Pi status and model icons
 

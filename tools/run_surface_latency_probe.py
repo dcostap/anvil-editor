@@ -150,7 +150,7 @@ def main() -> int:
         "windows-close-restart", "windows-close-scratch",
         "launch-terminal-editor", "launch-terminal-move", "launch-file-search", "launch-path-search",
         "restore-placement", "restore-loaded", "restore-order", "restore-select-late", "navigate-sidebar", "windows-close-cleanup", "windows-close-cleanup-cancel", "windows-close-cleanup-unload", "windows-close-update-disconnect",
-        "windows-new", "windows-open", "windows-menu", "windows-picker", "windows-picker-command", "windows-picker-late", "windows-picker-native", "windows-owner-close", "windows-sidebars", "windows-sidebars-recovery", "windows-move", "windows-move-close", "windows-move-target-close", "windows-move-dialog", "windows-close-dirty", "windows-close-launch", "windows-close-hang", "windows-close-crash", "windows-close-gpu", "windows-close-quit", "windows-close-all-terminals", "windows-close-all-cancel", "windows-close-reopen", "launch-forward", "launch-files", "launch-machine-server", "launch-machine-project", "launch-machine-unfocused", "launch-link", "launch-handoff", "launch-concurrent", "launch-stale", "launch-hung", "launch-userdir", "restore-crash", "restore-sequential", "restore-argument", "restore-invalid", "restore-missing", "restore-offscreen", "restore-stagger", "adopt-return", "adopt-timeout", "adopt-stale", "adopt-hung", "adopt-userdir", "resize-live", "resize-stall", "partial-redraw", "layers", "hang-overlay", "theme-global", "theme-empty", "reveal", "maximize-button", "zoom-global", "select-hold", "peek", "terminal-focus", "agent-projects", "toggle-sidebar", "alt-navigation", "project-menu", "project-menu-background", "project-reorder", "popup-sidebar", "launch", "arguments", "option-arguments", "invalid", "quit", "quit-error",
+        "windows-new", "windows-open", "windows-menu", "windows-picker", "windows-picker-command", "windows-picker-late", "windows-picker-native", "windows-owner-close", "windows-sidebars", "windows-sidebars-recovery", "windows-move", "windows-move-close", "windows-move-target-close", "windows-move-dialog", "windows-close-dirty", "windows-close-launch", "windows-close-hang", "windows-close-crash", "windows-close-gpu", "windows-close-quit", "windows-close-all-terminals", "windows-close-all-cancel", "windows-close-reopen", "launch-forward", "launch-files", "launch-machine-server", "launch-machine-project", "launch-machine-unfocused", "launch-link", "launch-handoff", "launch-concurrent", "launch-stale", "launch-hung", "launch-userdir", "restore-crash", "restore-sequential", "restore-argument", "restore-invalid", "restore-missing", "restore-offscreen", "restore-stagger", "adopt-return", "adopt-crash", "adopt-crash-loop", "adopt-timeout", "adopt-stale", "adopt-hung", "adopt-userdir", "resize-live", "resize-stall", "partial-redraw", "layers", "hang-overlay", "theme-global", "theme-empty", "reveal", "maximize-button", "zoom-global", "select-hold", "peek", "terminal-focus", "agent-projects", "wakeup", "toggle-sidebar", "alt-navigation", "project-menu", "project-menu-background", "project-reorder", "popup-sidebar", "launch", "arguments", "option-arguments", "invalid", "quit", "quit-error",
         "shell-loss", "end-loss", "stalled-loss", "restart", "switch", "new-window", "recovery", "shell-empty", "shell-sidebar",
         "duplicate", "foreground", "conflict", "controls", "routing", "move", "dialogs",
         "dialog-error", "dialog-late", "dialog-close", "dialog-blocked-close", "close", "force-close",
@@ -240,6 +240,8 @@ def main() -> int:
                         fixture = "shell_terminal_focus_probe.lua"
                     if action == "agent-projects":
                         fixture = "shell_agent_projects_probe.lua"
+                    if action == "wakeup":
+                        fixture = "shell_wakeup_probe.lua"
                     if action == "toggle-sidebar":
                         fixture = "shell_sidebar_layout_probe.lua"
                     if action == "alt-navigation":
@@ -265,7 +267,7 @@ def main() -> int:
                         (case_dir / "user/appstate.lua").write_text(
                             'return {recents={' + ','.join(json.dumps(str(case_dir / name).replace("\\", "/"))
                                 for name in ("Project", "Recent", "Replacement")) + '}}', encoding="utf-8")
-                    if action in ("launch-files", "launch-path-search"):
+                    if action in ("launch-files", "launch-path-search", "wakeup"):
                         (case_dir / "user/appstate.lua").write_text(
                             'return {recents={' + ','.join(json.dumps(str(case_dir / name).replace("\\", "/"))
                                 for name in ("Project", "Replacement")) + '}}', encoding="utf-8")
@@ -287,7 +289,7 @@ def main() -> int:
                     init = ('local open = shmem.open\nshmem.open = function(name, capacity)\n'
                             f'  return open(name == "anvil-ipc" and "{namespace}" or name, capacity)\nend\n')
                     # A hand-off needs the IPC check that finds the Project in another instance.
-                    if action != "launch-handoff" and (action == "dialog-blocked-close" or action.startswith(("windows-", "fault-", "startup-", "identity-", "launch-", "restore-", "adopt-", "resize-")) or action in ("layers", "partial-redraw", "hang-overlay", "theme-global", "theme-empty", "reveal", "maximize-button", "zoom-global", "select-hold", "select-terminal-hold", "peek", "terminal-focus", "agent-projects", "toggle-sidebar", "alt-navigation", "project-menu", "project-menu-background", "project-reorder", "popup-sidebar", "conflict", "arguments", "option-arguments", "controls", "routing", "move", "dialogs", "dialog-error", "dialog-late", "dialog-close", "close", "force-close", "hidden-render", "hidden-close", "loaded-switch")):
+                    if action != "launch-handoff" and (action == "dialog-blocked-close" or action.startswith(("windows-", "fault-", "startup-", "identity-", "launch-", "restore-", "adopt-", "resize-")) or action in ("layers", "partial-redraw", "hang-overlay", "theme-global", "theme-empty", "reveal", "maximize-button", "zoom-global", "select-hold", "select-terminal-hold", "peek", "terminal-focus", "agent-projects", "wakeup", "toggle-sidebar", "alt-navigation", "project-menu", "project-menu-background", "project-reorder", "popup-sidebar", "conflict", "arguments", "option-arguments", "controls", "routing", "move", "dialogs", "dialog-error", "dialog-late", "dialog-close", "close", "force-close", "hidden-render", "hidden-close", "loaded-switch")):
                         init += 'local config = require "core.config"\nconfig.single_instance = false\n'
                     (case_dir / "user/init.lua").write_text(init, encoding="utf-8")
                     if action in ("theme-global", "reveal"):
@@ -320,6 +322,15 @@ def main() -> int:
                             "ANVIL_TERMINAL_ID": "", "ANVIL_TERMINAL_PROJECT": "",
                         }, "startup_timeout_seconds": 0, "stable_ui_scheduling": False,
                     }
+                    if action == "wakeup":
+                        pi, node = shutil.which("pi"), shutil.which("node")
+                        if not pi or not node:
+                            parser.error("the wakeup case needs Pi and Node on PATH")
+                        config["environment"].update({
+                            "ANVIL_TEST_PI": pi, "ANVIL_TEST_NODE": node,
+                            "ANVIL_PROBE_MODEL": native_path(ROOT / "tests/fixtures/control-model.cjs"),
+                            "PI_CODING_AGENT_DIR": native_path(case_dir / "agent"),
+                            "PI_CODING_AGENT_SESSION_DIR": native_path(case_dir / "sessions")})
                     if action == "launch-link":
                         config["environment"]["ANVIL_PROBE_LINKED_EXE"] = native_path(case_dir / "app-link/bin/anvil.exe")
                     if action == "windows-sidebar-folding":
@@ -369,7 +380,7 @@ def main() -> int:
                         config["environment"]["ANVIL_SURFACE_FAULT_NO_FRAME"] = "1"
                     config_path = case_dir / "launch.json"
                     config_path.write_text(json.dumps(config), encoding="utf-8")
-                    launcher = invoke_hidden(config_path, 150 if action in ("sidebar-recovery-reset", "toggle-sidebar") else 60)
+                    launcher = invoke_hidden(config_path, 330 if action == "wakeup" else 150 if action in ("sidebar-recovery-reset", "toggle-sidebar") else 60)
                     text = result.read_text(encoding="utf-8") if result.exists() else "missing result"
                     ok = ('["ok"]=true' in text and not launcher.get("timed_out")
                           and launcher.get("exit_code") == 0)

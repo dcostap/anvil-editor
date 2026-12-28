@@ -624,6 +624,11 @@ private fun SessionMenuSheet(shown: Menu, actions: SessionActions, now: Long, ch
                     copy(JSONObject().put("type", "anvil-agent-address").put("project", "anvil-machine://${link.record.machine}/${project.path}")
                         .put("terminal", terminal.id).put("name", terminal.agentName).toString(), "Copied the Agent Address")
                 })
+                // An agent reads and types in a shell through this address, as with the desktop's Copy Terminal Address.
+                if (!terminal.isPi && !terminal.deferred) add(MenuItem("Copy Terminal Address", R.drawable.ic_copy) {
+                    copy(JSONObject().put("type", "anvil-terminal-address").put("project", "anvil-machine://${link.record.machine}/${project.path}")
+                        .put("terminal", terminal.id).put("title", terminal.title.ifBlank { "Terminal" }).toString(), "Copied the Terminal Address")
+                })
             }
         })
     }

@@ -92,7 +92,17 @@ function terminal.new(server)
     return record and (record.status == "running" or record.status == "exited")
       and common.path_equals(record.project_path, root) and not system.get_file_info(closed_marker(id))
   end
-  local agents, observe, agent_status = require("core.serve_agents").new(server, live_record, open_ids, saved_session)
+  -- What a Wakeup needs to know about a Terminal: its Project, whether it has a Pi, and whether its host runs. A Pi that
+  -- waits for revival has only its recovery report.
+  local function wakeup_terminal(id)
+    if system.get_file_info(closed_marker(id)) then return nil, "closed" end
+    local record = read_record(id)
+    if not record then return nil, "Its saved Terminal Session cannot be read" end
+    return {project = record.project_path, live = live_record(id) ~= nil,
+      pi = record.agent_app == "pi" or (record.recovery_agent or "") ~= ""}
+  end
+  local agents, observe, agent_status = require("core.serve_agents").new(server, live_record, open_ids, saved_session,
+    wakeup_terminal)
 
   local function find_record(client, id, params)
     local record = read_record(params.id)

@@ -66,7 +66,7 @@ A wheel notch scrolls three Project rows. The drawn list follows on a critically
 
 Run `ui/sidebar_view.lua` after changes. Check the `project-sidebar-pills` render scenario after visual changes.
 
-A right-click on a Sidebar row opens its Context Menu. The Context Menu key opens the cursor row's menu. The Sidebar draws it with `core.context_menu`, the same menu as in the editor.
+A right-click on a Sidebar row opens its Context Menu beside the Sidebar, level with the row. The Context Menu key opens the cursor row's menu at the same place. The Sidebar draws it with `core.context_menu`, the same menu as in the editor. While the menu shows, its row has an outline (`SidebarView:menu_row`). The right-click does not select the row. Check the `project-sidebar-menu` render scenario after visual changes.
 
 Its items are `sidebar:` commands. The Sidebar surface covers the whole Window. Its strip ends at `content_x`, so a menu can extend over the Project.
 
@@ -79,6 +79,30 @@ The Sidebar does not unload it. Tabs offer Duplicate and Close. Terminal Tabs al
 New items, Reopen, Duplicate and Close go through the select route, so the user sees the result or a close question. The `perform` Pane request runs a named command in its Pane, or in the Project. A View that it opens takes a new Pane.
 
 Run `ui/sidebar_view.lua`, `ui/context_menu.lua` and the `project-menu`, `project-menu-background`, `terminal-focus` and `windows-move` shell probes after changes.
+
+## Tab Groups
+
+A Tab Group is a named block of Pane Groups in one Project. `core.panes` owns the model: `panes.tab_groups` holds the records in Sidebar order, and each Pane Group has an optional `tab_group` ID. `core.tab_groups` checks and changes the records. The Workspace saves both, and a change to either keeps a storage snapshot.
+
+After each Pane change, `arrange_tabs` moves the Pane Groups of a Tab Group beside its first one. Other code can thus change `panes.groups` without a rule for Tab Groups. The arrangement also clears the ID of a removed group, and of a Pane from another Project. An empty group has no Pane Group to hold its place, so its record keeps `before`: the Pane Group after it, or nil at the end.
+
+A new Pane beside a Tab joins that Tab's group: a split, a drop on a line, or Duplicate. Other new Panes go to the end, outside groups. A Pane request's target can name a `tab_group`, or false for none. A Snoozed Pane stays in its group and wakes in place.
+
+A group can have a Wakeup (`core.wakeup`): a minute of the day and optional weekdays, in local time. It does not run by itself. **Snooze until group's scheduled wake up** in a Tab's menu, and `until_group_wakes` in the `snooze` tool, save the next Wakeup as a normal Snooze time, so a lost Wakeup cannot hide a Pane and a missed one ends the Snooze when Anvil next runs. A new Wakeup sends `move_snoozes` to the Sidebar, which moves only the Snoozes that end at the old time. Without a Wakeup, or outside the group, a saved time stays as it is.
+
+A group's prompt goes to each of its Pis at the Wakeup, also to one that is busy, not snoozed or unloaded. `core.wakeup_prompts` runs in the Machine server, because no Project process has to be open. It reads the saved Workspaces, so a group on another Machine's Project has no prompt, and a Pi that runs on another Machine fails with a message. The rules:
+
+- `since` in the group's record is the time of the last change to the Wakeup, or when the prompt was added. Only a later Wakeup sends it. Missed Wakeups send it once.
+- `storage/wakeups/state` holds the last Wakeup of each group and one entry for each prompt on its way. One save writes both.
+- An entry has the same ID in each try. It goes away only when Pi says that the prompt is in its conversation file. Pi's queue is no proof: Escape empties it.
+- At most two Pis start at the same time. An entry without a Pi that takes it fails after five minutes. A busy Pi and an Anvil without a Window do not count as failures.
+- A failed entry stays until the user chooses **Retry Prompt** or **Discard Prompt** in the Tab's menu, its Tab closes, or the group's next Wakeup replaces it. The Sidebar writes the choice to `storage/wakeups/requests`.
+
+In Pi, `pi-control.cjs` handles the `wakeup` command. It adds the prompt as an `anvil-wakeup` message with the entry's ID, steers a busy Pi, and sends again when an idle Pi lost it. Run `runtime/wakeup_prompts.lua`, `ui/control_pi.lua`, `node --test tests/pi-control.test.cjs` and the `wakeup` shell probe after changes. The probe takes a few minutes: it waits for a real Wakeup in a closed Project.
+
+The Sidebar draws a group as a header row with its Tabs below. A click folds it; the fold is saved for each Window, as for Projects. Like a collapsed Project, a folded group still shows the Tabs that need the user. A drag of the header moves the block between the Project's other Tabs. It cannot move to another Project. The gap below a group is outside it.
+
+Run `ui/tab_groups.lua`, `ui/sidebar_view.lua`, `ui/panes.lua` and `ui/pane_workspace.lua` after changes. Check the `project-sidebar-groups` and `tab-group-dialog` render scenarios after visual changes.
 
 ## Simple Mode
 
@@ -102,11 +126,13 @@ A right-click on a Terminal Tab in the Sidebar sets or removes a Snooze. The Sid
 
 The Sidebar wakes at the next Snooze time. A Snooze stays saved, even when the model does not list its Terminal Session. The Sidebar then sends `snooze` or `unsnooze` to the Pane's Project through the direct route.
 
-The Project moves a Snoozed Pane into its own Pane Group with the `snoozed` flag, saved in the Workspace. Pane navigation, Pane numbers and the Title Bar skip it. A focus request still shows it.
+The Project moves a Snoozed Pane into a new Pane Group with the `snoozed` flag, saved in the Workspace. Pane navigation, Pane numbers and the Title Bar skip it. A focus request still shows it.
 
-A Sidebar drop cannot snooze a Pane. The Snoozed fold takes a drop after the Project's other Tabs. A Snoozed Tab that the user drops between the Snoozed Tabs of its Project moves there and keeps its Snooze. Dropped anywhere else in the Sidebar or on the Project's Panes, it wakes.
+A Sidebar drop cannot snooze a Pane. The Snoozed fold takes a drop after the Project's other Tabs. Among the Snoozed Tabs of its Project, a Snoozed Tab drops like any other Tab, also into another Tab's Pane Group, and keeps its Snooze. Dropped anywhere else in the Sidebar or on the Project's Panes, it wakes.
 
-The Sidebar removes its saved time first, and the Project wakes it before a drop on its Panes, because the two requests take different routes. The Pane report marks it, and the Sidebar lists it in the collapsed Snoozed fold at the end of its Project. Snooze uses the shared automatic Pane focus replacement rule.
+Snoozed Panes in one Pane Group keep their own times. A due Pane leaves a group that still holds another Snooze. When all Panes of a hidden group are due in one check, the group wakes with its layout. A Pane without a saved time, such as a file that the user opened beside a shown Snoozed Pane, stays until the user leaves that group. Then it wakes too, so the Snoozed fold cannot hide it.
+
+The Sidebar removes its saved time first, and the Project wakes it before a drop on its Panes, because the two requests take different routes. The Pane report marks it, and the Sidebar lists it in the collapsed Snoozed fold at the end of its Tab Group or of its Project. Snooze uses the shared automatic Pane focus replacement rule.
 
 Saved Snooze recovery keeps the shown Pane. The fold shows the mark of a Snoozed Pane that needs the user, also in a collapsed Project. Collapsed Projects and Dormant Projects show a coloured count of Terminals that need the user.
 
@@ -116,7 +142,7 @@ Each Project checks the saved times every 5 seconds (`core.snoozed_panes`). It d
 
 A Terminal in Navigation History cannot hide the current View. A failed read wakes only Panes whose last known time came. The Sidebar applies a Snooze change only after its save succeeds; a failed save keeps the previous time and sends no Pane change.
 
-Due Panes wake into new Pane Groups at the end, at most three side by side, oldest Snooze first. A shown Pane wakes in place. An unloaded Terminal stays unloaded when its Pane wakes, and loads when the Pane shows. Its row shows the time left and the note below too. The Sidebar also saves each Snooze's start and end in `storage/sidebar/snooze_spans`.
+Other due Panes wake into new Pane Groups at the end, at most three side by side, oldest Snooze first. A shown Pane, or one in a Tab Group, wakes in place. A Pane that leaves its Pane Group in a Tab Group goes to the end of that Tab Group. An unloaded Terminal stays unloaded when its Pane wakes, and loads when the Pane shows. Its row shows the time left and the note below too. The Sidebar also saves each Snooze's start and end in `storage/sidebar/snooze_spans`.
 
 A new time for a Snooze that has not ended keeps its start. Only the Sidebar reads this file, and a failed save of it does not fail the Snooze. After the wake, the Terminal's row shows the clock, the Snooze's length and the time since the wake, such as `12h · 12m ago`, in the place of the time left.
 

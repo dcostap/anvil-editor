@@ -156,6 +156,8 @@ SCENARIOS["databases-dialog-empty"] = dict(SCENARIOS["image-viewer"])
 SCENARIOS["databases-dialog-windows"] = dict(SCENARIOS["image-viewer"])
 SCENARIOS["databases-dialog-light"] = dict(SCENARIOS["image-viewer"], theme="light")
 SCENARIOS["file-types-dialog"] = dict(SCENARIOS["image-viewer"])
+SCENARIOS["tab-group-dialog"] = dict(SCENARIOS["image-viewer"])
+SCENARIOS["tab-group-dialog-light"] = dict(SCENARIOS["image-viewer"], theme="light")
 SCENARIOS["machines-dialog"] = dict(SCENARIOS["image-viewer"])
 SCENARIOS["machines-dialog-others"] = dict(SCENARIOS["image-viewer"])
 SCENARIOS["machines-dialog-invites"] = dict(SCENARIOS["image-viewer"])
@@ -206,10 +208,16 @@ SCENARIOS["project-sidebar-drag-dark"] = dict(SCENARIOS["project-sidebar"], them
 # A loaded Project dragged part of the way over the Project above it, in the light and dark themes.
 SCENARIOS["project-sidebar-reorder"] = dict(SCENARIOS["project-sidebar"])
 SCENARIOS["project-sidebar-reorder-dark"] = dict(SCENARIOS["project-sidebar"], theme="default")
+# Tab Groups with a Wakeup, a split and a Snoozed fold, in the light and dark themes.
+SCENARIOS["project-sidebar-groups"] = dict(SCENARIOS["project-sidebar"])
+SCENARIOS["project-sidebar-groups-dark"] = dict(SCENARIOS["project-sidebar"], theme="default")
 SCENARIOS["focus-feedback"] = dict(SCENARIOS["project-sidebar"], window_height=500)
 # A short scrolled Sidebar with a Terminal that needs the user below the main list's edge: an Attention Pill there.
 SCENARIOS["project-sidebar-pills"] = dict(SCENARIOS["project-sidebar"], window_height=520)
 SCENARIOS["project-sidebar-pills-dark"] = dict(SCENARIOS["project-sidebar"], window_height=520, theme="default")
+# A Tab's Context Menu beside the Sidebar, with the outline of its row, in the light and dark themes.
+SCENARIOS["project-sidebar-menu"] = dict(SCENARIOS["project-sidebar"])
+SCENARIOS["project-sidebar-menu-dark"] = dict(SCENARIOS["project-sidebar"], theme="default")
 # A loaded Project that asks "Unload?" after Left.
 SCENARIOS["project-sidebar-unload"] = dict(SCENARIOS["project-sidebar"], theme="default")
 # A confirmation in the nag bar over a document: one line, and a File Tree operation list.

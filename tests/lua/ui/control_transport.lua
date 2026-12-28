@@ -367,6 +367,63 @@ test.describe("Anvil Project routing", function()
     assert(ok, err)
   end)
 
+  test.it("holds a Terminal command past the normal request limit and returns its text unescaped", function()
+    test.skip_if(PLATFORM ~= "Windows", "ConPTY is Windows-specific")
+    local Server = require "core.control_server"
+    local terminal = require "plugins.terminal"
+    local common = require "core.common"
+    local control = require("core.control").new()
+    local remote = Server.open(control)
+    local hub = Server.open(nil, {control = function() end, project_of = function() end, tick = function() end})
+    common.mkdirp(USERDIR .. PATHSEP .. "control")
+    local path = USERDIR .. "/control/987654332.json"
+    local file = assert(io.open(path, "wb"))
+    file:write(json.encode {version = 1, url = remote.url, token = remote.token, project = control.project,
+      executable = EXEFILE, pid = system.get_process_id(), created = system.get_process_creation_time()})
+    file:close()
+    terminal._set_native_for_tests(nil)
+    local view
+    local function call(args)
+      args.terminal = view.session_id
+      local done, result, failure
+      http.post(hub.url .. "/mcp", "application/json", {jsonrpc = "2.0", id = 7, method = "tools/call",
+        params = {name = "terminal", arguments = args}}, {headers = {Authorization = "Bearer " .. hub.token}, timeout = 40,
+        on_done = function(success, error, body) done, result, failure = true, body, not success and error end})
+      local deadline = system.get_time() + 40
+      repeat
+        view:service_session(true)
+        hub:poll(); remote:poll(); coroutine.yield()
+      until done or system.get_time() > deadline
+      test.ok(done and not failure, failure or "Terminal request timed out")
+      return result.result
+    end
+    local ok, err = pcall(function()
+      view = dofile("tests/fixtures/terminal_ready.lua")(terminal.open {cwd = system.getcwd(),
+        shell = "powershell.exe -NoLogo -NoProfile", placement = "new"})
+      local deadline = system.get_time() + 30
+      repeat view:service_session(true); coroutine.yield() until view.session:command().prompt == "empty"
+        or system.get_time() > deadline
+      local args = {action = "run", project = control.project, request_id = "slow",
+        text = [[Start-Sleep 12; 'C:\a' + '\"b"'; cmd /c exit 4]]}
+      local result = call(args)
+      test.equal(result.isError, false, result.content[1].text)
+      test.contains(result.content[1].text, "status=idle exit_code=4 ")
+      test.contains(result.content[1].text, '\nC:\\a\\"b"\n')
+      test.is_nil(result.structuredContent)
+      -- A retry returns the same command's result. It never types the command again.
+      local retried = call(args)
+      test.contains(retried.content[1].text, "exit_code=4 ")
+      test.equal(view.session:command().started, 1, "A retry ran the command again")
+      result = call {action = "wait", project = control.project, after = "c1"}
+      test.ok(result.isError)
+      test.contains(result.content[1].text, "expired")
+    end)
+    if view then view:on_close() end
+    hub:close(); remote:close()
+    os.remove(path)
+    assert(ok, err)
+  end)
+
   -- New Pi for a guest: the Terminal's Project is the key of a Project on another Machine, and its Pi runs here.
   test.it("keeps the agent operations of a Pi on this PC for a Project on another Machine here", function()
     local common = require "core.common"

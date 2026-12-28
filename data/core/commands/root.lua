@@ -5,8 +5,12 @@ local config = require "core.config"
 local panes = require "core.panes"
 local layout = require "core.pane_layout"
 
-local function active_pane()
-  local pane = panes.active()
+-- The Pane that a command acts on: `target`, such as the Pane of a right-clicked Tab, or else the active Pane.
+-- A target that closed in the meantime is not valid, and does not fall back to the active Pane.
+-- A shortcut passes its key event, which has no `id`, so it acts on the active Pane.
+local function command_pane(target)
+  local pane
+  if type(target) == "table" and target.id then pane = panes.find(target) else pane = panes.active() end
   return pane ~= nil, pane
 end
 
@@ -198,18 +202,22 @@ local function focus_local(pane, step)
   return focus_path(destination.path)
 end
 
-command.add(function()
-  local pane = panes.active()
-  local view = pane and pane.current_view
-  return view and view.terminal_view and view.state == "running" and view.agent_app == "pi"
-    and view.session_id ~= nil, pane
-end, {
-  ["pane:copy_agent_address"] = command.palette(function(pane)
-    local project = require("core.machine_project").root_key(core.root_project().path)
-    require("core.agent_address")(project, pane.id, pane.current_view.session_id, pane.current_view.host)
-    core.log_quiet("Copied agent address: Pane=%s Terminal=%s", pane.id, pane.current_view.session_id)
-  end),
-})
+-- A running Terminal has one address: an agent's for Pi, else its own.
+for name, pi in pairs {["pane:copy_agent_address"] = true, ["pane:copy_terminal_address"] = false} do
+  command.add(function(target)
+    local _, pane = command_pane(target)
+    local view = pane and pane.current_view
+    return view and view.terminal_view and view.state == "running" and (view.agent_app == "pi") == pi
+      and view.session_id ~= nil, pane
+  end, {
+    [name] = command.palette(function(pane)
+      local view = pane.current_view
+      local project = require("core.machine_project").root_key(core.root_project().path)
+      require("core.agent_address")(project, pane.id, view.session_id, view.host, not pi and view:get_name() or nil)
+      core.log_quiet("Copied address: Pane=%s Terminal=%s", pane.id, view.session_id)
+    end),
+  })
+end
 
 local commands = {
   ["pane:close"] = command.palette(function(pane) return panes.close(pane) end),
@@ -217,6 +225,8 @@ local commands = {
   ["pane:close_all"] = command.palette(function() return panes.close_all() end),
   ["pane:close_others"] = command.palette(function(pane)
     local result = true
+    -- The Pane that stays takes the focus first, so no closing Pane passes it to the next one that closes.
+    if pane ~= panes.active() then panes.focus(pane) end
     local others = panes.navigable()
     for index = #others, 1, -1 do
       local candidate = others[index]
@@ -301,7 +311,7 @@ for _, direction in ipairs { "left", "right", "up", "down" } do
   end
 end
 
-command.add(active_pane, commands)
+command.add(command_pane, commands)
 
 -- Numbered Panes can be in other Projects, so these commands need no active Pane.
 local number_commands = {}

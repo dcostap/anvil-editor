@@ -20,6 +20,8 @@
 #define ANVIL_SURFACE_TERMINAL_ID_LEN 32
 #define ANVIL_SURFACE_PIPE_ARG "--anvil-hosted-pipe="
 #define ANVIL_SHELL_ARG "--shell"
+/* Follows ANVIL_SHELL_ARG. A Project whose shell crashed starts the next shell with it. */
+#define ANVIL_SHELL_RECOVER_ARG "--recover"
 #define ANVIL_PROJECT_ARG "--project"
 #define ANVIL_PROJECT_RESTART_ARG "--anvil-project-restart"
 #define ANVIL_PROJECT_ARGUMENTS_ARG "--anvil-project-arguments"

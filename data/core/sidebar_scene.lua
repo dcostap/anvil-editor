@@ -64,6 +64,9 @@ function Scene.model()
       terminal_tab(3, 2, "a", "[40 s] \u{03C0} - GLP4", 30, true, 40),
       terminal_tab(4, 3, "b", POWERSHELL, 20 * MINUTE, false, 20),
       editor(5, 4, "removed.md", {missing = true, dir = "docs" .. PATHSEP}),
+      -- A Pi that Anvil just started.
+      {id = "pane-7", group = 6, name = "\u{03C0} - anvil-editor", focused = 10,
+        terminal = {session = "starting", state = "new", app = "pi", starting = true, activity = os.time()}},
     }),
     project(2, "D:/Work/Israel Mallo Mart\u{00ED}nez - ManualSistemas", "ready", 2 * 60 * 60, 2, {
       terminal("h", "\u{03C0} - Israel Mallo Mart\u{00ED}nez", 5 * MINUTE, {agent_state = "blocked",
@@ -88,7 +91,29 @@ function Scene.model()
   }
 end
 
--- mode is nil, "search", "drag", "reorder" or "unload". The second Project is collapsed, so it shows only its agent's question and its
+-- Tab Groups in a loaded Project: a scheduled one with a split, a Snoozed Terminal and a Terminal that needs the user,
+-- a folded one and an empty one.
+local function add_tab_groups(model)
+  local panes = model[1].panes
+  for index, id in pairs({[1] = "work", [2] = "work", [3] = "work", [4] = "old", [6] = "work"}) do
+    panes[index].tab_group = id
+  end
+  table.insert(panes, 4, table.remove(panes, 6))
+  for index, item in ipairs(panes) do if item.group > 1 then item.group = index end end
+  -- Two Snoozed Tabs share a split in the group's Snoozed fold.
+  for index, title in ipairs {"npm run watch", "npm run lint"} do
+    local item = terminal_tab(20 + index, 20, "snoozed-" .. index, title, 2 * DAY, false, 5)
+    item.snoozed, item.tab_group = true, "work"
+    table.insert(panes, 4 + index, item)
+  end
+  panes.tab_groups = {
+    {id = "work", name = "Nightly checks", color = "green", wake = {minute = 540, days = {2, 3, 4, 5, 6}}, prompt = true},
+    {id = "old", name = "Reviews", color = "purple", wake = {minute = 1050}},
+    {id = "idle", name = "Later"},
+  }
+end
+
+-- mode is nil, "search", "drag", "reorder", "groups", "menu" or "unload". The second Project is collapsed, so it shows only its agent's question and its
 -- count. docs-site is collapsed in the main list, and its agent asks a question. The first Project's "npm run dev" Pane is snoozed, and its DeepSeek
 -- Terminal came back from a Snooze. A Dormant Project in the collapsed "Last week" group has an Unread Result.
 function Scene:new(mode)
@@ -99,10 +124,17 @@ function Scene:new(mode)
   table.insert(model[1].panes, snoozed)
   model[4].terminals[2] = terminal("j", "\u{03C0} - notes", 5 * 60 * 60, {agent_app = "pi", agent_state = "done",
     agent_since = os.time() - 4 * 60 * 60})
-  self.sidebar = SidebarView(function() end,
-    {["project:D:/Work/Israel Mallo Mart\u{00ED}nez - ManualSistemas"] = true, ["project:C:/Projects/docs-site"] = true},
+  self.sidebar = SidebarView(function(action, items, x, y, button, _, place)
+    if action ~= "menu" then return end
+    require("core.context_menu").open(x, y, items,
+      {button = button, anchor = place.anchor, side = place.side, target = place.target})
+  end,
+    {["tab_group:C:/Projects/anvil-editor:old"] = true, ["snoozed:C:/Projects/anvil-editor:work"] = false,
+      ["project:D:/Work/Israel Mallo Mart\u{00ED}nez - ManualSistemas"] = true, ["project:C:/Projects/docs-site"] = true},
     {},
-    {c = os.time() + 3 * 60 * 60}, {deepseek = {from = os.time() - 3 * DAY - 25 * MINUTE, to = os.time() - 25 * MINUTE}})
+    {c = os.time() + 3 * 60 * 60, ["snoozed-1"] = os.time() + 5 * 60 * 60, ["snoozed-2"] = os.time() + 5 * 60 * 60}, {deepseek = {from = os.time() - 3 * DAY - 25 * MINUTE, to = os.time() - 25 * MINUTE}},
+    mode == "groups" and {deepseek = {error = "Pi is not connected to Anvil"}} or nil)
+  if mode == "groups" or mode == "menu" then add_tab_groups(model) end
   self.sidebar:set_model(model, 1)
   if mode == "search" then
     self.sidebar:on_focus(true)
@@ -121,6 +153,7 @@ function Scene:new(mode)
   self.unload = mode == "unload"
   self.drag = mode == "drag"
   self.reorder = mode == "reorder"
+  self.menu = mode == "menu"
   self.pills = mode == "pills"
   self.hover_arrow = mode == nil
 end
@@ -169,6 +202,13 @@ function Scene:draw()
   if self.reorder then
     self.reorder = false
     self:start_reorder(width, height)
+  end
+  if self.menu then
+    -- The Context Menu of a Tab that is not selected, in a Tab Group with a Wakeup.
+    self.menu = false
+    self.sidebar:set_size(width, height)
+    self.sidebar:on_mouse_pressed("right", 150 * SCALE, tab_y(self.sidebar, "pane-3", 0.6))
+    for _ = 1, 90 do self.sidebar:step(1 / 30) end
   end
   if self.pills then
     -- The list scrolls to the first Project's Unread Result. The collapsed docs-site's question stays below it.

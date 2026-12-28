@@ -152,9 +152,9 @@ if path:match("/driver$") then
    user32.PostMessageW(window, 0x112, 0xf120, 0) -- SC_RESTORE
    wait(function() return user32.IsIconic(window) == 0 end, 2, label .. ": Restore did not respond")
   end
-  local function kill(pid)
+  local function kill(pid, code)
    local handle = kernel.OpenProcess(0x1F0FFF, 0, pid)
-   if handle ~= nil then kernel.TerminateProcess(handle, 9); kernel.CloseHandle(handle) end
+   if handle ~= nil then kernel.TerminateProcess(handle, code or 9); kernel.CloseHandle(handle) end
   end
   local function close_window(window) user32.PostMessageW(window, 0x10, 0, 0) end
   local function close_shell(item, label)
@@ -484,6 +484,52 @@ if path:match("/driver$") then
     return
    end
 
+   if action == "adopt-crash" or action == "adopt-crash-loop" then
+    -- A shell that crashes comes back without the user. The surviving Projects start one new shell, which adopts
+    -- them. A shell that crashes soon after its start does not come back, so a broken start cannot repeat.
+    local first = launch(root .. "/Project")
+    local started = system.get_time()
+    local a = wait(function() return ready("a")[1] end, 20)
+    local b = wait(function() return ready("b")[1] end, 20)
+    assert(user32.SetWindowPos(assert(windows(first:pid())[a.window_id]), nil, 120, 90, 900, 650, 0x14) ~= 0)
+    written(2)
+    local function shells()
+     local _, count = trace():gsub("Shell launch result=own", ""); return count
+    end
+    -- The adopted record of a shell that this probe did not start.
+    local function recovered(name, pid)
+     local record = load(name .. "-adopted-" .. pid)
+     return record and record.shell_pid ~= first:pid() and record
+    end
+    if action == "adopt-crash" then wait(function() return system.get_time() - started > 11 end, 15) end
+    local crashed_at = system.get_time()
+    kill(first:pid(), 0xC0000005)
+    wait(function() return not first:running() end, 5)
+    if action == "adopt-crash-loop" then
+     assert(crashed_at - started < 9, "the probe was too slow to crash a new shell")
+     wait(function() return #records() == 2 end, 10, "lost Projects did not publish adoption records")
+     coroutine.yield(8)
+     assert(shells() == 1, "a shell that crashed at startup came back")
+     return
+    end
+    local a2 = wait(function() return recovered("a", a.pid) end, 30, "no shell came back for Project")
+    local b2 = wait(function() return recovered("b", b.pid) end, 30, "no shell came back for Replacement")
+    local shell = a2.shell_pid
+    launched[#launched + 1] = {running=function() return alive(shell) end, terminate=function() kill(shell) end,
+     wait=function() end}
+    assert(b2.shell_pid == shell, "the Projects went to different shells")
+    assert(a2.window_id ~= b2.window_id and select(2, windows(shell)) == 2, "recovery did not return both Windows")
+    assert(a2.dirty and a2.text == "unsaved on disk", "recovery lost the unsaved edit")
+    assert(a2.host_pid == a.host_pid and alive(a.host_pid), "recovery lost the Terminal Session")
+    -- Each Project can start a shell. The extra ones end without opening a Window in the shell that won.
+    coroutine.yield(6)
+    assert(shells() == 2, "recovery started more than one shell")
+    assert(select(2, windows(shell)) == 2, "an extra recovery launch opened a Window")
+    assert(#ready("a", shell) == 0 and #ready("b", shell) == 0, "recovery also started a runtime")
+    controls(windows(shell)[a2.window_id], "recovered Window")
+    return
+   end
+
    if action == "adopt-timeout" then
     -- With no next shell, a lost Project waits for its period, then exits and removes its record.
     local first = launch(root .. "/Project")
@@ -572,13 +618,14 @@ elseif names[path] then
    elseif action ~= "restore-argument" then assert(core.open_project_in_new_window(root .. "/Replacement")) end
   end
   local editor, session
-  if action == "adopt-return" and name == "a" then
+  if (action == "adopt-return" or action:match("^adopt%-crash")) and name == "a" then
+   -- Open the file first. A file that opens over an idle Terminal closes it.
+   editor = assert(core.open_file(path .. "/edited.txt"))
+   editor.buffer:insert(1, 1, "unsaved ")
    local terminal = require "plugins.terminal"
    local term = terminal.open {cwd = path, shell = "cmd.exe /D /Q"}
    session = wait(function() return term.session and (term.session:stats().host_pid or 0) > 0 and term.session end,
     10, "Terminal Session did not start")
-   editor = assert(core.open_file(path .. "/edited.txt"))
-   editor.buffer:insert(1, 1, "unsaved ")
    assert(core.open_project_in_new_window(root .. "/Replacement"))
   end
   if action:match("^adopt%-") then

@@ -199,6 +199,11 @@ test.describe("Terminal revival", function()
       end))
       local pane = panes.pane_for_view(view)
       other = panes.create {factory = function() return require("core.view")() end}
+      -- Pi in the loaded Terminal reports to this Project through a file that the Project writes when it attaches.
+      local runtime = require "core.control_runtime"
+      local endpoint = USERDIR .. "/control/terminals/" .. id .. ".json"
+      runtime.start()
+      test.ok(wait_for(view, function() return system.get_file_info(endpoint) end))
       -- The Sidebar sends the menu's choice as a Pane request, with a Pane or for the whole Project.
       local function unload(target)
         core.on_event("panerequest", require("core.common").serialize({action = "unload_terminals", pane = target},
@@ -215,6 +220,7 @@ test.describe("Terminal revival", function()
       test.ok(wait_for(view, function()
         return view.state == "running" and screen_text(view):find("ANVIL_UNLOADED_SCREEN", 1, true)
       end), "the Terminal did not load: " .. tostring(view.state) .. " " .. screen_text(view))
+      test.ok(wait_for(view, function() return system.get_file_info(endpoint) end, 10), "Pi cannot reach its Project again")
       test.equal(view.session_id, id)
       -- The user can return before the old host stopped.
       ready(view)
@@ -227,6 +233,7 @@ test.describe("Terminal revival", function()
         .. tostring(view.state) .. " " .. tostring(view.launch_error))
       test.equal(view.session_id, id)
     end)
+    require("core.control_runtime").stop()
     view:on_close()
     if other then panes.close(other) end
     test.ok(ok, err)

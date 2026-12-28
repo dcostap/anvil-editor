@@ -305,10 +305,64 @@ test.describe("Global title bar Pane entries", function()
     title.size.x = 900
     title:update()
     local entry = title:get_pane_entries()[1]
-    test.ok(title:on_mouse_pressed("right", entry.x + 2, entry.y + 2, 1))
-    test.equal(panes.active(), one)
+    test.ok(title:on_mouse_pressed("right", entry.x + 20, entry.y + 2, 1))
+    test.equal(panes.active(), two, "The right-click selected the Tab")
+    test.equal(context_menu.target(), one)
+    local mx, my = context_menu.rect()
+    test.ok(math.abs(mx - entry.x) <= 1 and my >= entry.y + entry.h, "The menu is not below its Tab")
     test.ok(context_menu.choose("Close"))
     test.same(panes.ordered(), { two })
+    test.equal(panes.active(), two)
+  end)
+
+  test.it("keeps the right-clicked Tab's Pane when its Context Menu closes the others", function()
+    local context_menu = require "core.context_menu"
+    local one = panes.create { factory = factory("one") }
+    panes.create { factory = factory("two") }
+    panes.create { factory = factory("three") }
+    local title = TitleBar()
+    title.size.x = 900
+    title:update()
+    local entry = title:get_pane_entries()[1]
+    title:on_mouse_pressed("right", entry.x + 2, entry.y + 2, 1)
+    test.ok(context_menu.choose("Close Others"))
+    test.same(panes.ordered(), { one })
+    test.equal(panes.active(), one)
+  end)
+
+  test.it("copies the right-clicked Tab's path, and offers no path for a Tab without a file", function()
+    local context_menu = require "core.context_menu"
+    local path = core.root_project().path .. PATHSEP .. "clicked.txt"
+    local function file_factory(file)
+      return function()
+        local view = NamedView(file)
+        view.path = file
+        return view
+      end
+    end
+    local one = panes.create { factory = file_factory(path) }
+    panes.create { factory = factory("no file") }
+    local three = panes.create { factory = file_factory(core.root_project().path .. PATHSEP .. "active.txt") }
+    local title = TitleBar()
+    title.size.x = 900
+    title:update()
+    local copied, set = nil, system.set_clipboard
+    system.set_clipboard = function(text) copied = text end
+    local ok, err = pcall(function()
+      local entries = title:get_pane_entries()
+      title:on_mouse_pressed("right", entries[1].x + 2, entries[1].y + 2, 1)
+      test.ok(context_menu.choose("Copy Path"))
+      test.equal(copied, require("core.common").normalize_path(path))
+      title:on_mouse_pressed("right", entries[2].x + 2, entries[2].y + 2, 1)
+      test.not_ok(context_menu.choose("Copy Path"), "The menu offers the active Tab's path")
+      test.equal(panes.active(), three)
+      -- A Pane that closed is no target, and the active Pane does not take its place.
+      panes.close(one)
+      test.not_ok(command.is_valid("pane:close", one))
+    end)
+    context_menu.close()
+    system.set_clipboard = set
+    if not ok then error(err, 0) end
   end)
 
   test.it("copies the right-clicked Pi Tab's stable agent address", function()
@@ -329,10 +383,16 @@ test.describe("Global title bar Pane entries", function()
       test.same(require("core.json").decode(copied),
         {type="anvil-agent-address",project=core.root_project().path,pane=one.id,terminal="pi-terminal",
           name=require("core.agent_name").for_terminal("pi-terminal")})
+      test.not_ok(command.is_valid("pane:copy_terminal_address", one), "A Pi offers two addresses")
+      context_menu.close()
       view.agent_app = nil
-      test.not_ok(command.is_valid("pane:copy_agent_address"), "A shell offers an agent address")
+      test.not_ok(command.is_valid("pane:copy_agent_address", one), "A shell offers an agent address")
+      title:on_mouse_pressed("right", entry.x + 2, entry.y + 2, 1)
+      test.ok(context_menu.choose("Copy Terminal Address"), "Shell Tab has no copy action")
+      test.same(require("core.json").decode(copied), {type="anvil-terminal-address",project=core.root_project().path,
+        pane=one.id,terminal="pi-terminal",title="Pi"})
       view.agent_app, view.state = "pi", "ended"
-      test.not_ok(command.is_valid("pane:copy_agent_address"), "An ended Pi offers an agent address")
+      test.not_ok(command.is_valid("pane:copy_agent_address", one), "An ended Pi offers an agent address")
     end)
     context_menu.close()
     system.set_clipboard = set

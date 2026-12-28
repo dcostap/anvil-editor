@@ -335,6 +335,12 @@ function M:tool_result(client, result)
   end
 end
 
+-- Holds a request until `poll(timed_out, until_time)` returns its result, or raises an error.
+function M:wait(client, timeout_ms, tool_result, poll)
+  client.waiting = {poll = poll, result = tool_result, until_time = system.get_time() + timeout_ms / 1000}
+  client.deadline = client.waiting.until_time + 5
+end
+
 -- Runs a tool of `control` in this process. A conversation read and a wait end in `poll`.
 function M:run(client, control, name, args, caller, sender, tool_result)
   local ok, value = pcall(control.call, control, name, args, caller, sender)
@@ -345,9 +351,9 @@ function M:run(client, control, name, args, caller, sender, tool_result)
   end
   if ok and name == "agent_wait" and task_pending(value) and not value.waiting_for_user then
     client.control = control
-    client.waiting = {args = args, result = tool_result, until_time = system.get_time() + (args.timeout_ms or 30000) / 1000}
-    client.deadline = client.waiting.until_time + 5
-    return
+    return self:wait(client, args.timeout_ms or 30000, tool_result, function(_, until_time)
+      return control:wait_result(args, until_time)
+    end)
   end
   return tool_result(ok, value)
 end
@@ -373,6 +379,15 @@ function M:project_call(client, params, args, tool_result)
         for _, endpoint in ipairs(endpoints) do value.projects[endpoint.project] = {project = endpoint.project} end
         tool_result(true, value)
       end)
+    end
+    if ok and name == "terminal" then
+      local format = require("core.control_terminal").format
+      if value.poll then
+        return self:wait(client, value.timeout_ms, function(done, page)
+          tool_result(done, done and format(page) or page)
+        end, value.poll)
+      end
+      if value.text then value = format(value) end
     end
     return tool_result(ok, value)
   end
@@ -503,7 +518,8 @@ function M:hub_tool(client, request, args, name, tool_result, control, external_
       tool_result(ok, value)
     end, function() return client.dead end)
   end
-  -- The Project process owns its Panes, so it answers editor operations.
+  -- The Project process owns its Panes, so it answers editor operations. A Terminal can hold one like `agent_wait`.
+  if name == "terminal" then client.deadline = system.get_time() + 48 end
   return self:endpoint(client, project, function(found, err)
     if not found then return tool_result(false, err) end
     args.project = nil -- The destination already identifies the Project. Never forward twice.
@@ -633,9 +649,10 @@ function M:poll()
       end
     elseif client.waiting and not client.dead then
       local wait = client.waiting
-      if not wait.next_read or system.get_time() >= wait.next_read then
-        wait.next_read = system.get_time() + 0.1
-        local ok, value = pcall(client.control.wait_result, client.control, wait.args, wait.until_time)
+      local now = system.get_time()
+      if not wait.next_read or now >= wait.next_read then
+        wait.next_read = now + 0.1
+        local ok, value = pcall(wait.poll, now >= wait.until_time, wait.until_time)
         if not ok or value then
           wait.result(ok, value)
           client.waiting = nil

@@ -60,6 +60,8 @@ The snapshots show where input counts stop, but they cannot identify each missin
 
 An operation that fails while partially pending can transfer more bytes than the last confirmed completion. The completed count does not claim those bytes.
 
+`IPC pipe waits for system resources` means that Windows refused to start a transfer because memory or kernel buffers ran out, such as with error 1450. Nothing was sent, so the pipe retries until it succeeds, times out or is cancelled. `IPC pipe got system resources` records the wait. This alone is not a connection loss.
+
 `IPC invalid-header` distinguishes protocol and size rejection from pipe closure. `IPC outbound-size rejected` reports a local size error before any write.
 
 A cancellation record can be a consequence, not the cause. Search earlier records before treating `ERROR_OPERATION_ABORTED` as the first failure. A broken pipe only proves connection loss. It does not prove that the peer crashed.
@@ -72,10 +74,13 @@ Common Windows errors:
 
 | Value | Meaning |
 | --- | --- |
+| 8 | Not enough memory |
 | 13 | Invalid data |
 | 109 | Broken pipe |
 | 233 | Pipe has no process |
 | 995 | Operation aborted |
+| 1450 | Not enough system resources |
+| 1455 | Page file too small |
 | 1460 | Timeout |
 | 1816 | Not enough quota |
 
@@ -90,6 +95,8 @@ Process exit records include decimal and hexadecimal exit codes for both Project
 `Project exit notification requested` and `Project pipe write result` distinguish an attempted exit notification from a successful write. The latter does not prove that the shell handled it. `Project exit accepted by shell` confirms receipt.
 
 Connection recovery records report discarded outbound bytes and the adoption decision. They distinguish a live shell, an ended shell, failed rendering, and a disposable Sidebar. Save completion, adoption expiry, and watchdog deadlines have separate records.
+
+`Project shell exit` records the ended shell's exit code, its uptime, and whether Anvil treats the exit as a crash. After a crash, each surviving Project starts a shell with `--shell --recover`. The first one takes ownership and adopts the Projects, with their unsaved text and Terminal Sessions. The others report `Shell launch result=forwarded` and end. A failed start repeats every five seconds during the adoption period, because Windows can still be out of memory. Task Manager and other ordinary exits do not start a shell. Neither does a crash in the first ten seconds, so a shell that cannot start does not repeat. Run the `adopt-return`, `adopt-crash`, `adopt-crash-loop` and `adopt-timeout` shell probes after changes.
 
 These logs do not guarantee recovery of unsaved file text. Check actual save records. See [shutdown diagnostics](SHUTDOWN_DIAGNOSTICS.md) for cleanup phases and pending Close recovery.
 

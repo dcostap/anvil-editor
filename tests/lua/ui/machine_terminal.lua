@@ -452,6 +452,15 @@ test.describe("Terminal on a Machine", function()
     test.equal(panes.count(),2,"A stale Terminal discarded its local history")
     test.equal(panes.ordered()[1].current_view.terminal_capture.text,"local history")
     test.ok(panes.validate())
+    -- The shared layout leaves Snoozed Panes out. Each Terminal of a Snoozed Pane Group must still restore.
+    state.panes = {{id="pane-1",shared_id=shared,view=saved}, {id="pane-2",view=capture}}
+    state.groups = {{id="group-1",snoozed=true,layout={kind="split",axis="x",ratio=0.5,
+      a={kind="pane",pane_id="pane-1"},b={kind="pane",pane_id="pane-2"}}}}
+    sync.restore(context.project, state, load)
+    local asleep = test.not_nil(panes.find("pane-1"), "A Terminal in a Snoozed Pane Group was lost")
+    test.equal(asleep.current_view.session_id, session)
+    test.ok(panes.is_snoozed(asleep))
+    asleep.current_view:detach_session()
   end)
 
   test.it("does not publish an attach failure after a successful Terminal list", function(context)

@@ -6,6 +6,7 @@
 #include "process_exit.h"
 #ifdef _WIN32
 #include "shell_adoption.h"
+#include "shell_launch.h"
 #include "d3d11_backend.h"
 #endif
 
@@ -22,6 +23,10 @@
 #define SHELL_LOSS_DEADLINE_MS 5000
 /* A pipe can break just before the shell process is signalled as ended. */
 #define SHELL_EXIT_GRACE_MS 1000
+/* The next shell looks for Projects once, at its start. Give the others time to publish their offers. */
+#define SHELL_RECOVERY_DELAY_MS 1000
+#define SHELL_RECOVERY_RETRY_MS 5000
+#define SHELL_RECOVERY_MIN_UPTIME_MS 10000
 
 typedef struct HostedMessage {
   struct HostedMessage *next;
@@ -263,6 +268,34 @@ static bool adoption_hangs(void) {
   return fault && !SDL_strcmp(fault, "hang");
 }
 
+/* True when the ended shell crashed after a useful run. A shell that the user, an update or Windows ended has an
+ * ordinary exit code. One that crashed soon after its start would only crash again. */
+static bool shell_crashed(void) {
+  DWORD code = 0;
+  FILETIME created, exited, kernel, user;
+  if (!GetExitCodeProcess(hosted.shell_process, &code) ||
+      !GetProcessTimes(hosted.shell_process, &created, &exited, &kernel, &user))
+    return false;
+  uint64_t start = ((uint64_t)created.dwHighDateTime << 32) | created.dwLowDateTime;
+  uint64_t end = ((uint64_t)exited.dwHighDateTime << 32) | exited.dwLowDateTime;
+  uint64_t uptime_ms = end > start ? (end - start) / 10000 : 0;
+  /* Exception codes have error severity. The C runtime's abort can exit with 3. */
+  bool crashed = (code >= 0xC0000000u && code != (DWORD)STATUS_CONTROL_C_EXIT) || code == 3;
+  SDL_Log("Project shell exit: shell_pid=%lu exit_hex=0x%08lx uptime_ms=%llu crashed=%d", (unsigned long)hosted.shell_pid,
+          (unsigned long)code, (unsigned long long)uptime_ms, crashed);
+  return crashed && uptime_ms >= SHELL_RECOVERY_MIN_UPTIME_MS;
+}
+
+/* Every waiting Project does this. The first new shell takes ownership and the other launches end at once.
+ * Out of memory, a launch can fail, so the caller tries again until a shell adopts this Project. */
+static void start_next_shell(void) {
+  DWORD pid = 0;
+  if (anvil_shell_launch_process(true, &pid))
+    SDL_Log("Project started a shell after a crash: pid=%lu", (unsigned long)pid);
+  else
+    SDL_Log("Project could not start a shell after a crash: Windows error=%lu", (unsigned long)GetLastError());
+}
+
 static int SDLCALL loss_watchdog(void *data) {
   (void)data;
   for (;;) {
@@ -325,8 +358,15 @@ static int SDLCALL loss_watchdog(void *data) {
       SDL_Log("Project adoption fault: never answer a shell");
       for (;;) Sleep(INFINITE);
     }
-    while (!adopted && anvil_adoption_offer_accept(hosted.offer, deadline, name, sizeof(name), &pid))
-      adopted = adopt(name, pid);
+    uint64_t launch_at = shell_crashed() ? GetTickCount64() + SHELL_RECOVERY_DELAY_MS : UINT64_MAX;
+    while (!adopted && GetTickCount64() < deadline) {
+      if (GetTickCount64() >= launch_at) {
+        start_next_shell();
+        launch_at = GetTickCount64() + SHELL_RECOVERY_RETRY_MS;
+      }
+      if (anvil_adoption_offer_accept(hosted.offer, SDL_min(deadline, launch_at), name, sizeof(name), &pid))
+        adopted = adopt(name, pid);
+    }
     anvil_adoption_offer_close(hosted.offer);
     hosted.offer = NULL;
     if (!adopted) {

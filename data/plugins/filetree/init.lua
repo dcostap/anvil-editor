@@ -3647,6 +3647,13 @@ function FileTreeView:add_file_commit_items(items)
   return require("plugins.git_view").add_file_commit_items(items, paths)
 end
 
+-- The place of a row's name on the screen, below which its Context Menu opens.
+function FileTreeView:row_anchor(line)
+  local text = line_text(self.buffer.lines[line])
+  local x, y = self:get_line_screen_position(line, #text:match("^%s*") + 1)
+  return { x = x, y = y, w = math.max(0, self:get_line_screen_position(line, #text + 1) - x), h = self:get_line_height() }
+end
+
 ---The Context Menu of the File Tree. A right-click on a row outside the selection selects that row.
 function FileTreeView:context_menu(x, y)
   local line = x and y and self:entry_row_at_point(x, y)
@@ -3657,6 +3664,8 @@ function FileTreeView:context_menu(x, y)
     end
     if not selected then self.buffer:set_selection(line, 1, line, #line_text(self.buffer.lines[line])) end
   end
+  -- From the keyboard, the menu belongs to the caret's row. On empty space, it belongs to no row.
+  local row = line or not x and self.buffer:get_selection(true)
   local icons = require("core.context_menu").icons
   local entry = self:selected_existing_entry()
   return self:add_file_commit_items({
@@ -3685,7 +3694,7 @@ function FileTreeView:context_menu(x, y)
       { label = "By Name", command = "filetree:sort_by_name" },
       { label = "By Date Modified", command = "filetree:sort_by_date_modified" },
     } },
-  })
+  }), row and self:row_anchor(row)
 end
 
 function FileTreeView:context_menu_point()

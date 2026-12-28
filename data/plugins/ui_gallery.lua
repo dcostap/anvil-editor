@@ -11,6 +11,7 @@ local dialog = require "core.ui.dialog"
 local Badge = require "core.ui.badge"
 local Button = require "core.ui.button"
 local Checkbox = require "core.ui.checkbox"
+local Chips = require "core.ui.chips"
 local ChoiceCards = require "core.ui.choice_cards"
 local EmptyState = require "core.ui.empty_state"
 local Kbd = require "core.ui.kbd"
@@ -22,9 +23,13 @@ local Select = require "core.ui.select"
 local Spinner = require "core.ui.spinner"
 local StatusDot = require "core.ui.status_dot"
 local Switch = require "core.ui.switch"
+local TextArea = require "core.ui.text_area"
 local TextField = require "core.ui.text_field"
+local TimePicker = require "core.ui.time_picker"
 
 local gallery = {}
+-- What the gallery's Chips show as chosen.
+local chosen_days, chosen_color = {[1] = true}, "green"
 
 local Column, Row, Group, Field, Text = layout.Column, layout.Row, layout.Group, layout.Field, layout.Text
 
@@ -99,6 +104,10 @@ local function inputs_page()
         stacked = true, control = refused,
       },
       Field { title = "Disabled", stacked = true, control = TextField { text = "localhost", enabled = false } },
+      Field {
+        title = "Long text", description = "A Text Area wraps its lines and grows with its text. Enter starts a new line.",
+        stacked = true, control = TextArea { text = "Check the overnight builds.\nReport what broke.", min_lines = 3 },
+      },
     },
     Group {
       title = "Settings rows",
@@ -134,6 +143,19 @@ local function choices_page()
         },
         Checkbox { label = "Some Projects", value = "mixed" },
         Checkbox { label = "Disabled", value = true, enabled = false },
+      },
+    },
+    Group {
+      title = "Chips",
+      Column {
+        gap = 12,
+        Chips { options = { {id = 1, label = "Mo"}, {id = 2, label = "Tu"}, {id = 3, label = "We"} },
+          is_on = function(id) return chosen_days[id] == true end,
+          on_change = function(id, on) chosen_days[id] = on end },
+        Chips { options = { {id = "blue", color = style.tab_group_colors.blue},
+            {id = "green", color = style.tab_group_colors.green}, {id = "red", color = style.tab_group_colors.red} },
+          is_on = function(id) return chosen_color == id end,
+          on_change = function(id, on) chosen_color = on and id or nil end },
       },
     },
     Group {
@@ -211,6 +233,7 @@ local function pickers_page(self)
         },
       },
     },
+    Group { title = "Time picker", TimePicker { value = 14 * 60 + 30 } },
   }
 end
 

@@ -140,7 +140,7 @@ if path:match("/driver$") then
    -- Right-clicks the Project's row with the shell's routing probe message: posted Win32 input is ignored on an
    -- inactive desktop. Checks the menu's items and chooses `choice`, or nothing for "".
    local NEW_VIEWS = "New Terminal|New Pi|New Empty Text Editor|New File Tree"
-   local LOADED = NEW_VIEWS .. "|Reopen Closed Pane|-|Move to New Window|Unload|-|Copy Path|Show in File Explorer"
+   local LOADED = NEW_VIEWS .. "|New Group…|Reopen Closed Pane|-|Move to New Window|Unload|-|Copy Path|Show in File Explorer"
    local function menu(choice, items)
     local found = menus.open(window, point)
     assert(found, "A right-click on the Project's row showed no menu")

@@ -151,10 +151,8 @@ local function items(project)
     local item = {}
     for field, value in pairs(pane) do item[field] = value end
     local record = pane.terminal and records[pane.terminal.session]
-    if record then
-      shown[record.id] = true
-      if record.state == "running" then item.agent = tab.agent(record) end
-    end
+    if record then shown[record.id] = true end
+    item.agent = tab.pane_agent(item, record)
     out[#out + 1] = item
   end
   for _, terminal in ipairs(project.terminals or {}) do
