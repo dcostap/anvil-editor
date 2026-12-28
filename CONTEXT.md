@@ -680,7 +680,7 @@ An idle Terminal View can share a Pane's Navigation History with unrelated Views
 _Avoid_: Terminal panel, terminal buffer, console
 
 **Blank Pi**:
-A Pi at its prompt with no conversation. Pi gets a conversation when it runs a turn or Anvil resumes a saved one, and loses it when its process ends. A Pi that Anvil did not see start, such as on an existing host, is not blank.
+A Pi at its prompt with no conversation, or a new Pi that Anvil started and that is not ready yet. Pi gets a conversation when it runs a turn or Anvil resumes a saved one, and loses it when its process ends. A Pi that Anvil did not see start, such as on an existing host, is not blank.
 
 **Terminal Session**:
 The running shell or terminal application behind a Terminal View. It belongs to one Project at a time and can keep running while no Terminal View shows it. Moving its Pane to another Project moves the Terminal Session there.

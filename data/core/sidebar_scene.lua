@@ -64,6 +64,9 @@ function Scene.model()
       terminal_tab(3, 2, "a", "[40 s] \u{03C0} - GLP4", 30, true, 40),
       terminal_tab(4, 3, "b", POWERSHELL, 20 * MINUTE, false, 20),
       editor(5, 4, "removed.md", {missing = true, dir = "docs" .. PATHSEP}),
+      -- A Pi that Anvil just started.
+      {id = "pane-7", group = 6, name = "\u{03C0} - anvil-editor", focused = 10,
+        terminal = {session = "starting", state = "new", app = "pi", starting = true, activity = os.time()}},
     }),
     project(2, "D:/Work/Israel Mallo Mart\u{00ED}nez - ManualSistemas", "ready", 2 * 60 * 60, 2, {
       terminal("h", "\u{03C0} - Israel Mallo Mart\u{00ED}nez", 5 * MINUTE, {agent_state = "blocked",

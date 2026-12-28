@@ -34,10 +34,17 @@ test.describe("Pi controls Anvil", function()
     local runtime = require "core.control_runtime"
     local machine_server = dofile("tests/fixtures/machine_server.lua")
     local machine
+    local launches, raw_names = {}, {}
     local function wait(check, seconds)
       local deadline = system.get_time() + (seconds or 90)
       repeat
-        for _, view in ipairs(terminal.open_views()) do view:update() end
+        for _, view in ipairs(terminal.open_views()) do
+          view:update()
+          -- A Pi that Anvil starts or resumes never shows the shell or its command.
+          if view.pi_launch then launches[view.pi_launch.fresh and "new" or "resumed"] = true end
+          local name = view:get_name()
+          if not name:find("\u{03C0}", 1, true) then raw_names[#raw_names + 1] = name end
+        end
         if check() then return true end
         coroutine.yield(0.02)
       until system.get_time() > deadline
@@ -137,6 +144,10 @@ test.describe("Pi controls Anvil", function()
         return saved and saved.agent_created and saved.recovery_agent ~= original and
           saved.recovery_agent:find("\nsession=" .. conversation .. "\n", 1, true)
       end, 45), "Pi did not reopen its saved conversation: " .. tostring(restored.launch_error))
+      test.ok(wait(function() return not restored.pi_launch end, 45), "The resumed Pi stayed at Starting")
+      test.equal(restored.agent_app, "pi")
+      test.ok(launches.new and launches.resumed)
+      test.equal(table.concat(raw_names, " | "), "")
     end)
     runtime.stop()
     machine_server.stop(machine)

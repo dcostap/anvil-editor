@@ -1,5 +1,6 @@
 -- mod-version:3
 -- Integrated Windows Terminal View.
+local agent_icons = require "core.agent_icons"
 local command = require "core.command"
 local common = require "core.common"
 local config = require "core.config"
@@ -34,6 +35,9 @@ local PASTE_CONFIRM_CHARACTERS = 5000
 local LINK_TOOLTIP_DELAY = 0.4
 -- How long a reconnect lasts before the View and its Tab say so. A local attach at startup takes less.
 local RECONNECT_NOTICE_DELAY = 1
+-- Seconds that a Pi launch waits: for Pi's first status, for a command in the shell, for the title and model after
+-- the first status, and before the Pane shows a shell in which Pi has not drawn yet.
+local PI_LAUNCH_LIMIT, PI_LAUNCH_IDLE, PI_LAUNCH_SETTLE, PI_LAUNCH_COVER = 30, 5, 3, 10
 
 function M.cleanup_records(id)
   if PLATFORM ~= "Windows" then return end
@@ -407,6 +411,7 @@ function TerminalView:new(options, wait_for_pane)
     self.state, self.running, self.launch_error = "failed", false, "Saved Terminal host is unavailable"
     return
   end
+  if self.start_pi then self:begin_pi_launch() end
   -- Placement can wait for a Close decision. Cancel must not start a shell or take a prepared session.
   if wait_for_pane then self.pending_launch = options else self:start_session(options) end
 end
@@ -516,7 +521,10 @@ function TerminalView:start_session(options)
   end
   -- A View with a host runs Pi. A new shell, also one that replaces its session on this PC, starts Pi again.
   local attached = native_options.session_id or self.host_client and options.session_id
-  if self.host and not attached and not native_options.revive_session_id then self.start_pi = true end
+  if self.host and not attached and not native_options.revive_session_id then
+    self.start_pi = true
+    if not self.pi_launch then self:begin_pi_launch() end
+  end
   self.session = session
   self.existing_host = native_options.session_id ~= nil or (self:shell_machine() ~= nil and options.session_id ~= nil)
   -- A revived session keeps the activity time its host recorded.
@@ -545,7 +553,99 @@ function TerminalView:record_project_path()
   return self.project_key or project_path("project")
 end
 
+-- Anvil shows a Pi that it starts as one starting Pi until Pi is ready. The shell, the command and Pi's first
+-- reports arrive one by one, and each would change the Tab. `title` and `model` are what Pi is expected to report.
+-- `resume` keeps the restored screen in view and marks a Pi that has a conversation.
+function TerminalView:begin_pi_launch(title, model, resume)
+  title = sanitize_title(title)
+  if not title or title == "" then
+    -- Pi's own title for a new conversation.
+    local folder = (self.project_key or self.launch_options.cwd):match("[^/\\]+$")
+    title = folder and "\u{03C0} - " .. folder or "\u{03C0}"
+  end
+  local launch = {title = title, model = model, fresh = not resume, covered = not resume, began = system.get_time()}
+  self.pi_launch = launch
+  -- A launch can end without output from the shell, or while its Pane is hidden.
+  core.add_thread(function()
+    while self.pi_launch == launch do
+      self:update_pi_launch()
+      coroutine.yield(0.1)
+    end
+  end)
+  core.redraw = true
+end
+
+function TerminalView:end_pi_launch(reason)
+  if not self.pi_launch then return end
+  self.pi_launch = nil
+  core.log_quiet("Terminal session %d Pi launch ended: %s", self.log_id, reason)
+  core.redraw = true
+end
+
+-- The Pi launch that this View waits for, or nil.
+function TerminalView:launching_pi()
+  local state = self.state
+  if state == nil or state == "new" or state == "reconnecting" or state == "running" then return self.pi_launch end
+end
+
+function TerminalView:uncover_pi_launch()
+  if not self.pi_launch or not self.pi_launch.covered then return end
+  self.pi_launch.covered = false
+  core.redraw = true
+end
+
+function TerminalView:update_pi_launch()
+  if not self.pi_launch then return end
+  local launch, now = self:launching_pi(), system.get_time()
+  if not launch then return self:end_pi_launch(self.state) end
+  if self.state ~= "running" then return end
+  launch.running = launch.running or now
+  -- The ownership check decides first whether Pi resumes here.
+  local waiting = self.agent_resume_command or self.agent_resume_session
+  if self.agent_app == "pi" and self.agent_state and (self.busy == true or not waiting) then
+    -- Pi can ask a question before it starts, such as whether to trust the Project.
+    launch.blocked = self.agent_state == "blocked"
+    if launch.blocked then
+      launch.running, launch.reported = now, nil
+      return self:uncover_pi_launch()
+    end
+    launch.reported = launch.reported or now
+    local title = self.snapshot and self.snapshot.title or ""
+    -- Without Anvil's Pi extension no model arrives, and an extension can set any title.
+    if self.agent_model and title:find("\u{03C0}", 1, true) or now - launch.reported >= PI_LAUNCH_SETTLE then
+      return self:end_pi_launch("ready")
+    end
+  end
+  launch.idle = self.busy == false and not waiting and not launch.reported and (launch.idle or now) or nil
+  if launch.idle and now - launch.idle >= PI_LAUNCH_IDLE then return self:end_pi_launch("the shell is idle") end
+  if now - launch.running >= PI_LAUNCH_LIMIT then return self:end_pi_launch("Pi reported no status") end
+  -- Pi hides the terminal cursor when it draws. It sets its title later.
+  local cursor = self.snapshot and self.snapshot.cursor
+  if (self.busy or launch.reported) and cursor and cursor.visible == false
+      or now - launch.running >= PI_LAUNCH_COVER then
+    self:uncover_pi_launch()
+  end
+end
+
+-- Covers the shell with Pi's mark, which fades in and pulses slowly. A Pi that starts at once shows no mark.
+function TerminalView:draw_pi_launch(launch)
+  local opacity = 0.7
+  if config.transitions then
+    local age = system.get_time() - launch.began - 0.15
+    if age <= 0 then return end
+    opacity = math.min(1, age / 0.25) * (0.55 + 0.15 * math.cos(age * math.pi * 2 / 1.8))
+  end
+  local size = math.floor(math.min(48 * SCALE, self.size.x / 3, self.size.y / 3))
+  if size < 1 then return end
+  renderer.push_transform(0, 0, 1, opacity)
+  agent_icons.draw_mark("pi", self.position.x + (self.size.x - size) / 2,
+    self.position.y + (self.size.y - size) / 2, size)
+  renderer.pop_transform()
+end
+
 local function terminal_title(self)
+  local launch = self:launching_pi()
+  if launch then return launch.title end
   local title = self.deferred_title or sanitize_title(self.snapshot and self.snapshot.title)
   if self.state == "failed" then
     return title and title ~= "" and string.format("%s (failed)", title)
@@ -827,14 +927,20 @@ end
 -- saved one, and loses it when its process ends. Anvil cannot see what a Pi on an existing host did before, so that Pi
 -- counts as one with a conversation until it ends.
 function TerminalView:has_blank_pi()
+  local launch = self:launching_pi()
+  if launch then return launch.fresh end
   return self.agent_app == "pi" and self.agent_state == "idle"
     and (self.pi_conversation == false or self.pi_conversation == nil and not self.existing_host)
 end
 
 -- A busy Terminal keeps its Pane; a blank Pi does not. An existing host can run a command, such as Pi, before its
--- first busy report, so until then it counts as busy, as for a close.
+-- first busy report, so until then it counts as busy, as for a close. Another new Pi is a second Pi, not a
+-- replacement, so it never takes the Pane of a blank Pi.
 function TerminalView:can_open_view(view)
-  local busy = self.busy == true and not self:has_blank_pi() or self.busy == nil and self.existing_host
+  local blank = self:has_blank_pi()
+  if blank and view.pi_launch then return false end
+  local busy = (self.busy == true or self:launching_pi() ~= nil) and not blank
+    or self.busy == nil and self.existing_host
   return not busy or view.terminal_capture_owner == self.terminal_capture_owner
 end
 
@@ -902,7 +1008,7 @@ function TerminalView.from_state(state, snooze_until, source, shared_id)
 end
 
 function TerminalView:defer_session(record)
-  self.state, self.running = "deferred", false
+  self.state, self.running, self.pi_launch = "deferred", false, nil
   self.activity = tonumber(record.activity)
   self.deferred_title = sanitize_title(record.title)
   -- The Tab keeps the ended agent's icon and result.
@@ -1096,7 +1202,14 @@ function TerminalView:restore_interrupted_command(record)
   self.interrupted_input = record.interrupted_input or ""
   self.agent_resume_command, self.agent_resume_session = agent_resume_report(record)
   -- A View whose host is this PC runs Pi. Without a conversation to resume, it starts a new Pi.
-  if self.host and not self.agent_resume_command then self.start_pi, self.interrupted_input = true, nil end
+  if self.host and not self.agent_resume_command then
+    self.start_pi, self.interrupted_input = true, nil
+    self:begin_pi_launch()
+  elseif self.agent_resume_command then
+    -- A Pi that worked when it ended can leave a spinner frame in its title.
+    local title = type(record.title) == "string" and record.title:gsub("^\xE2\xA0[\x80-\xBF]%s*", "") or nil
+    self:begin_pi_launch(title, record.agent_model, true)
+  end
 end
 
 -- Resuming an Agent Session runs nothing new: the agent waits for its next prompt.
@@ -1114,6 +1227,7 @@ function TerminalView:return_interrupted_command()
     local function failed(reason)
       session:defer_agent()
       self.agent_resume_session = nil
+      self:end_pi_launch("resume failed")
       core.error("Terminal Session %s could not resume Pi: %s. Kept the saved conversation.", self.session_id, reason)
     end
     local check
@@ -1146,6 +1260,7 @@ function TerminalView:return_interrupted_command()
         if not session:resume_agent() then return failed("Could not notify the shell") end
         core.log_quiet("Terminal Session %s did not resume its Pi session: Terminal Session %s has it open",
           self.session_id, result.owner)
+        self:end_pi_launch("another Terminal has the conversation")
         return retry()
       end
       -- A new Pi has no file until its first reply. Never replay the original arguments:
@@ -1231,7 +1346,7 @@ function TerminalView:restart()
   self:adopt_session(replacement)
   if previous then previous:close() end
   -- A View whose host is this PC runs Pi in its new shell.
-  if self.host then self.start_pi = true end
+  if self.host then self.start_pi = true; self:begin_pi_launch() end
   core.log_quiet("Terminal session %d restarted", self.log_id)
   return true
 end
@@ -1449,6 +1564,7 @@ function TerminalView:service_session(include_rows)
     end
     if include_rows then core.redraw = true end
   end
+  self:update_pi_launch()
   if self.state == "exited" and not system.is_session_ending() then
     local pane = panes.pane_for_view(self)
     if pane then
@@ -1607,6 +1723,7 @@ function TerminalView:update()
 
   self:service_session(true)
   if not self.session then return end
+  if self.pi_launch and self.pi_launch.covered and config.transitions then core.redraw = true end
 
   update_link_tooltip(self)
 
@@ -1913,6 +2030,12 @@ function TerminalView:draw()
   local snapshot = self.snapshot
   local background = rgb(self, snapshot and snapshot.background, style.background)
   self:draw_background(background)
+  local launch = self:launching_pi()
+  if launch and launch.covered then
+    self:draw_pi_launch(launch)
+    perf_scope_end(draw_scope)
+    return
+  end
   if not snapshot then
     if self.state == "failed" then
       local x = self.position.x + PADDING
@@ -2111,6 +2234,7 @@ end
 
 function TerminalView:on_text_input(text)
   if not self.session or self.running == false then return false end
+  self:uncover_pi_launch()
   self.activity = os.time()
   self.composition = nil
   core.blink_reset()
@@ -2137,6 +2261,7 @@ function TerminalView:on_text_input(text)
 end
 
 function TerminalView:on_ime_text_editing(text, start, length)
+  self:uncover_pi_launch()
   self.text_owner = nil
   if not text or text == "" then
     self.composition = nil
@@ -2167,7 +2292,7 @@ function TerminalView:paste(text, confirmed)
   end
 
   local ok, reason = self.session:paste(text, true)
-  if ok then self:mark_input_used(); return true end
+  if ok then self:mark_input_used(); self:uncover_pi_launch(); return true end
   if reason == "queue_full" then
     core.error("The terminal input queue is full. Try the paste again.")
   end
@@ -2333,7 +2458,7 @@ function TerminalView:on_key_pressed(key, event)
   end
   local encoded, reason = self.session:key(key, modifiers, action, event)
   encoded = encoded == true
-  if encoded then self:mark_input_used() end
+  if encoded then self:mark_input_used(); self:uncover_pi_launch() end
   if reason == "queue_full" then
     core.log_quiet("Terminal session %d input queue is full", self.log_id)
   end
@@ -3003,6 +3128,7 @@ function TerminalView:on_mouse_pressed(button, x, y, clicks)
     return true
   end
   if not self.session then return false end
+  self:uncover_pi_launch()
   if self.find:on_mouse_pressed(button, x, y, clicks) then return true end
   local scrollbar = self.v_scrollbar:on_mouse_pressed(button, x, y, clicks)
   if scrollbar then
@@ -3243,7 +3369,9 @@ function TerminalView:can_close(approve, caller)
   local status = self:close_status()
   -- The control server supplies this identity, not the tool's arguments. Approve only this session's busy check.
   local self_close = caller ~= nil and caller ~= "local" and caller == self.session_id
-  local needs_end = needs_close_confirmation(status, self_close)
+  -- A new Pi that still starts has no conversation to lose.
+  local launch = self:launching_pi()
+  local needs_end = not (launch and launch.fresh) and needs_close_confirmation(status, self_close)
   if needs_end and status.kind == "running" and (status.views or status.clients or 0) > 1 then
     self.detach_on_close = self.session
   end
@@ -3401,6 +3529,7 @@ function TerminalView:unload_stopped_pi(status)
 end
 
 function TerminalView:on_close(reopen)
+  self.pi_launch = nil
   require("core.control_runtime").release(self)
   -- Approval to leave a shared shell is not approval to end it if the count changes.
   if self.session and self.detach_on_close == self.session then self:detach_session() end
