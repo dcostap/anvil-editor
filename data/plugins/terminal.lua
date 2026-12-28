@@ -425,7 +425,8 @@ end
 
 function TerminalView:start_session(options)
   self.host_client = self.host and not fs.machine and host_client(self.host) or nil
-  self.state = "new"
+  -- A new session counts its attachments from the start.
+  self.state, self.attach_count = "new", nil
   core.log_quiet("Terminal session %d start requested: shell=%s cwd=%s",
     self.log_id, self.launch_options.shell ~= "" and "custom" or "default",
     self.launch_options.cwd)
