@@ -25,4 +25,6 @@ bool anvil_terminal_snapshot_decode(const uint8_t *bytes, size_t length, Ghostty
 bool anvil_terminal_disk_snapshot_prepare(uint8_t **bytes, size_t *length, GhosttyTerminal *decoded);
 /* The plain text of the screen and its scrollback, one line for each row. Free the text with free(). */
 bool anvil_terminal_model_text(GhosttyTerminal model, uint8_t **text, size_t *length);
+/* The same text from screen row `first_row` on, with each wrapped line joined again. */
+bool anvil_terminal_model_lines(GhosttyTerminal model, size_t first_row, uint8_t **text, size_t *length);
 #endif

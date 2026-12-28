@@ -17,6 +17,8 @@ The extension also draws the agent tools for the user. The call row shows the Ag
 
 Right-click a running Pi's Tab and choose **Copy Agent Address**. This works in the Project Sidebar and Title Bar. It copies JSON with `"type":"anvil-agent-address"` and the `project`, `pane`, `terminal`, and `name` fields. The `type` field identifies the address as Anvil data. It is not a tool argument. The address contains no navigation number or credentials. The `project` field is always a Machine key, also for a Project on this PC: Anvil adds this PC's own Machine ID. Thus a paired device sends the request to the PC that owns the Terminal. A Pi that runs on one Machine for a Project of another Machine has a nested key: `anvil-machine://<host>/anvil-machine://<Project's Machine>/<folder>`. The request goes to the host with the inner key. Paste the address into another agent's conversation to identify the target.
 
+A running Terminal without Pi has **Copy Terminal Address** in the same menus. It copies `"type":"anvil-terminal-address"` with `project`, `pane`, `terminal` and `title`. Paste it into an agent's conversation, and the agent can read that Terminal and run commands there. See [Work in a Terminal](#work-in-a-terminal).
+
 Anvil derives each Agent Name, such as `brave-otter`, from the Terminal ID. The name stays the same across revival, Project moves, and Machines. It does not change the Terminal's title or Tab label. `workspace_state` and `agent_read` report it as `agent_name` and `name`. Pi's instructions tell Pi its own name. Two Terminal Sessions can have the same name. Tools take the Terminal ID, not the name.
 
 If Pi supports `setFooterLabel`, Anvil shows the Agent Name at the right of Pi's first footer line. It appears after the conversation's first successful Anvil MCP tool call. Connecting or listing tools does not count. A new or forked conversation starts without the label.
@@ -161,7 +163,7 @@ An active turn can answer a steering request without ending its other work. If t
 | `diff_open` | Open a Git diff in a new Pane or split, with Diff Notes on its lines. |
 | `code_open` | Open a Code Tour of editable file ranges, with optional notes. |
 | `terminal_start` | Open a shell, optionally with a structured executable and argument list. |
-| `terminal` | Read terminal text, send literal input, revive a saved session, or close a Terminal View. |
+| `terminal` | Read and filter terminal text, run a command, wait for output, send literal input, revive a saved session, or close a Terminal View. |
 | `pi_start` | Start an independent interactive Pi with explicit model choices. |
 | `operation_read` | Read launch or diff progress and readiness. |
 | `agent_send` | Steer active work or start a turn when idle. Message an External Agent. |
@@ -202,6 +204,35 @@ For `terminal_start`, readiness describes the shell, not the optional program. R
 
 Use `terminal` with `action: "revive"`, the Terminal ID and a `request_id` to resume a saved Terminal Session without selecting it. Check `operation_read` for shell readiness. The ID stays the same. A closed Pane must be reopened on the desktop.
 
+## Work in a Terminal
+
+The `terminal` tool works with any Terminal of a loaded Project, also one that the user opened. The user sees all input. An agent should start its own Terminal for work that would disturb the user's.
+
+| Action | Operation |
+| --- | --- |
+| `read` | Return text of the screen and its complete scrollback, newest first. |
+| `run` | Type one command line at the shell's prompt. Return its output and exit code. |
+| `wait` | Return when no command runs, new text contains `query`, or output is quiet for `quiet_ms`. |
+| `input` | Send literal text, such as an answer, a carriage return or Ctrl+C. |
+
+A result is one line of facts, then the text without JSON escapes:
+
+```text
+status=idle exit_code=7 older=true before=c81 after=c82
+```
+
+`before` and `after` are cursors. Pass `before` to read older text, or `after` to read only newer text. A cursor stays on its line when output removes old rows or a resize wraps the text again. A line that was the newest one repeats only if it changed. `lost=true` means that the scrollback no longer has the text at `after`. Anvil keeps the 64 newest cursors of a Terminal View; an older one fails with an error.
+
+`query` keeps only the lines that contain its literal text and ignores ASCII case. `context` adds lines around each match, and `--` separates the groups. `matches` counts all matches, also those that did not fit. `from_start` reads the oldest text first. `max_chars` limits the text in bytes: 12,000 by default, 32,000 at most. Wrapped lines are joined. A line longer than the limit is cut and names the missing bytes.
+
+`run` needs the PowerShell integration, which reports each command and its exit code. It refuses a prompt with unsent text, so an agent never sends the user's draft. It also refuses a running command and a shell without the integration, such as cmd.exe. There, use `input` with a carriage return, then `wait` with the returned `after`. `status=not_started` means that the shell did not run the line, for example because a bracket is open. A command enters the shell's history like any other.
+
+`run` and `wait` hold the request for `timeout_ms`, at most and by default 30 seconds. `timed_out=true` does not stop the command. Call `wait` with the new `after` to continue. A retry of `run` with the same `request_id` returns the same command's result and types nothing.
+
+`wait` with `query` also ends when the command ends without a match, so a failed build does not use the whole timeout.
+
+`src/terminal_page.c` selects the lines and `core.control_terminal` owns the actions. Run `anvil:terminal-page`, `ui/control_terminal.lua` and `ui/control_transport.lua` after changes.
+
 ## Identity and limits
 
 Targets include a Terminal Session ID and a Pi conversation `instance`. A replacement conversation has a new instance. Requests for an old instance fail instead of reaching another conversation. A request without an instance uses the current conversation.
@@ -210,7 +241,7 @@ Retry receipts belong to the process that runs the operation: the Machine server
 
 Pi persists accepted task receipts in its session. Neither the conversation nor the control server has a lifetime request quota. Reload does not replay accepted tasks. An interrupted run remains interrupted. Discovery reconnects when Anvil restarts while Terminal hosts keep running.
 
-Only pending commands count against the command queue. If the queue is full, wait for Pi to receive the pending commands before sending more. A Pi that stayed open during an editor update may still run an older extension. If it reports a capacity error, use `/reload` in that Pi when idle, or restart Pi and resume the same session. Use `agent_read` to get its new instance before sending again. Terminal reads contain at most 32 KB. Task answers contain at most 8 KB; use `agent_transcript` to read longer answers.
+Only pending commands count against the command queue. If the queue is full, wait for Pi to receive the pending commands before sending more. A Pi that stayed open during an editor update may still run an older extension. If it reports a capacity error, use `/reload` in that Pi when idle, or restart Pi and resume the same session. Use `agent_read` to get its new instance before sending again. Task answers contain at most 8 KB; use `agent_transcript` to read longer answers.
 
 Only loaded Projects accept operations. Use `project` to load one. Cross-Project calls do not load or select Projects. Discovery is limited to the same executable and user folder. A Project that ends without its normal exit, such as in a crash or a Windows shutdown, leaves its discovery file. Discovery uses a file only while a process with its `pid` and `created` time runs, because Windows reuses process IDs. It deletes the file of an ended process, and the Terminal discovery files that name its endpoint.
 

@@ -21,6 +21,7 @@
 #include "../renderer.h"
 #include "../terminal_contrast.h"
 #include "../terminal_model.h"
+#include "../terminal_page.h"
 #include "../memory_stats.h"
 #include "../terminal_host.h"
 #include "../process_identity.h"
@@ -38,6 +39,8 @@
 #define TERMINAL_OUTPUT_EVENT "terminaloutput"
 #define TERMINAL_FIND_MATCH_LIMIT 10000u
 #define TERMINAL_FIND_SLICE_MS 4
+/* Each page of an agent's read makes two cursors. */
+#define TERMINAL_MARK_LIMIT 64u
 
 typedef enum {
   TERMINAL_STATE_NEW,
@@ -56,6 +59,14 @@ typedef struct {
   uint16_t col1;
   uint16_t col2;
 } TerminalFindMatch;
+/* A cursor on one line. `delivered` with `hash` tells that a reader has that text of the line. */
+typedef struct {
+  GhosttyTrackedGridRef ref;
+  uint32_t id;
+  bool delivered;
+  uint64_t hash;
+  GhosttyTerminalScreen screen;
+} TerminalMark;
 typedef struct {
   AnvilIPCPipe pipe;
   HANDLE process;
@@ -198,6 +209,12 @@ typedef struct {
   uint32_t find_scan_anchor_row;
   GhosttyTrackedGridRef find_result_anchor;
   uint32_t find_result_anchor_row;
+  TerminalMark marks[TERMINAL_MARK_LIMIT];
+  size_t mark_next;
+  /* Shell integration events in the output that this Client parsed. */
+  uint64_t commands_started, commands_finished;
+  int32_t command_exit;
+  bool command_exit_known, command_running;
 } TerminalSession;
 
 struct TerminalColors {
@@ -303,6 +320,7 @@ static void set_terminal_state(TerminalSession *session, TerminalState state) {
 }
 
 static void reset_find(TerminalSession *session);
+static void free_marks(TerminalSession *session);
 
 static bool terminal_is_live(const TerminalSession *session) {
   return session && session->state == TERMINAL_STATE_RUNNING;
@@ -704,6 +722,25 @@ static void terminal_bell(GhosttyTerminal terminal, void *userdata) {
   (void)terminal;
   TerminalSession *session = (TerminalSession *)userdata;
   session->bell_count++;
+}
+
+static void terminal_semantic_prompt(
+  GhosttyTerminal terminal, void *userdata, const GhosttyTerminalSemanticPrompt *event
+) {
+  (void)terminal;
+  TerminalSession *session = (TerminalSession *)userdata;
+  if (event->kind == GHOSTTY_SEMANTIC_PROMPT_OUTPUT_START) {
+    session->commands_started++;
+    session->command_running = true;
+    session->command_exit_known = false;
+  } else if (event->kind == GHOSTTY_SEMANTIC_PROMPT_COMMAND_END) {
+    session->commands_finished++;
+    session->command_running = false;
+    session->command_exit = event->exit_code;
+    session->command_exit_known = event->has_exit_code;
+  } else if (event->kind == GHOSTTY_SEMANTIC_PROMPT_PROMPT_START) {
+    session->command_running = false;
+  }
 }
 
 static GhosttyClipboardWriteResult terminal_clipboard_write(
@@ -1246,6 +1283,7 @@ static void close_session(TerminalSession *session) {
     session->snapshot_text_capacity = 0;
   }
   reset_find(session);
+  free_marks(session);
   if (session->find_query) {
     HeapFree(GetProcessHeap(), 0, session->find_query);
     session->find_query = NULL;
@@ -1408,9 +1446,14 @@ static bool configure_terminal_model(TerminalSession *session, const TerminalCol
     session->terminal, GHOSTTY_TERMINAL_OPT_DESKTOP_NOTIFICATION,
     (const void *)terminal_desktop_notification
   );
+  ghostty_terminal_set(
+    session->terminal, GHOSTTY_TERMINAL_OPT_SEMANTIC_PROMPT, (const void *)terminal_semantic_prompt
+  );
   if (!set_terminal_colors(session, colors)) return false;
   session->render_pending = false;
   session->cursor_visible_published = false;
+  /* The command can have ended while no Client was attached. The host's busy state still tells. */
+  session->command_running = false;
   return ghostty_render_state_update(session->render_state, session->terminal) == GHOSTTY_SUCCESS;
 }
 
@@ -3383,6 +3426,193 @@ static int f_terminal_plain_text(lua_State *L) {
   return 1;
 }
 
+/* Cursors for reading the text of a Terminal in parts. A cursor names a line, not a row number, so it stays on its
+ * line when output prunes old rows or a resize wraps the text again. */
+static void free_marks(TerminalSession *session) {
+  for (size_t i = 0; i < TERMINAL_MARK_LIMIT; i++) {
+    if (session->marks[i].ref) ghostty_tracked_grid_ref_free(session->marks[i].ref);
+    session->marks[i] = (TerminalMark){0};
+  }
+}
+
+static bool active_screen(TerminalSession *session, GhosttyTerminalScreen *screen) {
+  return ghostty_terminal_get(session->terminal, GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN, screen) == GHOSTTY_SUCCESS;
+}
+
+/* True when `row` ends inside a line that continues on the next row. */
+static bool row_wraps(TerminalSession *session, size_t row) {
+  GhosttyPoint point = { .tag = GHOSTTY_POINT_TAG_SCREEN, .value = { .coordinate = { .x = 0, .y = (uint32_t)row } } };
+  GhosttyGridRef ref = {0};
+  GhosttyRow value = 0;
+  bool wraps = false;
+  return ghostty_terminal_grid_ref(session->terminal, point, &ref) == GHOSTTY_SUCCESS &&
+    ghostty_grid_ref_row(&ref, &value) == GHOSTTY_SUCCESS &&
+    ghostty_row_get(value, GHOSTTY_ROW_DATA_WRAP, &wraps) == GHOSTTY_SUCCESS && wraps;
+}
+
+static TerminalMark *find_mark(TerminalSession *session, lua_Integer id) {
+  for (size_t i = 0; i < TERMINAL_MARK_LIMIT; i++) {
+    if (session->marks[i].ref && (lua_Integer)session->marks[i].id == id) return &session->marks[i];
+  }
+  return NULL;
+}
+
+/* The first row of the marked line, or false when its text is gone or on the other screen. */
+static bool mark_row(TerminalSession *session, const TerminalMark *mark, size_t *row) {
+  GhosttyTerminalScreen screen;
+  GhosttyPointCoordinate point = {0};
+  if (!active_screen(session, &screen) || screen != mark->screen ||
+      ghostty_tracked_grid_ref_point(mark->ref, GHOSTTY_POINT_TAG_SCREEN, &point) != GHOSTTY_SUCCESS) return false;
+  *row = point.y;
+  while (*row && row_wraps(session, *row - 1)) (*row)--;
+  return true;
+}
+
+/* Pushes the ID of a new cursor at `row`, or nil. The oldest cursor makes room. */
+static void push_mark(lua_State *L, TerminalSession *session, size_t row, bool delivered, uint64_t hash) {
+  static uint32_t next_id;
+  /* An ID from an earlier process must not name another line in this one. */
+  if (!next_id) next_id = GetTickCount() | 1u;
+  GhosttyPoint point = { .tag = GHOSTTY_POINT_TAG_SCREEN, .value = { .coordinate = { .x = 0, .y = (uint32_t)row } } };
+  TerminalMark mark = { .id = next_id, .delivered = delivered, .hash = hash };
+  if (!active_screen(session, &mark.screen) ||
+      ghostty_terminal_grid_ref_track(session->terminal, point, &mark.ref) != GHOSTTY_SUCCESS) {
+    lua_pushnil(L);
+    return;
+  }
+  TerminalMark *slot = &session->marks[session->mark_next++ % TERMINAL_MARK_LIMIT];
+  if (slot->ref) ghostty_tracked_grid_ref_free(slot->ref);
+  *slot = mark;
+  next_id++;
+  lua_pushinteger(L, mark.id);
+}
+
+static lua_Integer integer_option(lua_State *L, const char *name, lua_Integer fallback) {
+  lua_getfield(L, 2, name);
+  lua_Integer value = luaL_optinteger(L, -1, fallback);
+  lua_pop(L, 1);
+  return value;
+}
+
+/* Reads a part of the screen and its scrollback, with wrapped lines joined.
+ * Options: `after` and `before` (cursors), `query`, `context`, `max_bytes` (0 only counts matches), `from_start`.
+ * Returns {text, first, last, matches, older, newer, lost}. `first` and `last` are cursors for the next pages.
+ * `lost` tells that the text at `after` is gone, so the page starts at the oldest text.
+ * A line that was the newest one at the `after` cursor repeats only if it changed. Returns nil and an error for an
+ * unknown cursor. */
+static int f_terminal_page(lua_State *L) {
+  TerminalSession *session = check_session(L, 1);
+  luaL_checktype(L, 2, LUA_TTABLE);
+  lua_Integer after = integer_option(L, "after", 0), before = integer_option(L, "before", 0);
+  AnvilTerminalPageOptions options = {
+    .context = (size_t)integer_option(L, "context", 0),
+    .max_bytes = (size_t)integer_option(L, "max_bytes", 0),
+    .from_start = table_bool(L, 2, "from_start"),
+  };
+  lua_getfield(L, 2, "query"); /* Stays on the stack while the page uses it. */
+  options.query = luaL_optlstring(L, -1, NULL, &options.query_length);
+  if (!terminal_model_available(session)) return push_capture_error(L, "Terminal session is closed");
+
+  size_t total_rows = 0, base = 0, end_row = 0;
+  if (ghostty_terminal_get(session->terminal, GHOSTTY_TERMINAL_DATA_TOTAL_ROWS, &total_rows) != GHOSTTY_SUCCESS ||
+      !total_rows) return push_capture_error(L, "Could not read the terminal text");
+  TerminalMark *start = after ? find_mark(session, after) : NULL;
+  TerminalMark *end = before ? find_mark(session, before) : NULL;
+  if ((after && !start) || (before && !end)) {
+    return push_capture_error(L, "This cursor has expired. Read again without it.");
+  }
+  bool lost = start && !mark_row(session, start, &base);
+  if (lost) { start = NULL; base = 0; }
+  if (end && !mark_row(session, end, &end_row)) {
+    return push_capture_error(L, "The text before this cursor is gone. Read again without it.");
+  }
+
+  uint8_t *text = NULL;
+  size_t length = 0;
+  AnvilTextLines lines = {0};
+  AnvilTerminalPage page = {0};
+  size_t *rows = malloc((total_rows - base) * sizeof(*rows));
+  bool ok = rows && anvil_terminal_model_lines(session->terminal, base, &text, &length) &&
+    anvil_text_lines_init(&lines, (const char *)text, length);
+  if (ok) {
+    /* Each line starts after a row that does not wrap. */
+    size_t count = 0;
+    for (size_t row = base; row < total_rows && count < lines.count; row++) {
+      if (row == base || !row_wraps(session, row - 1)) rows[count++] = row;
+    }
+    if (lines.count > count) lines.count = count;
+    options.first = start && start->delivered && start->hash == anvil_text_line_hash(&lines, 0) ? 1 : 0;
+    options.last = lines.count;
+    if (end) {
+      size_t line = 0;
+      while (line < lines.count && rows[line] < end_row) line++;
+      options.last = line + (end->delivered && line < lines.count);
+      if (end_row < base) options.last = 0;
+    }
+    ok = anvil_terminal_page(&lines, &options, &page);
+  }
+  if (!ok) {
+    free(rows); free(text); anvil_text_lines_free(&lines);
+    return push_capture_error(L, "Could not read the terminal text");
+  }
+
+  lua_createtable(L, 0, 7);
+  set_integer_field(L, "matches", (lua_Integer)page.matches);
+  if (options.max_bytes) {
+    lua_pushlstring(L, page.text ? page.text : "", page.length);
+    lua_setfield(L, -2, "text");
+    size_t newest = lines.count - 1;
+    size_t first = page.first < newest ? page.first : newest;
+    push_mark(L, session, rows[first], page.first > newest, anvil_text_line_hash(&lines, first));
+    lua_setfield(L, -2, "first");
+    size_t last = page.last < newest ? page.last : newest;
+    push_mark(L, session, rows[last], page.last > newest, anvil_text_line_hash(&lines, last));
+    lua_setfield(L, -2, "last");
+    /* A filter that scanned to an end found everything there. */
+    bool filtered = options.query_length > 0;
+    set_boolean_field(L, "older", options.from_start || !page.stopped
+      ? !filtered && (base > 0 || page.first > 0) : true);
+    set_boolean_field(L, "newer", (options.from_start && page.stopped) || options.last < lines.count);
+  }
+  if (lost) set_boolean_field(L, "lost", true);
+  free(page.text); free(rows); free(text); anvil_text_lines_free(&lines);
+  return 1;
+}
+
+/* What the shell reported about its commands with OSC 133, in order with its output:
+ * {started, finished, running, exit_code, prompt}. The counters count reports since this Client attached. `prompt` is "empty"
+ * when the cursor is at a prompt without typed text, "typed" when text waits there, else nil. */
+static int f_terminal_command(lua_State *L) {
+  TerminalSession *session = check_session(L, 1);
+  lua_createtable(L, 0, 4);
+  set_integer_field(L, "started", (lua_Integer)session->commands_started);
+  set_integer_field(L, "finished", (lua_Integer)session->commands_finished);
+  set_boolean_field(L, "running", session->command_running);
+  if (session->command_exit_known) set_integer_field(L, "exit_code", session->command_exit);
+  uint16_t cursor_x = 0, cursor_y = 0;
+  if (session->command_running || !terminal_model_available(session) ||
+      ghostty_terminal_get(session->terminal, GHOSTTY_TERMINAL_DATA_CURSOR_X, &cursor_x) != GHOSTTY_SUCCESS ||
+      ghostty_terminal_get(session->terminal, GHOSTTY_TERMINAL_DATA_CURSOR_Y, &cursor_y) != GHOSTTY_SUCCESS) return 1;
+  bool prompt = false, typed = false;
+  /* A shell can draw a suggestion after the cursor. It is not typed text. */
+  for (uint16_t col = 0; col < cursor_x; col++) {
+    GhosttyPoint point = { .tag = GHOSTTY_POINT_TAG_ACTIVE, .value = { .coordinate = { .x = col, .y = cursor_y } } };
+    GhosttyGridRef ref = {0};
+    GhosttyCell cell = 0;
+    GhosttyCellSemanticContent content = GHOSTTY_CELL_SEMANTIC_OUTPUT;
+    if (ghostty_terminal_grid_ref(session->terminal, point, &ref) != GHOSTTY_SUCCESS ||
+        ghostty_grid_ref_cell(&ref, &cell) != GHOSTTY_SUCCESS ||
+        ghostty_cell_get(cell, GHOSTTY_CELL_DATA_SEMANTIC_CONTENT, &content) != GHOSTTY_SUCCESS) continue;
+    if (content == GHOSTTY_CELL_SEMANTIC_PROMPT) prompt = true;
+    if (content == GHOSTTY_CELL_SEMANTIC_INPUT) typed = true;
+  }
+  if (prompt || typed) {
+    lua_pushstring(L, typed ? "typed" : "empty");
+    lua_setfield(L, -2, "prompt");
+  }
+  return 1;
+}
+
 static size_t append_utf8(uint8_t *buffer, size_t capacity, size_t length, uint32_t codepoint) {
   if (codepoint <= 0x7f && length + 1 <= capacity) buffer[length++] = (uint8_t)codepoint;
   else if (codepoint <= 0x7ff && length + 2 <= capacity) {
@@ -4515,6 +4745,8 @@ static const luaL_Reg terminal_methods[] = {
   { "selected_text", f_terminal_selected_text },
   { "text_capture", f_terminal_text_capture },
   { "plain_text", f_terminal_plain_text },
+  { "page", f_terminal_page },
+  { "command", f_terminal_command },
   { "find", f_terminal_find },
   { "row_text", f_terminal_row_text },
   { "mouse", f_terminal_mouse },

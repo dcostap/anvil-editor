@@ -289,8 +289,8 @@ end, {
   ["sidebar:open_project_window"] = function(view, project) view.action("open_window", project.row_id) end,
   ["sidebar:unload_project"] = function(view, project) view.action("unload", project.row_id) end,
   ["sidebar:copy_project_path"] = function(view, project) view.action("copy_path", project.row_id) end,
-  ["sidebar:copy_agent_address"] = function(_, path, pane, session, host)
-    require("core.agent_address")(path, pane, session, host)
+  ["sidebar:copy_agent_address"] = function(_, path, pane, session, host, title)
+    require("core.agent_address")(path, pane, session, host, title)
   end,
   ["sidebar:show_project_in_folder"] = function(view, project) view.action("show_in_folder", project.row_id) end,
 })
@@ -302,15 +302,17 @@ local function unloadable(project, item)
 end
 
 -- Project menu items can open Views or act on the Project. Scratch has no folder or Window actions.
--- A Tab has Duplicate and Close. A Terminal Tab also has Snooze times and Unload. A running Pi Tab has Copy Agent Address.
+-- A Tab has Duplicate and Close. A Terminal Tab also has Snooze times and Unload. A running one has Copy Agent Address for Pi, else Copy Terminal Address.
 function SidebarView:context_menu(row)
   if row.kind == "tab" then
     local path, pane, items = row.project.path, row.tab.id, {}
     if row.tab.terminal then
       local target = {session = row.tab.terminal.session, pane = pane, path = path}
-      if row.tab.terminal.state == "running" and row.tab.terminal.app == "pi" and target.session then
-        items[#items + 1] = {label = "Copy Agent Address", icon = icons.path, command = "sidebar:copy_agent_address",
-          args = {self, path, pane, target.session, row.tab.terminal.host}}
+      if row.tab.terminal.state == "running" and target.session then
+        local pi = row.tab.terminal.app == "pi"
+        items[#items + 1] = {label = pi and "Copy Agent Address" or "Copy Terminal Address", icon = icons.path,
+          command = "sidebar:copy_agent_address",
+          args = {self, path, pane, target.session, row.tab.terminal.host, not pi and row.tab.name or nil}}
       end
       -- An agent's question needs an answer, not a look.
       if row.attention and row.attention ~= "blocked" then

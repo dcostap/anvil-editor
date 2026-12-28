@@ -329,8 +329,14 @@ test.describe("Global title bar Pane entries", function()
       test.same(require("core.json").decode(copied),
         {type="anvil-agent-address",project=core.root_project().path,pane=one.id,terminal="pi-terminal",
           name=require("core.agent_name").for_terminal("pi-terminal")})
+      test.not_ok(command.is_valid("pane:copy_terminal_address"), "A Pi offers two addresses")
+      context_menu.close()
       view.agent_app = nil
       test.not_ok(command.is_valid("pane:copy_agent_address"), "A shell offers an agent address")
+      title:on_mouse_pressed("right", entry.x + 2, entry.y + 2, 1)
+      test.ok(context_menu.choose("Copy Terminal Address"), "Shell Tab has no copy action")
+      test.same(require("core.json").decode(copied), {type="anvil-terminal-address",project=core.root_project().path,
+        pane=one.id,terminal="pi-terminal",title="Pi"})
       view.agent_app, view.state = "pi", "ended"
       test.not_ok(command.is_valid("pane:copy_agent_address"), "An ended Pi offers an agent address")
     end)

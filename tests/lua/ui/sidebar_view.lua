@@ -260,7 +260,13 @@ test.describe("Sidebar list actions", function()
       for _, id in ipairs({"shell-pane", "ended-pane", "file-pane"}) do
         local _, row = row_index(view, function(row) return row.kind == "tab" and row.tab.id == id end)
         test.not_ok(menu_labels(view:context_menu(row)):find("Copy Agent Address", 1, true))
+        test.equal(menu_labels(view:context_menu(row)):find("Copy Terminal Address", 1, true) ~= nil, id == "shell-pane")
       end
+      local _, shell = row_index(view, function(row) return row.kind == "tab" and row.tab.id == "shell-pane" end)
+      choose(view:context_menu(shell), "Copy Terminal Address")
+      test.same(require("core.json").decode(copied), {type="anvil-terminal-address",project="C:/Other Project",
+        pane="shell-pane",terminal="shell-terminal",title="Pi"})
+      test.equal(#actions, 1, "Copy selected a Project or Pane")
     end)
     system.set_clipboard = set
     if not ok then error(err, 0) end
@@ -1590,7 +1596,7 @@ test.describe("Sidebar Snoozes", function()
       test.same(actions[#actions], {"seen", "done"})
       test.equal(attention(view), "asks=blocked")
       -- A question needs an answer, and a file has no result.
-      test.equal(menu_labels(open_menu(view, actions, "asks")), "Snooze|Unload|-|Duplicate|Close")
+      test.equal(menu_labels(open_menu(view, actions, "asks")), "Copy Terminal Address|Snooze|Unload|-|Duplicate|Close")
       local items = open_menu(view, actions, "init.lua")
       test.equal(menu_labels(items), "Duplicate|Close")
       choose(items, "Duplicate")

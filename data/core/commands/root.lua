@@ -198,18 +198,22 @@ local function focus_local(pane, step)
   return focus_path(destination.path)
 end
 
-command.add(function()
-  local pane = panes.active()
-  local view = pane and pane.current_view
-  return view and view.terminal_view and view.state == "running" and view.agent_app == "pi"
-    and view.session_id ~= nil, pane
-end, {
-  ["pane:copy_agent_address"] = command.palette(function(pane)
-    local project = require("core.machine_project").root_key(core.root_project().path)
-    require("core.agent_address")(project, pane.id, pane.current_view.session_id, pane.current_view.host)
-    core.log_quiet("Copied agent address: Pane=%s Terminal=%s", pane.id, pane.current_view.session_id)
-  end),
-})
+-- A running Terminal has one address: an agent's for Pi, else its own.
+for name, pi in pairs {["pane:copy_agent_address"] = true, ["pane:copy_terminal_address"] = false} do
+  command.add(function()
+    local pane = panes.active()
+    local view = pane and pane.current_view
+    return view and view.terminal_view and view.state == "running" and (view.agent_app == "pi") == pi
+      and view.session_id ~= nil, pane
+  end, {
+    [name] = command.palette(function(pane)
+      local view = pane.current_view
+      local project = require("core.machine_project").root_key(core.root_project().path)
+      require("core.agent_address")(project, pane.id, view.session_id, view.host, not pi and view:get_name() or nil)
+      core.log_quiet("Copied address: Pane=%s Terminal=%s", pane.id, view.session_id)
+    end),
+  })
+end
 
 local commands = {
   ["pane:close"] = command.palette(function(pane) return panes.close(pane) end),

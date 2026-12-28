@@ -252,13 +252,15 @@ bool anvil_terminal_disk_snapshot_prepare(uint8_t **bytes, size_t *length, Ghost
   return ok;
 }
 
-bool anvil_terminal_model_text(GhosttyTerminal model, uint8_t **text, size_t *length) {
+static bool format_text(GhosttyTerminal model, size_t first_row, bool unwrap, uint8_t **text, size_t *length) {
   *text = NULL; *length = 0;
   uint16_t cols = 0; size_t total_rows = 0;
   if (ghostty_terminal_get(model, GHOSTTY_TERMINAL_DATA_COLS, &cols) != GHOSTTY_SUCCESS || !cols ||
-      ghostty_terminal_get(model, GHOSTTY_TERMINAL_DATA_TOTAL_ROWS, &total_rows) != GHOSTTY_SUCCESS || !total_rows)
+      ghostty_terminal_get(model, GHOSTTY_TERMINAL_DATA_TOTAL_ROWS, &total_rows) != GHOSTTY_SUCCESS || !total_rows ||
+      first_row >= total_rows)
     return false;
-  GhosttyPoint start = { .tag = GHOSTTY_POINT_TAG_SCREEN, .value = { .coordinate = { .x = 0, .y = 0 } } };
+  GhosttyPoint start = { .tag = GHOSTTY_POINT_TAG_SCREEN,
+    .value = { .coordinate = { .x = 0, .y = (uint32_t)first_row } } };
   GhosttyPoint end = { .tag = GHOSTTY_POINT_TAG_SCREEN,
     .value = { .coordinate = { .x = (uint16_t)(cols - 1), .y = (uint32_t)(total_rows - 1) } } };
   GhosttySelection selection = {0};
@@ -266,6 +268,7 @@ bool anvil_terminal_model_text(GhosttyTerminal model, uint8_t **text, size_t *le
       ghostty_terminal_grid_ref(model, end, &selection.end) != GHOSTTY_SUCCESS) return false;
   GhosttyFormatter formatter = NULL;
   bool ok = ghostty_formatter_terminal_new(&terminal_allocator, &formatter, model) == GHOSTTY_SUCCESS &&
+    ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_UNWRAP, &unwrap) == GHOSTTY_SUCCESS &&
     ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_SELECTION, &selection) == GHOSTTY_SUCCESS;
   size_t needed = 0;
   GhosttyResult result = ok ? ghostty_formatter_format_buf(formatter, NULL, 0, &needed) : GHOSTTY_INVALID_VALUE;
@@ -279,4 +282,12 @@ bool anvil_terminal_model_text(GhosttyTerminal model, uint8_t **text, size_t *le
   }
   *text = buffer; *length = needed;
   return true;
+}
+
+bool anvil_terminal_model_text(GhosttyTerminal model, uint8_t **text, size_t *length) {
+  return format_text(model, 0, false, text, length);
+}
+
+bool anvil_terminal_model_lines(GhosttyTerminal model, size_t first_row, uint8_t **text, size_t *length) {
+  return format_text(model, first_row, true, text, length);
 }
