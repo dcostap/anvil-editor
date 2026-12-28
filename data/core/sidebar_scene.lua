@@ -107,7 +107,7 @@ local function add_tab_groups(model)
   }
 end
 
--- mode is nil, "search", "drag", "reorder", "groups" or "unload". The second Project is collapsed, so it shows only its agent's question and its
+-- mode is nil, "search", "drag", "reorder", "groups", "menu" or "unload". The second Project is collapsed, so it shows only its agent's question and its
 -- count. docs-site is collapsed in the main list, and its agent asks a question. The first Project's "npm run dev" Pane is snoozed, and its DeepSeek
 -- Terminal came back from a Snooze. A Dormant Project in the collapsed "Last week" group has an Unread Result.
 function Scene:new(mode)
@@ -118,7 +118,11 @@ function Scene:new(mode)
   table.insert(model[1].panes, snoozed)
   model[4].terminals[2] = terminal("j", "\u{03C0} - notes", 5 * 60 * 60, {agent_app = "pi", agent_state = "done",
     agent_since = os.time() - 4 * 60 * 60})
-  self.sidebar = SidebarView(function() end,
+  self.sidebar = SidebarView(function(action, items, x, y, button, _, place)
+    if action ~= "menu" then return end
+    require("core.context_menu").open(x, y, items,
+      {button = button, anchor = place.anchor, side = place.side, target = place.target})
+  end,
     {["tab_group:C:/Projects/anvil-editor:old"] = true, ["snoozed:C:/Projects/anvil-editor:work"] = false,
       ["project:D:/Work/Israel Mallo Mart\u{00ED}nez - ManualSistemas"] = true, ["project:C:/Projects/docs-site"] = true},
     {},
@@ -143,6 +147,7 @@ function Scene:new(mode)
   self.unload = mode == "unload"
   self.drag = mode == "drag"
   self.reorder = mode == "reorder"
+  self.menu = mode == "menu"
   self.pills = mode == "pills"
   self.hover_arrow = mode == nil
 end
@@ -191,6 +196,13 @@ function Scene:draw()
   if self.reorder then
     self.reorder = false
     self:start_reorder(width, height)
+  end
+  if self.menu then
+    -- The Context Menu of a Tab that is not selected.
+    self.menu = false
+    self.sidebar:set_size(width, height)
+    self.sidebar:on_mouse_pressed("right", 150 * SCALE, tab_y(self.sidebar, "pane-4", 0.6))
+    for _ = 1, 90 do self.sidebar:step(1 / 30) end
   end
   if self.pills then
     -- The list scrolls to the first Project's Unread Result. The collapsed docs-site's question stays below it.

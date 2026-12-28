@@ -9,11 +9,13 @@ local FocusFeedback = require "core.focus_feedback"
 local look = require "core.project_look"
 local command = require "core.command"
 local wakeup = require "core.wakeup"
-local icons = require("core.context_menu").icons
+local context_menu = require "core.context_menu"
+local icons = context_menu.icons
 
 -- The shell owns identity and lifecycle. This view sends only Project, Pane and Terminal Session actions.
 -- A right-click on a Project or a Terminal Tab, or the Context Menu key on the cursor's row, opens that row's
--- Context Menu. The menu can extend over the Project, because the Sidebar's surface covers the whole Window.
+-- Context Menu beside the Sidebar. The row keeps an outline while its menu shows. The menu can extend over the
+-- Project, because the Sidebar's surface covers the whole Window.
 -- A click on a Project row selects that Project. A loaded Project in this Window then shows its Project Launcher, and
 -- its Panes stay. On a hovered loaded Project, the badge becomes a fold button that toggles its children. Project
 -- clicks act at the release, because a press on a loaded Project can start a drag that reorders the loaded Projects.
@@ -482,8 +484,8 @@ function SidebarView:context_menu(row)
   return items
 end
 
--- Opens the Context Menu of `row` at the point. `button` is the mouse button that opened it, if any. The action
--- also names the row's Project for diagnostics.
+-- Opens the Context Menu of `row` beside the Sidebar, level with the row. The point is the pointer's place, and
+-- `button` is the mouse button that opened the menu, if any. The action also names the row's Project for diagnostics.
 function SidebarView:open_menu(row, x, y, button)
   local items = row and self:context_menu(row)
   if not items then return false end
@@ -491,15 +493,22 @@ function SidebarView:open_menu(row, x, y, button)
   self.unload_ask = nil
   -- The menu takes pointer input, so end the row's hover until the pointer returns.
   self:on_mouse_left()
-  self.action("menu", items, x, y, button, row.project.row_id)
+  local _, index = self:row_by_key(row.id_key)
+  self.action("menu", items, x, y, button, row.project.row_id, {side = "right",
+    anchor = {x = 0, y = self:row_y(index), w = self.width, h = row.h}, target = {view = self, key = row.id_key}})
   return true
 end
 
--- Opens the Context Menu of the cursor's row below the row, as the Context Menu key does at the editor's caret.
+-- The row whose Context Menu shows, or nil.
+function SidebarView:menu_row()
+  local target = context_menu.target()
+  return target and target.view == self and self:row_by_key(target.key) or nil
+end
+
+-- Opens the Context Menu of the cursor's row, as the Context Menu key does at the editor's caret.
 function SidebarView:open_cursor_menu()
   if not self.focused or self.hours or not self.cursor then return false end
-  local row, m = self:get_cursor(), self:metrics()
-  return self:open_menu(row, row.kind == "project" and m.pad or m.tab_x, self:row_y(self.cursor) + row.h)
+  return self:open_menu(self:get_cursor(), self.width, self:row_y(self.cursor))
 end
 
 -- Opens the field that takes a Snooze time in whole hours for the Pane `target`.
@@ -2530,6 +2539,7 @@ function SidebarView:step(dt)
   local peeking = self.peek_sent ~= nil and self.peek_sent.id ~= 0
   self.peek_join = ease(self.peek_join or 0, peeking and 1 or 0, FADE_RATE, 0.01)
   mark("hover", self.hover, HOVER_SPEED, false, true)
+  mark("menu", self:menu_row(), HOVER_SPEED, true)
   -- The drop target's mark: a line between rows that grows into a box around a target row.
   local drop = self.marks.drop
   if target then
@@ -3156,8 +3166,9 @@ function SidebarView:draw_containers(area, width, lifted)
   end
 end
 
--- `reach` from 0 to 1 extends the highlight to the right edge, where the clip squares its corners.
-function SidebarView:draw_mark(name, area, width, color, lifted, reach)
+-- `reach` from 0 to 1 extends the highlight to the right edge, where the clip squares its corners. `outline` is the
+-- color of a line around the highlight, if any.
+function SidebarView:draw_mark(name, area, width, color, lifted, reach, outline)
   local mark = self.marks[name]
   if not mark or mark.area ~= area or mark.alpha <= 0.01 then return end
   local visual = self.visuals[mark.key]
@@ -3169,6 +3180,9 @@ function SidebarView:draw_mark(name, area, width, color, lifted, reach)
   if h > 0 then
     local right = width - m.pad + (m.pad + m.radius) * (reach or 0)
     renderer.draw_rounded_rect(mark.x, y + 1, right - mark.x, h, m.radius, fade(color, mark.alpha))
+    if outline then
+      ring(mark.x, y + 1, right - mark.x, h, m.radius, math.max(1, math.floor(SCALE + 0.5)), fade(outline, mark.alpha))
+    end
   end
 end
 
@@ -3384,6 +3398,8 @@ function SidebarView:draw(width, height)
     self:draw_mark("hover", name, width, style.sidebar_hover, false)
     self:draw_mark("active", name, width, active_color, false)
     self:draw_mark("cursor", name, width, style.sidebar_cursor, false, self.peek_join)
+    -- The outline also shows on the selected row, where the fill alone does not.
+    self:draw_mark("menu", name, width, style.sidebar_hover, false, nil, fade(style.text, 0.4))
     self:draw_drop(name, false)
     local origin = self:shown_origin(name)
     for _, item in ipairs(self.leaving) do

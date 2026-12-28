@@ -215,7 +215,7 @@ function Results:press_footer_button(b)
         command = "sql_server:set_row_limit", args = { self.source_buffer, limit } }
     end
     items[#items + 1] = { label = "No Row Limit", command = "sql_server:set_row_limit", args = { self.source_buffer, false } }
-    return require("core.context_menu").open(b.x, b.y, items, {})
+    return require("core.context_menu").open(b.x, b.y, items, { anchor = b })
   else
     return Preview.press_footer_button(self, b)
   end
@@ -486,8 +486,8 @@ function Results:related_rows()
     for i, item in ipairs(items) do
       menu[i] = { label = item.label, command = "sql_server:open_related_rows", args = { self, item.text } }
     end
-    local x, y, _, h = self:cell_screen_rect(row1, column1)
-    require("core.context_menu").open(x, y + h, menu, {})
+    local anchor = self:cell_anchor(row1, column1)
+    require("core.context_menu").open(anchor.x, anchor.y, menu, { anchor = anchor })
   end)
 end
 

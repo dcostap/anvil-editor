@@ -404,6 +404,7 @@ function TitleBar:open_menu(index)
   core.log_quiet("Menu Bar: open %s", simple_menu().MENUS[index].label)
   context_menu().open(rect.x, rect.y + rect.h, simple_menu().items(index), {
     button = "left",
+    anchor = rect,
     on_mouse_moved = function(x, y)
       local other = self:menu_at(x, y)
       if not other or other == self.open_menu_index then return false end
@@ -647,13 +648,16 @@ local TAB_MENU = {
 
 function TitleBar:on_mouse_pressed(button, x, y, clicks)
   if button == "right" then
-    local index = self:entry_at(x, y)
+    local index, rect = self:entry_at(x, y)
     local pane = index and panes().ordered()[index]
     if pane then
+      -- A Tab at the lane's edge shows only in part, and the menu starts at that part.
+      local left = math.max(rect.x, self.tab_lane.x)
+      local anchor = { x = left, y = rect.y, w = math.min(rect.x + rect.w, self.tab_lane.x + self.tab_lane.w) - left, h = rect.h }
       panes().focus(pane)
       local view = pane.current_view
       local items = view.add_file_commit_items and view:add_file_commit_items({ table.unpack(TAB_MENU) }) or TAB_MENU
-      require("core.context_menu").open(x, y, items, { button = "right" })
+      require("core.context_menu").open(x, y, items, { button = "right", anchor = anchor })
     end
     -- The Title Bar is not part of the focused View, so it never shows that View's menu.
     return true

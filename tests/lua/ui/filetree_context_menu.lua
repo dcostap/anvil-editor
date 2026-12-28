@@ -75,6 +75,20 @@ test.describe("File Tree Context Menu", function()
     end
   end)
 
+  test.it("opens below the clicked row, and on empty space at the pointer", function(context)
+    right_click_row(context.tree, "docs/")
+    local line = line_of(context.tree, "docs/")
+    local x, y = context.tree:get_line_screen_position(line, 1)
+    local mx, my = context_menu.rect()
+    test.ok(math.abs(mx - x) <= 1 and my >= y + context.tree:get_line_height() - 1, "The menu is not below its row")
+    context_menu.close()
+    local px, py = context.tree.position.x + context.tree.size.x / 2, context.tree.position.y + context.tree.size.y / 2
+    core.on_event("mousepressed", "right", px, py, 1)
+    core.on_event("mousereleased", "right", px, py)
+    test.ok(context_menu.is_open())
+    test.ok(math.abs(context_menu.rect() - px) <= 2)
+  end)
+
   test.it("opens the clicked CSV as a table without a text stop in history", function(context)
     right_click_row(context.tree, "rows.csv")
     test.ok(context_menu.choose("Open as Table"))

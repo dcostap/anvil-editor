@@ -66,7 +66,7 @@ A wheel notch scrolls three Project rows. The drawn list follows on a critically
 
 Run `ui/sidebar_view.lua` after changes. Check the `project-sidebar-pills` render scenario after visual changes.
 
-A right-click on a Sidebar row opens its Context Menu. The Context Menu key opens the cursor row's menu. The Sidebar draws it with `core.context_menu`, the same menu as in the editor.
+A right-click on a Sidebar row opens its Context Menu beside the Sidebar, level with the row. The Context Menu key opens the cursor row's menu at the same place. The Sidebar draws it with `core.context_menu`, the same menu as in the editor. While the menu shows, its row has an outline (`SidebarView:menu_row`). The right-click does not select the row. Check the `project-sidebar-menu` render scenario after visual changes.
 
 Its items are `sidebar:` commands. The Sidebar surface covers the whole Window. Its strip ends at `content_x`, so a menu can extend over the Project.
 

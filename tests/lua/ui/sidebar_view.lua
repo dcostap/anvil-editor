@@ -284,6 +284,10 @@ test.describe("Sidebar list actions", function()
     test.equal(#actions, 1)
     local menu = actions[1]
     test.same({menu[1], menu[3], menu[4], menu[5], menu[6]}, {"menu", 20, y, "right", 7})
+    -- The menu opens beside the Sidebar, level with its row.
+    local place = menu[7]
+    test.equal(place.side, "right")
+    test.same({place.anchor.x + place.anchor.w, place.anchor.y}, {view.width, y - 2})
     -- Open Windows show their numbers in creation order, not their IDs.
     choose(menu[2], "Move to Window 2")
     choose(menu[2], "Move to New Window")
@@ -317,7 +321,42 @@ test.describe("Sidebar list actions", function()
       {"request", "select", "C:/B", {action = "perform", command = "filetree:open_at_project_root"}}})
   end)
 
-  test.it("opens the cursor row's Context Menu below the row from the keyboard", function()
+  test.it("marks the row of an open Context Menu, without selecting it, until the menu closes", function()
+    local context_menu = require "core.context_menu"
+    local view
+    local selected = {}
+    view = SidebarView(function(action, items, x, y, button, _, place)
+      if action ~= "menu" then selected[#selected + 1] = action; return end
+      context_menu.open(x, y, items, {button = button, anchor = place.anchor, side = place.side, target = place.target})
+    end)
+    local other = SidebarView(function() end)
+    local model = {{row_id=7,id=31,path="C:/A",state="ready",exists=true,window_id=5,terminals={}},
+      {row_id=8,id=32,path="C:/B",state="ready",exists=true,window_id=5,terminals={}},
+      windows={{id=5,selected_project=31}}}
+    view:set_model(model, 5)
+    other:set_model(model, 5)
+    local root = require("core").root_panel
+    local size = {root.size.x, root.size.y}
+    root.size.x, root.size.y = 900, 700
+    local ok, err = pcall(function()
+      test.is_nil(view:menu_row())
+      view:on_mouse_pressed("right", 20, row_y(view, "project", 2))
+      test.ok(context_menu.is_open())
+      test.equal(test.not_nil(view:menu_row()).project.id, 32)
+      test.is_nil(other:menu_row(), "Another Window's Sidebar marks the row")
+      -- A model update makes new rows. The mark stays on the same Project.
+      view:set_model(model, 5)
+      test.equal(test.not_nil(view:menu_row()).project.id, 32)
+      test.same(selected, {})
+      context_menu.close()
+      test.is_nil(view:menu_row())
+    end)
+    context_menu.close()
+    root.size.x, root.size.y = size[1], size[2]
+    if not ok then error(err, 0) end
+  end)
+
+  test.it("opens the cursor row's Context Menu level with the row from the keyboard", function()
     local actions, action = recorder()
     local view = SidebarView(action, {["group:week"]=false})
     view:set_model({{row_id=7,id=31,path="C:/A",state="ready",exists=true,window_id=5,terminals={}},
@@ -329,7 +368,7 @@ test.describe("Sidebar list actions", function()
     test.ok(view:open_cursor_menu())
     local menu = test.not_nil(actions[1])
     test.equal(menu[1], "menu")
-    test.ok(menu[4] > row_y(view, "project", 2), "The menu does not open below the cursor's row")
+    test.equal(menu[7].anchor.y, row_y(view, "project", 2) - 2, "The menu is not level with the cursor's row")
     -- An age group has no menu, so the key goes on to the Project.
     view.cursor = row_index(view, function(row) return row.kind == "group" end)
     test.not_ok(view:open_cursor_menu())

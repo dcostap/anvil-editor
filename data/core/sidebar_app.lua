@@ -414,10 +414,11 @@ local function add_surface(id, window)
       return
     end
     if action == "menu" then
-      local items, x, y, button, row = row_id, target, ...
+      local items, x, y, button, row, place = row_id, target, ...
       local host = surface.menu_host
       host.size.x, host.size.y = renwindow.get_size(surface.window)
-      local opened = context_menu.open(x, y, items, {button = button, host = host})
+      local opened = context_menu.open(x, y, items, {button = button, host = host, anchor = place.anchor,
+        side = place.side, target = place.target})
       -- Shell probes read the row and the labels at once.
       core.log_quiet("Sidebar menu: Window=%d row=%d labels=%s opened=%s", id, row,
         table.concat(context_menu.labels(), "|"), tostring(opened))

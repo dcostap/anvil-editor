@@ -305,8 +305,10 @@ test.describe("Global title bar Pane entries", function()
     title.size.x = 900
     title:update()
     local entry = title:get_pane_entries()[1]
-    test.ok(title:on_mouse_pressed("right", entry.x + 2, entry.y + 2, 1))
+    test.ok(title:on_mouse_pressed("right", entry.x + 20, entry.y + 2, 1))
     test.equal(panes.active(), one)
+    local mx, my = context_menu.rect()
+    test.ok(math.abs(mx - entry.x) <= 1 and my >= entry.y + entry.h, "The menu is not below its Tab")
     test.ok(context_menu.choose("Close"))
     test.same(panes.ordered(), { two })
   end)

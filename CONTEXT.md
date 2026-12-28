@@ -589,7 +589,7 @@ The Fuzzy Searcher mode used to find and run curated Anvil commands available to
 _Avoid_: Pane Command Bar, command prompt
 
 **Context Menu**:
-A small card of commands that opens at the pointer on a right-click, or at the caret from the keyboard. It lists only the commands that can run at that place, each with its shortcut.
+A small card of commands that opens beside the thing that a right-click hits, such as a row or a Tab. Over text, it opens at the pointer, or at the caret from the keyboard. It lists only the commands that can run at that place, each with its shortcut.
 _Avoid_: right-click menu, popup menu
 
 **Command Palette Usage**:

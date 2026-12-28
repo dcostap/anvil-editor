@@ -215,6 +215,9 @@ SCENARIOS["focus-feedback"] = dict(SCENARIOS["project-sidebar"], window_height=5
 # A short scrolled Sidebar with a Terminal that needs the user below the main list's edge: an Attention Pill there.
 SCENARIOS["project-sidebar-pills"] = dict(SCENARIOS["project-sidebar"], window_height=520)
 SCENARIOS["project-sidebar-pills-dark"] = dict(SCENARIOS["project-sidebar"], window_height=520, theme="default")
+# A Tab's Context Menu beside the Sidebar, with the outline of its row, in the light and dark themes.
+SCENARIOS["project-sidebar-menu"] = dict(SCENARIOS["project-sidebar"])
+SCENARIOS["project-sidebar-menu-dark"] = dict(SCENARIOS["project-sidebar"], theme="default")
 # A loaded Project that asks "Unload?" after Left.
 SCENARIOS["project-sidebar-unload"] = dict(SCENARIOS["project-sidebar"], theme="default")
 # A confirmation in the nag bar over a document: one line, and a File Tree operation list.

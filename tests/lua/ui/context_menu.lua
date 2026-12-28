@@ -88,6 +88,36 @@ test.describe("Context Menu", function()
     core.root_panel.size.x, core.root_panel.size.y = saved.size[1], saved.size[2]
   end)
 
+  test.it("opens below its anchor, above it without space below, or beside it", function()
+    open_editor("alpha")
+    local items = {{ label = "Copy", command = "core:select_all" }, { label = "All", command = "core:select_all" }}
+    local function place(anchor, side)
+      test.ok(context_menu.open(anchor.x + 5, anchor.y + 5, items, { button = "right", anchor = anchor, side = side }))
+      return context_menu.rect()
+    end
+    local x, y = place({ x = 100, y = 50, w = 60, h = 20 })
+    test.equal(x, 100)
+    test.ok(y >= 70 and y < 90, "The menu is not just below its anchor")
+    -- The pointer's place in the anchor does not move the menu.
+    context_menu.open(150, 65, items, { button = "right", anchor = { x = 100, y = 50, w = 60, h = 20 } })
+    test.same({ context_menu.rect() }, { place({ x = 100, y = 50, w = 60, h = 20 }) })
+    local _, up, _, h = place({ x = 100, y = 570, w = 60, h = 20 })
+    test.ok(up + h <= 570 and up + h > 550, "The menu is not just above its anchor")
+    local rx, _, rw = place({ x = 700, y = 50, w = 60, h = 20 })
+    test.equal(rx + rw, 760)
+    local sx, sy = place({ x = 0, y = 200, w = 240, h = 20 }, "right")
+    test.ok(sx >= 240 and sx < 260 and sy == 200, "The menu is not beside its anchor")
+  end)
+
+  test.it("names its target only while it is open", function()
+    open_editor("alpha")
+    local target = {}
+    context_menu.open(10, 10, {{ label = "All", command = "core:select_all" }}, { target = target })
+    test.equal(context_menu.target(), target)
+    context_menu.close()
+    test.is_nil(context_menu.target())
+  end)
+
   test.it("draws a custom icon beside a menu item", function()
     open_editor("alpha")
     local bounds

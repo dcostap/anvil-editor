@@ -9,7 +9,7 @@ local popup = require "core.popup"
 local RowHighlight = require "core.row_highlight"
 local LineInput = require "core.line_input"
 
----A Context Menu: a small card of commands that opens at the pointer.
+---A Context Menu: a small card of commands that opens beside its target, or at the pointer over text.
 ---Each item runs a command, so a menu adds no behavior of its own. Items whose command
 ---is not valid do not show. Each item shows the command's shortcut.
 ---
@@ -80,6 +80,7 @@ local function metrics()
     radius = math.floor(8 * SCALE),
     row_radius = math.floor(5 * SCALE),
     margin = math.floor(6 * SCALE),
+    anchor_gap = math.floor(3 * SCALE),
   }
 end
 
@@ -175,9 +176,8 @@ local function filtered_rows(rows, query)
   return result
 end
 
--- Lays out one level of rows with its top left corner near (x, y).
--- `flip_x` is the x to use when the level does not fit to the right of x.
-local function layout_level(rows, x, y, flip_x, min_w)
+-- Lays out one level of rows. `place(w, h, m)` returns the x, y and width of a level of that size.
+local function layout_level(rows, place, min_w)
   local m = metrics()
   local w = math.max(m.min_w, min_w or 0)
   -- A level with an icon gives every row an icon column, so the labels line up.
@@ -195,7 +195,8 @@ local function layout_level(rows, x, y, flip_x, min_w)
   end
   local h = m.pad * 2
   for _, row in ipairs(rows) do h = h + (row.separator and m.sep_h or m.row_h) end
-  x, y, w = popup.place(state.host, x, y, w, h, flip_x, m.margin)
+  local x, y
+  x, y, w = place(w, h, m)
   local level = { rows = rows, x = math.floor(x), y = math.floor(y), w = math.floor(w), h = math.floor(h), icon_w = icon_w,
     highlight = RowHighlight(RowHighlight.selection) }
   local ry = level.y + m.pad
@@ -205,6 +206,13 @@ local function layout_level(rows, x, y, flip_x, min_w)
     ry = ry + rh
   end
   return level
+end
+
+-- The place of the menu's first level: against its anchor, or at the pointer without one.
+local function place_menu(w, h, m)
+  local origin, anchor = state.origin, state.anchor
+  if anchor then return popup.place_beside(state.host, anchor, state.side, w, h, m.anchor_gap, m.margin) end
+  return popup.place(state.host, origin.x + 1, origin.y + 1, w, h, origin.x - 1, m.margin)
 end
 
 local contains = popup.contains
@@ -231,8 +239,9 @@ local function open_submenu(depth, index, select_first)
   local row = level.rows[index]
   close_below(depth)
   if not (row and row.items) then return end
-  local m = metrics()
-  local child = layout_level(row.items, level.x + level.w - m.pad, row.y - m.pad, level.x + m.pad)
+  local child = layout_level(row.items, function(w, h, m)
+    return popup.place(state.host, level.x + level.w - m.pad, row.y - m.pad, w, h, level.x + m.pad, m.margin)
+  end)
   child.selected = select_first and 1 or nil
   child.parent = index
   state.levels[depth + 1] = child
@@ -251,6 +260,9 @@ end
 ---True while a Context Menu is open.
 function context_menu.is_open() return state ~= nil end
 
+---The `target` of the open menu, or nil. Its owner highlights the target while the menu shows.
+function context_menu.target() return state and state.target end
+
 ---Closes the open menu without running a command.
 function context_menu.close()
   if not state then return end
@@ -260,12 +272,14 @@ function context_menu.close()
   core.redraw = true
 end
 
----Opens a menu at the point. Returns false when no item can run.
+---Opens a menu at the point, or against `opts.anchor`. Returns false when no item can run.
 ---@param x number
 ---@param y number
 ---@param items table[]
----@param opts? { button: string?, host: table?, on_mouse_moved: function? } `button` is the mouse button that opened
----the menu, so its release does not choose an item. A menu without `button` opened from the keyboard, so its first
+---@param opts? { button: string?, host: table?, on_mouse_moved: function?, anchor: table?, side: string?, target: any }
+---`anchor` is the rectangle `{x, y, w, h}` of the thing that the menu belongs to. The menu opens on its `side`:
+---"below" by default, or "right". Without an anchor, the menu opens at the point, as over text. `target` names that
+---thing for `context_menu.target()`. `button` is the mouse button that opened the menu, so its release does not choose an item. A menu without `button` opened from the keyboard, so its first
 ---item is selected. `host` is the panel that the menu opens over, the Root Panel by default. `on_mouse_moved(x, y)`
 ---sees each pointer move first; it returns true when it handled the move, such as by opening another menu.
 function context_menu.open(x, y, items, opts)
@@ -283,11 +297,14 @@ function context_menu.open(x, y, items, opts)
     progress = config.transitions and 0 or 1,
     origin = { x = x, y = y, button = opts.button },
     on_mouse_moved = opts.on_mouse_moved,
+    anchor = opts.anchor,
+    side = opts.side or "below",
+    target = opts.target,
     root_size = { host.size.x, host.size.y },
     rows = rows,
     input = LineInput(),
   }
-  state.levels = { layout_level(rows, x + 1, y + 1, x - 1) }
+  state.levels = { layout_level(rows, place_menu) }
   if not opts.button then state.levels[1].selected = step(state.levels[1], nil, 1) end
   host:push_modal_input(context_menu, { label = "context-menu", handlers = modal_handlers })
   core.log_quiet("Context Menu opened: %d row(s) at %d,%d", #rows, x, y)
@@ -305,6 +322,12 @@ function context_menu.labels(depth)
     if not row.field then labels[#labels + 1] = row.separator and "-" or row.label end
   end
   return labels
+end
+
+---The rectangle of the menu itself, without its submenus: x, y, w, h. Nil without an open menu.
+function context_menu.rect()
+  local level = state and state.levels[1]
+  if level then return level.x, level.y, level.w, level.h end
 end
 
 ---The label of the selected row in the deepest level, or nil.
@@ -344,12 +367,15 @@ end
 -- Lays out the menu's first level again: its own rows without a query, or else the rows that match the query.
 -- The filtered level starts at the place of the unfiltered level and is not narrower.
 local function relayout()
-  local origin, old = state.origin, state.levels[1]
+  local old = state.levels[1]
   close_below(1)
   state.pending = nil
-  local level = layout_level(state.rows, origin.x + 1, origin.y + 1, origin.x - 1)
+  local level = layout_level(state.rows, place_menu)
   if state.input.text ~= "" then
-    level = layout_level(filtered_rows(state.rows, state.input.text), level.x, level.y, nil, level.w)
+    local x, y = level.x, level.y
+    level = layout_level(filtered_rows(state.rows, state.input.text), function(w, h, m)
+      return popup.place(state.host, x, y, w, h, nil, m.margin)
+    end, level.w)
   end
   level.highlight = old.highlight
   state.levels[1] = level
@@ -609,7 +635,12 @@ function context_menu.draw()
   if not state then return end
   local p = 1 - (1 - state.progress) ^ 3
   local animating = p < 0.999
-  if animating then renderer.push_transform(state.origin.x, state.origin.y, 0.96 + 0.04 * p, p) end
+  if animating then
+    -- The menu grows from its point nearest to the pointer.
+    local menu, origin = state.levels[1], state.origin
+    renderer.push_transform(common.clamp(origin.x, menu.x, menu.x + menu.w),
+      common.clamp(origin.y, menu.y, menu.y + menu.h), 0.96 + 0.04 * p, p)
+  end
   for _, level in ipairs(state.levels) do draw_level(level) end
   if animating then renderer.pop_transform() end
 end
