@@ -231,6 +231,65 @@ test.describe("Context Menu", function()
     test.equal(view.buffer:get_text(1, 1, 1, math.huge), "alpha")
   end)
 
+  -- Draws the open menu and returns the point of each label.
+  local function label_points()
+    local window = renwindow.create("context-menu-points", 800, 600)
+    local old_clip, draw_text, points = core.clip_rect_stack[1], renderer.draw_text, {}
+    renderer.draw_text = function(font, text, x, y, ...)
+      points[text] = {x + 2, y + font:get_height() / 2}
+      return draw_text(font, text, x, y, ...)
+    end
+    renderer.begin_frame(window)
+    core.clip_rect_stack[1] = {0, 0, 800, 600}
+    renderer.set_clip_rect(0, 0, 800, 600)
+    local ok, err = pcall(context_menu.draw)
+    renderer.end_frame()
+    core.clip_rect_stack[1], renderer.draw_text = old_clip, draw_text
+    if not ok then error(err, 0) end
+    return points
+  end
+
+  local function hover(point) core.on_event("mousemoved", point[1], point[2], 1, 1) end
+
+  -- Runs the menu until `check` holds.
+  local function wait_menu(check, message)
+    local deadline = system.get_time() + 5
+    while not check() and system.get_time() < deadline do context_menu.update(); system.sleep(0.005) end
+    test.ok(check(), message)
+  end
+
+  local function open_snooze_menu()
+    open_editor("alpha")
+    context_menu.open(100, 100, {
+      {label = "Snooze", items = {{label = "1 Hour", command = "core:select_all"}, {label = "2 Hours", command = "core:select_all"}}},
+      {label = "Unload", command = "core:select_all"}, {label = "Close", command = "core:select_all"},
+    }, {button = "right"})
+    hover(label_points().Snooze)
+    wait_menu(function() return #context_menu.labels(2) == 2 end, "The submenu did not open")
+    return label_points()
+  end
+
+  test.it("keeps a submenu's own item selected when the pointer crosses another item on its way", function()
+    local points = open_snooze_menu()
+    for name, place in pairs {["2 Hours"] = points["2 Hours"], outside = {700, 500}} do
+      hover(points.Snooze); hover(points.Close); hover(place)
+      test.same(context_menu.labels(2), {"1 Hour", "2 Hours"})
+      core.on_event("keypressed", "left", {})
+      test.equal(context_menu.selected_label(), "Snooze", name)
+      core.on_event("keypressed", "right", {})
+    end
+  end)
+
+  test.it("closes a submenu when the pointer rests on another item", function()
+    local points = open_snooze_menu()
+    hover(points["2 Hours"])
+    test.equal(context_menu.selected_label(), "2 Hours")
+    hover(points.Close)
+    test.equal(context_menu.selected_label(), nil, "The submenu still selects an item that the pointer left")
+    wait_menu(function() return #context_menu.labels(2) == 0 end, "The submenu stayed open")
+    test.equal(context_menu.selected_label(), "Close")
+  end)
+
   test.it("finds a submenu item from the typed query", function()
     local view = open_editor("Title", "note.md")
     view.buffer:set_selection(1, 3)

@@ -253,9 +253,21 @@ local function select(depth, index)
   local level = state.levels[depth]
   if level.selected == index then return end
   level.selected = index
+  local child = state.levels[depth + 1]
+  if child and child.parent ~= index then child.selected = nil end
   -- A submenu follows the hovered row after a short rest, so a diagonal move does not close it.
   state.pending = { depth = depth, index = index, since = now() }
   core.redraw = true
+end
+
+-- Selects the item of each submenu above level `depth` again. The pointer can cross other items on its way into a
+-- submenu, or leave the menu over them. The submenu that stays open must keep its own item selected.
+local function select_parents(depth)
+  for above = 1, depth - 1 do
+    local level, parent = state.levels[above], state.levels[above + 1].parent
+    if level.selected ~= parent then level.selected, core.redraw = parent, true end
+    if state.pending and state.pending.depth == above then state.pending = nil end
+  end
 end
 
 ---True while a Context Menu is open.
@@ -455,11 +467,12 @@ local function on_mouse_moved(x, y)
   if state.on_mouse_moved and state.on_mouse_moved(x, y) then return true end
   core.request_cursor("arrow")
   local depth, index = hit(x, y)
+  select_parents(depth or #state.levels)
   if depth and index then
     select(depth, index)
   elseif not depth then
     local level = state.levels[#state.levels]
-    if level.selected and not (level.rows[level.selected].items and state.levels[#state.levels + 1]) then
+    if level.selected then
       level.selected = nil
       state.pending = nil
       core.redraw = true
