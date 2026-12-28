@@ -967,8 +967,21 @@ end
 
 function TerminalView:send_mouse(...)
   local sent, encoded = self.session:mouse(...)
-  if sent and encoded then self:mark_input_used() end
+  if sent and encoded then
+    self:mark_input_used()
+    self.mouse_reported = true
+  end
   return sent, encoded
+end
+
+local NO_MODIFIERS = {}
+
+-- A program keeps its hover until it gets a mouse report from elsewhere. Tell it once that the pointer left its
+-- screen. While a button is down, the program still gets the drag and the release.
+function TerminalView:report_mouse_left()
+  if not self.mouse_reported or self.mouse_button or not self.session then return end
+  self.mouse_reported = nil
+  self.session:mouse("leave", "", 0, 0, NO_MODIFIERS)
 end
 
 function TerminalView:get_state()
@@ -2797,6 +2810,7 @@ function TerminalView:on_mouse_left()
   TerminalView.super.on_mouse_left(self)
   if self.uri_gesture then self.uri_gesture.cancelled = true end
   self:clear_point_hover()
+  self:report_mouse_left()
   self.find:on_mouse_left()
 end
 
@@ -3224,6 +3238,7 @@ function TerminalView:on_mouse_moved(x, y, dx, dy)
   local scrollbar = self.v_scrollbar:on_mouse_moved(x, y, dx or 0, dy or 0)
   if scrollbar then
     self:clear_point_hover()
+    self:report_mouse_left()
     if scrollbar ~= true then self:scroll_to_percent(scrollbar) end
     return true
   end
@@ -3231,6 +3246,7 @@ function TerminalView:on_mouse_moved(x, y, dx, dy)
   local find_cursor = not self.selection_start and self.find:on_mouse_moved(x, y)
   if find_cursor then
     self:clear_point_hover()
+    self:report_mouse_left()
     self.cursor = find_cursor
     return true
   end
@@ -3253,7 +3269,11 @@ function TerminalView:on_mouse_moved(x, y, dx, dy)
     return true
   end
   if self.snapshot and self.snapshot.mouse_tracking then
-    self:send_mouse("motion", self.mouse_button, pixel_x, pixel_y, mouse_modifiers())
+    if self.mouse_button or self:contains_terminal_cell(x, y) then
+      self:send_mouse("motion", self.mouse_button, pixel_x, pixel_y, mouse_modifiers())
+    else
+      self:report_mouse_left()
+    end
     return true
   end
   return false

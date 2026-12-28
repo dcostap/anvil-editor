@@ -3935,6 +3935,23 @@ static GhosttyMouseButton mouse_button_from_name(const char *name) {
   return GHOSTTY_MOUSE_BUTTON_UNKNOWN;
 }
 
+static bool terminal_mode(TerminalSession *session, GhosttyMode id) {
+  GhosttyTerminalModeConfig mode = { .mode = id };
+  return ghostty_terminal_get(session->terminal, GHOSTTY_TERMINAL_DATA_MODE, &mode)
+    == GHOSTTY_SUCCESS && mode.value;
+}
+
+/* SGR cell reports have no leave event. A move to the cell past the last column and row tells a program
+   that the pointer is over none of its screen. Ghostty's encoder drops or clamps such a move. */
+static size_t encode_mouse_leave(TerminalSession *session, char *encoded, size_t capacity) {
+  if (!terminal_mode(session, GHOSTTY_MODE_MOUSE_EVENT_ANY)
+      || !terminal_mode(session, GHOSTTY_MODE_MOUSE_FORMAT_SGR)
+      || terminal_mode(session, GHOSTTY_MODE_MOUSE_FORMAT_SGR_PIXELS)) return 0;
+  return (size_t)snprintf(encoded, capacity, "\x1b[<35;%u;%uM",
+    (unsigned)session->cols + 1, (unsigned)session->rows + 1);
+}
+
+/* The "leave" action ignores the button, the position and the modifiers. */
 static int f_terminal_mouse(lua_State *L) {
   TerminalSession *session = check_session(L, 1);
   const char *action_name = luaL_checkstring(L, 2);
@@ -3945,6 +3962,14 @@ static int f_terminal_mouse(lua_State *L) {
   if (!terminal_is_live(session)) {
     lua_pushboolean(L, false);
     return 1;
+  }
+  if (strcmp(action_name, "leave") == 0) {
+    char leave[32];
+    size_t length = encode_mouse_leave(session, leave, sizeof(leave));
+    lua_pushboolean(L, length == 0 || session->viewer
+      || write_all(session, (const uint8_t *)leave, length));
+    lua_pushboolean(L, length > 0);
+    return 2;
   }
 
   GhosttyMouseAction action = GHOSTTY_MOUSE_ACTION_MOTION;

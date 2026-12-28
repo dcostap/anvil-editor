@@ -20,6 +20,8 @@ Middle-click scrolling uses Terminal history when the active screen has history.
 
 Wheel input uses the original click position and keeps fractional movement between frames. Each frame sends a bounded number of events and discards excess whole ticks. Run `ui/middle_click_autoscroll.lua` and `ui/terminal_mouse_wheel.lua` after changes.
 
+SGR cell reports have no leave event, so a program such as Pi would keep its hover when the pointer leaves the Terminal View. Anvil then sends one move to the cell past the last column and row. Only a program that asks for all motion (mode 1003) in SGR format (1006) gets it. Run `ui/terminal_mouse_leave.lua` after changes.
+
 Use the `terminal-autoscroll-history` scenario to measure history scrolling.
 
 Use Remote Point of Interest Source on a Terminal opens a frozen Terminal Text Capture as the Project's source. The command also accepts an existing Terminal Text Capture. Remote POI Navigation opens its file locations in the current Pane, without focusing the capture.
