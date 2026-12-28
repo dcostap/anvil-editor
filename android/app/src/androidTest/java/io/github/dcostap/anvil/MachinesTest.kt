@@ -553,6 +553,35 @@ class MachinesTest {
         rule.waitUntil(10_000) { rule.onAllNodes(hasText("Stopped", substring = true)).fetchSemanticsNodes().isNotEmpty() }
     }
 
+    // An agent reads and types in a shell through its address. An unloaded shell has none, as on the desktop.
+    @Test
+    fun copiesTheTerminalAddressOfARunningShell() = fakeMachine {
+        repeated["projects.list"] = "{\"projects\":[{\"path\":\"Garden\"}]}"
+        repeated["terminal.list"] = "{\"sessions\":[{\"id\":\"t2\",\"title\":\"npm run dev\"}," +
+            "{\"id\":\"t3\",\"title\":\"Seedlings\",\"deferred\":true}]}"
+        reply(request("hello"), "{\"level\":\"full\",\"features\":[\"terminal.list\"]}")
+        rule.waitUntil(20_000) { rule.onAllNodes(hasText("npm run dev")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("Seedlings").performTouchInput { longClick() }
+        rule.onNodeWithText("Resume").assertExists()
+        rule.onNodeWithText("Copy Terminal Address").assertDoesNotExist()
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+        rule.waitUntil(10_000) { rule.onAllNodes(hasText("Resume")).fetchSemanticsNodes().isEmpty() }
+        rule.onNodeWithText("npm run dev").performTouchInput { longClick() }
+        rule.onNodeWithText("Copy Agent Address").assertDoesNotExist()
+        rule.onNodeWithText("Copy Terminal Address").performClick()
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        var copied = ""
+        rule.waitUntil(5_000) {
+            rule.runOnUiThread { copied = context.getSystemService(android.content.ClipboardManager::class.java)
+                .primaryClip?.getItemAt(0)?.text?.toString().orEmpty() }
+            copied.contains("anvil-terminal-address")
+        }
+        val address = JSONObject(copied)
+        assertEquals(listOf("t2", "npm run dev"), listOf("terminal", "title").map { address.getString(it) })
+        assertEquals(true, address.getString("project").startsWith("anvil-machine://") && address.getString("project").endsWith("/Garden"))
+        assertEquals(false, address.has("name"))
+    }
+
     // Snooze and Close act on the desktop's Pane. A busy session keeps the desktop's confirmation.
     @Test
     fun snoozesAndClosesASessionFromItsMenu() = fakeMachine {
