@@ -235,7 +235,7 @@ local function journal_changes(key)
   local session_of = require("core.snoozed_panes").session
   local first = key ~= journal_panes.key
   if first then
-    journal_panes = {key = key, panes = {}}
+    journal_panes = {key = key, panes = {}, groups = {}}
     lines[1] = "Project " .. core.root_project().path
     for _, item in ipairs(panes.unrestored) do
       lines[#lines + 1] = string.format("not restored %s session=%s", item.record.id,
@@ -267,6 +267,17 @@ local function journal_changes(key)
     if not now[id] then lines[#lines + 1] = "closed " .. old.text end
   end
   journal_panes.panes = now
+  -- Snapshots hold the prompts, so a line gives only a prompt's length.
+  local groups = {}
+  for _, group in ipairs(panes.tab_groups) do
+    groups[group.id] = string.format("%s name=%q wakes=%s prompt=%d", group.id, group.name,
+      group.wake and require("core.wakeup").text(group.wake) or "never", #(group.prompt or ""))
+    if groups[group.id] ~= journal_panes.groups[group.id] then lines[#lines + 1] = "group " .. groups[group.id] end
+  end
+  for id, text in pairs(journal_panes.groups) do
+    if not groups[id] then lines[#lines + 1] = "removed group " .. text end
+  end
+  journal_panes.groups = groups
   return lines
 end
 

@@ -43,7 +43,8 @@ function wakeup.time_text(minute)
   return string.format("%02d:%02d", math.floor(minute / 60), minute % 60)
 end
 
-local function on_day(value, wday)
+---Whether the Wakeup comes on the weekday number `wday`.
+function wakeup.has_day(value, wday)
   if not value.days then return true end
   for _, day in ipairs(value.days) do if day == wday then return true end end
   return false
@@ -56,7 +57,7 @@ function wakeup.next(value, now)
   for offset = 0, 8 do
     local time = os.time {year = today.year, month = today.month, day = today.day + offset,
       hour = math.floor(value.minute / 60), min = value.minute % 60, sec = 0}
-    if time and time > now and on_day(value, os.date("*t", time).wday) then return time end
+    if time and time > now and wakeup.has_day(value, os.date("*t", time).wday) then return time end
   end
 end
 
@@ -97,6 +98,17 @@ function wakeup.when_text(time, now)
   local next_day = os.date("*t", os.time {year = today.year, month = today.month, day = today.day + 1, hour = 12})
   if at.year == next_day.year and at.yday == next_day.yday then return "Tomorrow " .. clock end
   return SHORT[at.wday] .. " " .. clock
+end
+
+---A Wakeup from day names and a time, as an agent gives them, or nil and the reason.
+function wakeup.from_text(time, days)
+  local minute, numbers = wakeup.parse_time(time), nil
+  if not minute then return nil, "The time must be like 09:00" end
+  for _, name in ipairs(days or {}) do
+    numbers = numbers or {}
+    for index, day in ipairs(wakeup.DAYS) do if day == name then numbers[#numbers + 1] = index end end
+  end
+  return wakeup.valid {minute = minute, days = numbers}
 end
 
 ---Whether two Wakeups come at the same times.

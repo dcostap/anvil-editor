@@ -757,6 +757,10 @@ _Avoid_: off-screen indicator, scroll badge
 A time until which a Terminal's Pane is a Snoozed Pane. Until then, the Terminal Session needs nothing: its Unread Result, its agent's question, and its bell wait. Looking at it earlier does not end the Snooze; the user or an agent acting on request can remove it. At that time, the Pane returns to the work area and needs the user until the user looks at it, even when nothing else happened. The Project Sidebar then shows how long the Snooze was and when it ended, until the Terminal Session gets new work.
 _Avoid_: Reminder, timer
 
+**Wakeup**:
+The time of day, on every day or chosen weekdays, at which a Tab Group's Snoozed Panes return. A Snooze until the group wakes ends at the next Wakeup. A Snooze with its own time ignores Wakeups.
+_Avoid_: alarm, schedule, reminder
+
 **Snoozed Pane**:
 A Terminal's Pane with a Snooze. It is its own Pane Group, listed in the Snoozed section at the end of its Tab Group or of its Project in the Project Sidebar. It stays in its Tab Group and wakes there. Pane navigation and Pane numbers skip it, but Text Search still finds its Terminal.
 _Avoid_: hidden Pane, held Pane

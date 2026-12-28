@@ -1567,6 +1567,36 @@ test.describe("Sidebar Snoozes", function()
     end)
   end)
 
+  test.it("offers a Snooze until the Tab Group wakes and moves it with the Wakeup", function()
+    with_clock(function()
+      local actions, action = recorder()
+      local snoozes, spans = {}, {}
+      local view = SidebarView(action, {}, {}, snoozes, spans)
+      local projects, wakeup = model(), require "core.wakeup"
+      local at = os.date("*t", start + 3600)
+      local wake = {minute = at.hour * 60 + at.min}
+      projects[1].panes[2].tab_group, projects[1].panes[3].tab_group = "work", "plain"
+      projects[1].panes.tab_groups = {{id="work",name="Work",wake=wake},{id="plain",name="Plain"}}
+      view:set_model(projects, 1)
+      local first = wakeup.next(wake, start)
+      test.ok(not menu_labels(open_menu(view, actions, "asks")):find("Snooze until", 1, true))
+      choose(open_menu(view, actions, "done"), "Snooze until " .. wakeup.when_text(first, start))
+      test.equal(snoozes.done, first)
+      test.same(actions[#actions], {"request", "direct", "C:/P", {action = "snooze", pane = "done"}})
+      -- An own timer of another member does not follow the Wakeup.
+      snoozes.works = start + 3 * 86400
+      local function move(to)
+        return view:on_request(require("core.json").encode {action = "move_snoozes", path = "C:/P",
+          sessions = {"done", "works"}, from = first, to = to})
+      end
+      test.ok(move(first + 60))
+      test.equal(snoozes.done, first + 60); test.equal(spans.done.to, first + 60)
+      test.equal(snoozes.works, start + 3 * 86400)
+      test.not_ok(move("soon"))
+      test.equal(snoozes.done, first + 60)
+    end)
+  end)
+
   test.it("keeps the previous Snooze and sends no Pane change when saving fails", function()
     with_clock(function()
       local snoozes, requests = {}, {}

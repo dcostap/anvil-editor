@@ -160,8 +160,8 @@ An active turn can answer a steering request without ending its other work. If t
 | `memory_report` | Read process counters and Terminal allocations. Explicit `collect: true` adds a collection comparison and Lua owner census. |
 | `pane` | Create, split, move, focus, or close a Pane. Move it to another loaded Project. |
 | `project` | Open or unload a Project in the caller's Window, or fold or unfold its Sidebar row. |
-| `tab_group` | Create, change or delete a Tab Group, or put Panes in it and take them out. |
-| `snooze` | Set or remove Snooze for a Terminal's Pane; default to the caller's Terminal. |
+| `tab_group` | Create, change or delete a Tab Group, set its Wakeup, or put Panes in it and take them out. |
+| `snooze` | Set or remove Snooze for a Terminal's Pane, for a time or until its Tab Group wakes; default to the caller's Terminal. |
 | `open_file` | Open a file at a line in a new Pane or split. |
 | `diff_open` | Open a Git diff in a new Pane or split, with Diff Notes on its lines. |
 | `code_open` | Open a Code Tour of editable file ranges, with optional notes. |

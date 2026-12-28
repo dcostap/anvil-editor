@@ -270,6 +270,9 @@ command.add(function(view, ...)
   return SidebarView:is_class_of(view), view, ...
 end, {
   ["sidebar:snooze"] = function(view, target, hours) view:set_snooze(target, hours) end,
+  ["sidebar:snooze_until_wakeup"] = function(view, target, wake)
+    view:set_snooze_until(target, wakeup.next(wake, os.time()))
+  end,
   ["sidebar:snooze_custom"] = function(view, target) view:ask_snooze_hours(target) end,
   ["sidebar:tab_group"] = function(view, path, op, id, pane) view:tab_group_request(path, op, id, pane) end,
   ["sidebar:remove_snooze"] = function(view, target) view:set_snooze(target, nil) end,
@@ -338,7 +341,16 @@ function SidebarView:context_menu(row)
           args = {self, target, hours}}
       end
       times[#times + 1] = {label = "Custom…", command = "sidebar:snooze_custom", args = {self, target}}
-      items[#items + 1] = {label = "Snooze", items = times}
+      local wake
+      for _, group in ipairs((row.project.panes or {}).tab_groups or {}) do
+        if group.id == row.tab.tab_group then wake = group.wake end
+      end
+      if wake then
+        local now = os.time()
+        items[#items + 1] = {label = "Snooze until " .. wakeup.when_text(wakeup.next(wake, now), now),
+          command = "sidebar:snooze_until_wakeup", args = {self, target, wake}}
+      end
+      items[#items + 1] = {label = wake and "Snooze for" or "Snooze", items = times}
       if self.snoozes[target.session] then
         items[#items + 1] = {label = "Remove Snooze", command = "sidebar:remove_snooze", args = {self, target}}
       end
@@ -524,7 +536,37 @@ function SidebarView:on_request(text)
     end
     return true
   end
+  if ok and type(request) == "table" and request.action == "move_snoozes" then return self:move_snoozes(request) end
   return self:on_snooze_request(text)
+end
+
+-- A Tab Group got a new Wakeup. The Snoozes of `sessions` that end at its old time, `from`, now end at `to`.
+function SidebarView:move_snoozes(request)
+  local from, to = request.from, request.to
+  if type(request.sessions) ~= "table" or type(from) ~= "number" or type(to) ~= "number" or to <= 0 or to % 1 ~= 0 then
+    core.log_quiet("Sidebar Snooze move rejected")
+    return false
+  end
+  local moved = {}
+  for _, session in ipairs(request.sessions) do
+    if self.snoozes[session] == from then
+      moved[#moved + 1], self.snoozes[session] = session, to
+      if self.snooze_spans[session] then self.snooze_spans[session].to = to end
+    end
+  end
+  if #moved == 0 then return true end
+  local saved, err = self.action("snooze", moved[1])
+  if saved == false then
+    for _, session in ipairs(moved) do
+      self.snoozes[session] = from
+      if self.snooze_spans[session] then self.snooze_spans[session].to = from end
+    end
+    core.error("Could not save Snooze: %s", tostring(err))
+    return false
+  end
+  core.log_quiet("Sidebar Snoozes moved with their Tab Group's Wakeup: count=%d until=%d", #moved, to)
+  self:rebuild_rows()
+  return true
 end
 
 -- Agent control requests use absolute times, so delivery does not extend the requested Snooze.

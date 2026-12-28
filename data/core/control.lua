@@ -7,6 +7,7 @@ local net = require "net"
 local common = require "core.common"
 local agent_name = require "core.agent_name"
 local tab_groups = require "core.tab_groups"
+local wakeup = require "core.wakeup"
 local M = {}
 M.__index = M
 
@@ -65,13 +66,14 @@ end
 local id = string_schema(128)
 tool("memory_report", "Read this Project process's memory counters and Terminal allocations without changing focus. Set collect=true only for an explicit full Lua collection and owner census; this can pause the Project. Default reads counters without forcing collection. Other processes and remote Machines are excluded.",
   {collect = {type = "boolean"}}, nil, true)
-tool("snooze", "Set or remove Anvil's Snooze for a Terminal's Pane. Omit pane and terminal to target your own Terminal Session. For five hours, set seconds to 18000. Returns accepted when queued to the Sidebar. Snooze uses normal Pane hiding; it does not stop Pi or schedule a message.",
+tool("snooze", "Set or remove Anvil's Snooze for a Terminal's Pane. Omit pane and terminal to target your own Terminal Session. For five hours, set seconds to 18000. In a Tab Group with a wakeup, set until_group_wakes=true instead: the Pane comes back at the group's next wakeup. Prefer this there. Returns accepted when queued to the Sidebar. Snooze uses normal Pane hiding; it does not stop Pi or schedule a message.",
   {action = choice("set", "remove"), pane = id, terminal = id,
-    seconds = {type = "integer", minimum = 1, maximum = 31536000}, request_id = id},
+    seconds = {type = "integer", minimum = 1, maximum = 31536000}, until_group_wakes = {type = "boolean"}, request_id = id},
   {"action", "request_id"}, false)
-tool("tab_group", "Organize this Project's Tabs in named groups, like a web browser's tab groups. workspace_state lists the groups and each Pane's tab_group. create needs a name and can take Panes at once. update changes the given fields; color none removes the color. add puts Panes in the group, also from another one. ungroup takes Panes out of their group. delete removes a group and leaves its Tabs. Name members by pane or terminal ID. Groups and their Tabs stay in place across restarts. Focus does not change.",
+tool("tab_group", "Organize this Project's Tabs in named groups, like a web browser's tab groups. workspace_state lists the groups and each Pane's tab_group. create needs a name and can take Panes at once. update changes the given fields; color none removes the color. add puts Panes in the group, also from another one. ungroup takes Panes out of their group. delete removes a group and leaves its Tabs. wake_time, such as 09:00 in local time, brings its Snoozed Tabs back at that time on each of wake_days, or each day without wake_days; none removes the wakeup. Name members by pane or terminal ID. Groups and their Tabs stay in place across restarts. Focus does not change.",
   {action = choice("create", "update", "delete", "add", "ungroup"), group = id, name = string_schema(80),
     color = choice("none", table.unpack(require("core.tab_groups").COLORS)),
+    wake_time = string_schema(8), wake_days = {type = "array", items = choice(table.unpack(wakeup.DAYS)), maxItems = 7},
     panes = {type = "array", items = id, maxItems = 64}, terminals = {type = "array", items = id, maxItems = 64},
     request_id = id},
   {"action", "request_id"}, false)
@@ -206,10 +208,19 @@ function M:workspace_state(_, caller)
   return state
 end
 
+local function wake_state(wake)
+  if not wake then return end
+  local days = protocol_json.array()
+  for _, day in ipairs(wakeup.WEEK) do
+    if wakeup.has_day(wake, day) then days[#days + 1] = wakeup.DAYS[day] end
+  end
+  return {time = wakeup.time_text(wake.minute), days = days, next = wakeup.next(wake, os.time())}
+end
+
 function M:tab_group_state(group)
   local members = protocol_json.array()
   for index, pane in ipairs(tab_groups.members(group.id)) do members[index] = pane.id end
-  return {group = group.id, name = group.name, color = group.color, panes = members}
+  return {group = group.id, name = group.name, color = group.color, panes = members, wakeup = wake_state(group.wake)}
 end
 
 -- The Panes that `args` names by their own ID or by a Terminal Session in them.
@@ -234,9 +245,20 @@ function M:tab_group(args)
     return {status = "completed"}
   end
   local fields = {name = args.name, color = args.color ~= "none" and args.color or args.color and false}
+  if args.wake_time == "none" then
+    assert(not args.wake_days, "A group without a wakeup has no days")
+    fields.wake = false
+  elseif args.wake_time or args.wake_days then
+    local old = (args.action == "update" and tab_groups.find(args.group or "") or {}).wake
+    local time = args.wake_time or old and wakeup.time_text(old.minute)
+    local wake = assert(wakeup.from_text(assert(time, "wake_days needs wake_time"), args.wake_days))
+    -- A new time alone keeps the chosen days.
+    if not args.wake_days and old then wake.days = old.days end
+    fields.wake = wake
+  end
   if args.action == "create" then
     assert(args.name and not args.group, "create needs a name, and no group")
-    fields.color = fields.color or nil
+    fields.color, fields.wake = fields.color or nil, fields.wake or nil
     group = assert(tab_groups.create(fields, members))
   else
     group = assert(tab_groups.find(args.group or ""), "Tab Group not found")
@@ -256,8 +278,10 @@ end
 
 function M:snooze(args, caller)
   assert(not (args.pane and args.terminal), "Choose a Pane or a Terminal, not both")
-  assert(args.action == "set" and args.seconds or args.action == "remove" and not args.seconds,
-    "Set needs seconds; remove takes no seconds")
+  local group_wakes = args.until_group_wakes == true
+  assert(args.action == "set" and (args.seconds ~= nil) ~= group_wakes
+    or args.action == "remove" and not args.seconds and not group_wakes,
+    "Set needs seconds or until_group_wakes; remove takes neither")
   local snoozed = require "core.snoozed_panes"
   local pane, session
   if args.pane then
@@ -275,7 +299,11 @@ function M:snooze(args, caller)
   assert(pane and session, "Target must be a Terminal's Pane in this Project; otherwise specify pane or terminal")
   assert(snoozed.session(pane) == session, "The Pane shows another Terminal Session; target that Terminal instead")
   -- The Sidebar owns the shared times. Never replace its file from a Project process.
-  local until_time = args.action == "set" and os.time() + args.seconds or nil
+  local until_time = args.seconds and os.time() + args.seconds or nil
+  if group_wakes then
+    local wake = assert((tab_groups.of(pane) or {}).wake, "This Pane's Tab Group has no wakeup; set seconds instead")
+    until_time = wakeup.next(wake, os.time())
+  end
   local request = {action = "snooze", path = self.project_key, pane = pane.id, session = session, until_time = until_time}
   assert(system.pane_request("sidebar", self.project_key, json.encode(request)), "Anvil's Project Sidebar is unavailable")
   return {status = "accepted", pane = pane.id, terminal = session, until_time = until_time}

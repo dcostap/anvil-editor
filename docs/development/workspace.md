@@ -88,9 +88,11 @@ After each Pane change, `arrange_tabs` moves the Pane Groups of a Tab Group besi
 
 A new Pane beside a Tab joins that Tab's group: a split, a drop on a line, or Duplicate. Other new Panes go to the end, outside groups. A Pane request's target can name a `tab_group`, or false for none. A Snoozed Pane stays in its group and wakes in place.
 
+A group can have a Wakeup (`core.wakeup`): a minute of the day and optional weekdays, in local time. It does not run by itself. **Snooze until** in a Tab's menu, and `until_group_wakes` in the `snooze` tool, save the next Wakeup as a normal Snooze time, so a lost Wakeup cannot hide a Pane and a missed one ends the Snooze when Anvil next runs. A new Wakeup sends `move_snoozes` to the Sidebar, which moves only the Snoozes that end at the old time. Without a Wakeup, or outside the group, a saved time stays as it is.
+
 The Sidebar draws a group as a header row with its Tabs below. A click folds it; the fold is saved for each Window, as for Projects. Like a collapsed Project, a folded group still shows the Tabs that need the user. A drag of the header moves the block between the Project's other Tabs. It cannot move to another Project. The gap below a group is outside it.
 
-Run `ui/tab_groups.lua`, `ui/sidebar_view.lua`, `ui/panes.lua` and `ui/pane_workspace.lua` after changes. Check the `project-sidebar-groups` render scenario after visual changes.
+Run `ui/tab_groups.lua`, `ui/sidebar_view.lua`, `ui/panes.lua` and `ui/pane_workspace.lua` after changes. Check the `project-sidebar-groups` and `tab-group-dialog` render scenarios after visual changes.
 
 ## Simple Mode
 

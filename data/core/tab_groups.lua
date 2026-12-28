@@ -1,6 +1,8 @@
 -- Tab Groups: named groups of a Project's Tabs, as in a web browser. A Pane Group belongs to one Tab Group or to
 -- none. `panes.groups` keeps the members of a Tab Group beside each other, and `panes.tab_groups` lists the Tab Groups
 -- in the order that the Project Sidebar shows. A Tab Group stays when it has no Tab, until the user removes it.
+local core = require "core"
+local json = require "core.json"
 local panes = require "core.panes"
 local wakeup = require "core.wakeup"
 
@@ -64,6 +66,20 @@ function tab_groups.create(fields, members)
   return group
 end
 
+-- A Snooze until the group wakes is saved as a time, so a new Wakeup moves it. The Sidebar owns the saved times.
+local function move_snoozes(id, old, new)
+  if not old or not new or wakeup.same(old, new) then return end
+  local now, sessions = os.time(), {}
+  for _, pane in ipairs(tab_groups.members(id)) do
+    sessions[#sessions + 1] = pane.group.snoozed and require("core.snoozed_panes").session(pane) or nil
+  end
+  if #sessions == 0 then return end
+  local path = require("core.machine_project").root_key(core.root_project().path)
+  local sent = system.pane_request("sidebar", path, json.encode {action = "move_snoozes", path = path,
+    sessions = sessions, from = wakeup.next(old, now), to = wakeup.next(new, now)})
+  core.log_quiet("Tab Group %s: new Wakeup for %d Snoozed Tab(s) sent=%s", id, #sessions, tostring(sent))
+end
+
 ---Changes the given fields. False removes an optional field.
 function tab_groups.update(id, fields)
   local group = tab_groups.find(id)
@@ -75,6 +91,7 @@ function tab_groups.update(id, fields)
   if fields.color and not known_color(fields.color) then return nil, "The color is unknown" end
   local changed, err = tab_groups.valid(value)
   if not changed then return nil, err end
+  move_snoozes(id, group.wake, changed.wake)
   for key in pairs(group) do group[key] = nil end
   for key, field in pairs(changed) do group[key] = field end
   panes.tab_groups_changed("changed Tab Group " .. id)

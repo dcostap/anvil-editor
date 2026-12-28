@@ -204,6 +204,63 @@ test.describe("Tab Groups", function()
     test.equal(shown(), "a [Night work: b] c")
   end)
 
+  test.it("sets a Wakeup, its days, and removes it in the Dialog", function()
+    local work = filled()
+    request {action = "tab_group", op = "customize", id = work.id}
+    local shown_dialog = test.ok(dialog.current())
+    local function enter(text)
+      shown_dialog:focus(shown_dialog.time)
+      shown_dialog:perform("select_all"); shown_dialog:perform("backspace")
+      shown_dialog.time:on_text(text)
+      return shown_dialog.time:submit()
+    end
+    -- Without a time, days have no meaning.
+    shown_dialog:on_update()
+    test.not_ok(shown_dialog.days:toggle(1)); test.equal(tab_groups.find(work.id).wake, nil)
+    test.ok(enter "9")
+    shown_dialog:on_update()
+    test.same(work.wake, {minute = 540})
+    shown_dialog:focus(shown_dialog.name); shown_dialog:on_update()
+    test.equal(shown_dialog.time:get_text(), "09:00")
+    -- The week starts on Monday, so 6 and 7 are the weekend.
+    shown_dialog.days:toggle(6); shown_dialog.days:toggle(7)
+    test.same(work.wake, {minute = 540, days = {2, 3, 4, 5, 6}})
+    -- A new time keeps the days, and a wrong one changes nothing.
+    test.ok(enter "18:30"); test.not_ok(enter "25:00")
+    test.same(work.wake, {minute = 1110, days = {2, 3, 4, 5, 6}})
+    -- The last day stays on.
+    for index = 1, 5 do shown_dialog.days:toggle(index) end
+    test.same(work.wake.days, {6})
+    test.ok(enter "")
+    test.equal(work.wake, nil)
+    shown_dialog:close()
+  end)
+
+  test.it("moves the Snoozes that wait for it when its Wakeup changes", function()
+    local work, _, b = filled()
+    local sent, send = {}, system.pane_request
+    system.pane_request = function(route, _, text)
+      sent[#sent + 1] = {route, require("core.json").decode(text)}
+      return true
+    end
+    local ok, err = pcall(function()
+      test.ok(tab_groups.update(work.id, {wake = {minute = 540}}))
+      test.equal(#sent, 0, "Nothing waits yet")
+      panes.snooze(b)
+      test.ok(tab_groups.update(work.id, {name = "renamed"}))
+      test.equal(#sent, 0)
+      test.ok(tab_groups.update(work.id, {wake = {minute = 600}}))
+      test.equal(sent[1][1], "sidebar")
+      test.same(sent[1][2].sessions, {"b"})
+      test.equal(os.date("%H:%M", sent[1][2].from) .. " " .. os.date("%H:%M", sent[1][2].to), "09:00 10:00")
+      -- Without a Wakeup the saved times stay, so no Tab can wait forever.
+      test.ok(tab_groups.update(work.id, {wake = false}))
+      test.equal(#sent, 1)
+    end)
+    system.pane_request = send
+    assert(ok, err)
+  end)
+
   test.it("takes the View that its menu opens", function()
     local work = filled()
     request {action = "perform", command = "editor:open", tab_group = work.id}
