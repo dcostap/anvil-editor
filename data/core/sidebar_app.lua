@@ -193,6 +193,34 @@ local function save_snoozes(session)
   return true, pruned
 end
 
+-- The Tab Group prompts that did not go out, by Terminal Session. The Machine server writes them (`core.wakeup_prompts`).
+-- The choices that the user makes for them go back through a file that only the Sidebar writes.
+local failed_prompts, prompts_modified, prompts_check, prompt_requests = {}, nil, 0, {}
+local PROMPTS_SECONDS = 2
+local function load_failed_prompts()
+  local info = system.get_file_info(table.concat({USERDIR, "storage", "wakeups", "state"}, PATHSEP))
+  local modified = info and info.modified
+  if modified == prompts_modified then return false end
+  local ok, state, err = pcall(storage.load, "wakeups", "state")
+  if not ok or err then return false end
+  prompts_modified = modified
+  local before = next(failed_prompts) ~= nil
+  for session in pairs(failed_prompts) do failed_prompts[session] = nil end
+  for _, entry in ipairs(type(state) == "table" and state.pending or {}) do
+    if entry.failed then failed_prompts[entry.terminal] = entry end
+  end
+  return before or next(failed_prompts) ~= nil
+end
+local function answer_failed_prompt(session, choice)
+  local entry = failed_prompts[session]
+  if not entry then return false end
+  prompt_requests[require("core.wakeup_prompts").key(entry)] = {action = choice, attempt = entry.attempt}
+  local ok, saved, err = pcall(storage.save, "wakeups", "requests", prompt_requests)
+  if ok and saved then return true end
+  core.log_quiet("Sidebar prompt request not saved: %s", tostring(ok and err or saved))
+  return false
+end
+
 -- The shell lists recent Projects from a source that a Project publishes. Windows can all be empty after a
 -- restart, so the Sidebar publishes the saved recent Projects itself. A later Project replaces them.
 local function publish_recents()
@@ -338,6 +366,14 @@ local function add_surface(id, window)
       save_collapsed()
       return
     end
+    if action == "failed_prompt" then
+      local saved = answer_failed_prompt(row_id, target)
+      core.log_quiet("Sidebar failed prompt: Window=%d session=%s choice=%s saved=%s", id, row_id, target, tostring(saved))
+      for _, other in pairs(surfaces) do
+        if saved and other ~= surface then other.view:rebuild_rows(); other.redraw = true end
+      end
+      return saved
+    end
     if action == "seen" or action == "snooze" then
       if action == "seen" then
         save_seen()
@@ -436,7 +472,7 @@ local function add_surface(id, window)
     end
     core.log_quiet("Sidebar %s dropped: Window=%d row=%s is not in the model (%d rows)", action, id,
       tostring(row_id), #(core.project_sidebar or {}))
-  end, collapsed[id], seen, snoozes, snooze_spans)
+  end, collapsed[id], seen, snoozes, snooze_spans, failed_prompts)
   surfaces[id] = surface
   core.log_quiet("Sidebar surface created: Window=%d", id)
 end
@@ -780,8 +816,13 @@ function core.run_step()
   if system.get_time() >= helper_check then
     helper, helper_check = require("core.machine_invite").active_helper(), system.get_time() + HELPER_SECONDS
   end
+  local prompts_changed = false
+  if system.get_time() >= prompts_check then
+    prompts_changed, prompts_check = load_failed_prompts(), system.get_time() + PROMPTS_SECONDS
+  end
   for id, surface in pairs(surfaces) do
     if activate(id) then
+      if prompts_changed then surface.view:rebuild_rows(); core.redraw = true end
       if surface.view:set_helper(helper) then core.redraw = true end
       local visible, now = system.window_should_render(core.window), system.get_time()
       if core.project_sidebar_request and now - core.project_sidebar_request.started >= 5 then

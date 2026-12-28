@@ -1,4 +1,4 @@
--- The Dialog that names a Tab Group and sets its color and Wakeup. Each change applies at once.
+-- The Dialog that names a Tab Group and sets its color, Wakeup and prompt. Each change applies at once.
 local core = require "core"
 local style = require "core.style"
 local tab_groups = require "core.tab_groups"
@@ -7,6 +7,7 @@ local Dialog = require("core.ui.dialog").Dialog
 local layout = require "core.ui.layout"
 local Button = require "core.ui.button"
 local Chips = require "core.ui.chips"
+local TextArea = require "core.ui.text_area"
 local TextField = require "core.ui.text_field"
 
 local DAY_NAMES = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"}
@@ -34,11 +35,15 @@ function TabGroupDialog:new(group)
   self.days = Chips {options = days, enabled = group.wake ~= nil,
     is_on = function(day) return self:has_day(day) end,
     on_change = function(day, on) return self:set_day(day, on) end}
+  -- Each Pi of the group gets the prompt at the Wakeup.
+  self.prompt = tab_groups.can_prompt() and TextArea {text = group.prompt, min_lines = 3, max_lines = 10,
+    on_submit = function(text) return self:update {prompt = text:match("%S") and text or false} end} or nil
   self:set_body(Column {
     Field {title = "Name", stacked = true, control = self.name},
     Field {title = "Color", stacked = true, control = self.colors},
     Field {title = "Wakes at", stacked = true, control = self.time},
     Field {title = "On", stacked = true, control = self.days},
+    self.prompt and Field {title = "Prompt", stacked = true, control = self.prompt} or nil,
   })
   self.footer = Row {justify = "end",
     Button {label = "Done", kind = "primary", on_click = function() self:close() end}}

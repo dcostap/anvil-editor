@@ -758,7 +758,7 @@ A time until which a Terminal's Pane is a Snoozed Pane. Until then, the Terminal
 _Avoid_: Reminder, timer
 
 **Wakeup**:
-The time of day, on every day or chosen weekdays, at which a Tab Group's Snoozed Panes return. A Snooze until the group wakes ends at the next Wakeup. A Snooze with its own time ignores Wakeups.
+The time of day, on every day or chosen weekdays, at which a Tab Group's Snoozed Panes return. A Snooze until the group wakes ends at the next Wakeup. A Snooze with its own time ignores Wakeups. At the Wakeup, a Tab Group can also send a prompt to each of its Pis, except to one whose Snooze lasts longer.
 _Avoid_: alarm, schedule, reminder
 
 **Snoozed Pane**:

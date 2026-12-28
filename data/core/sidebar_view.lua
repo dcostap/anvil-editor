@@ -97,7 +97,8 @@ local GROUPS_ROWS = 16
 ---@param snoozes table<string, number>? The Snooze time of each Terminal Session, by its ID.
 ---@param snooze_spans table<string, {from: number, to: number}>? The start and end of each Terminal Session's last
 ---Snooze, by its ID, until the Terminal gets new work after it.
-function SidebarView:new(action, collapsed, seen, snoozes, snooze_spans)
+---@param failed_prompts table<string, table>? The Tab Group prompt that each Terminal Session did not get, by its ID.
+function SidebarView:new(action, collapsed, seen, snoozes, snooze_spans, failed_prompts)
   self.action, self.rows, self.scroll, self.bottom_scroll = action, {}, 0, 0
   self.collapsed = collapsed or {}
   -- When the user last looked at each Terminal Session, by its ID. Every surface shares it.
@@ -105,6 +106,7 @@ function SidebarView:new(action, collapsed, seen, snoozes, snooze_spans)
   -- Every surface shares the Snoozes too.
   self.snoozes = snoozes or {}
   self.snooze_spans = snooze_spans or {}
+  self.failed_prompts = failed_prompts or {}
   self.width, self.view_h = 240, 600
   self.main_h, self.bottom_h = 0, 0
   -- The search field's text, caret and selection. `query` is its text.
@@ -275,6 +277,11 @@ end, {
   end,
   ["sidebar:snooze_custom"] = function(view, target) view:ask_snooze_hours(target) end,
   ["sidebar:tab_group"] = function(view, path, op, id, pane) view:tab_group_request(path, op, id, pane) end,
+  ["sidebar:failed_prompt"] = function(view, session, choice)
+    if view.action("failed_prompt", session, choice) == false then return end
+    view.failed_prompts[session] = nil
+    view:rebuild_rows()
+  end,
   ["sidebar:remove_snooze"] = function(view, target) view:set_snooze(target, nil) end,
   ["sidebar:mark_read"] = function(view, item, session)
     view:look(item, session, os.time())
@@ -309,6 +316,11 @@ function SidebarView:tab_group_request(path, op, id, pane)
     tab = pane or nil})
 end
 
+-- A prompt that did not go out needs the user, also when the user looks at its Terminal.
+function SidebarView:attention(item, session)
+  return self.failed_prompts[session] and "error" or tab.attention(item, self.seen[session], self.snoozes[session])
+end
+
 -- Whether a Tab's Terminal runs on this PC. Only such a session can unload (`TerminalView:can_unload`).
 local function unloadable(project, item)
   return item.terminal ~= nil and item.terminal.state == "running" and not item.terminal.host
@@ -329,7 +341,10 @@ function SidebarView:context_menu(row)
           args = {self, path, pane, target.session, row.tab.terminal.host, not pi and row.tab.name or nil}}
       end
       -- An agent's question needs an answer, not a look.
-      if row.attention and row.attention ~= "blocked" then
+      if self.failed_prompts[target.session] then
+        items[#items + 1] = {label = "Retry Prompt", command = "sidebar:failed_prompt", args = {self, target.session, "retry"}}
+        items[#items + 1] = {label = "Discard Prompt", command = "sidebar:failed_prompt", args = {self, target.session, "discard"}}
+      elseif row.attention and row.attention ~= "blocked" then
         items[#items + 1] = {label = "Mark as Read", command = "sidebar:mark_read",
           args = {self, row.tab, target.session}}
       end
@@ -997,7 +1012,8 @@ function SidebarView:rebuild_rows()
     local session = row.tab.terminal and row.tab.terminal.session
     if session then
       local snooze = self.snoozes[session]
-      row.attention = tab.attention(row.tab, self.seen[session], snooze)
+      row.attention = self:attention(row.tab, session)
+      if self.failed_prompts[session] then row.agent = {failure = "Prompt not sent"} end
       -- A Terminal that waits for revival keeps its Snooze, so its row shows the Snooze too.
       if snooze and snooze > now then row.snooze = snooze end
       local span = self.snooze_spans[session]
@@ -1134,7 +1150,7 @@ function SidebarView:rebuild_rows()
     for _, id in ipairs(panes.held or {}) do held[id] = true end
     for _, terminal in ipairs(project.terminals or {}) do
       local bucket = (terminal.activity or 0) > 0 and age_bucket(terminal.activity, now)
-      local attention = tab.attention(tab.describe_session(terminal), self.seen[terminal.id], self.snoozes[terminal.id])
+      local attention = self:attention(tab.describe_session(terminal), terminal.id)
       if not shown[terminal.id] then
         project_row.pending = add_pending(project_row.pending,
           needs_user(attention, terminal.state == "running" and tab.agent(terminal)))
@@ -1201,7 +1217,7 @@ function SidebarView:rebuild_rows()
         local pending
         for _, terminal in ipairs(project.terminals or {}) do
           local item = tab.describe_session(terminal)
-          local attention = tab.attention(item, self.seen[terminal.id], self.snoozes[terminal.id])
+          local attention = self:attention(item, terminal.id)
           pending = add_pending(pending, needs_user(attention, item.agent))
         end
         if pending then group_row.pending = add_pending(group_row.pending, pending.kind, pending.count) end
@@ -1654,6 +1670,8 @@ function SidebarView:get_tooltip()
   if row and row.tab_group and row.tab_group.wake then return "Wakes " .. wakeup.long_text(row.tab_group.wake) end
   local item = row and row.tab
   if not item or not item.terminal then return nil end
+  local failed = self.failed_prompts[item.terminal.session]
+  if failed then return failed.error end
   local x, width = self:tab_bounds(row, self.width)
   if row.woke then
     local now = os.time()

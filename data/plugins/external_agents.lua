@@ -8,9 +8,7 @@ local command = require "core.command"
 local common = require "core.common"
 local Editor = require "core.editor"
 local keymap = require "core.keymap"
-local LineInput = require "core.line_input"
 local live = require "core.markdown.live_render"
-local Object = require "core.object"
 local panes = require "core.panes"
 local style = require "core.style"
 local ui = require "core.ui"
@@ -18,6 +16,7 @@ local Badge = require "core.ui.badge"
 local Button = require "core.ui.button"
 local EmptyState = require "core.ui.empty_state"
 local StatusDot = require "core.ui.status_dot"
+local TextArea = require "core.ui.text_area"
 local surface = require "core.ui.surface"
 local syntax = require "core.syntax"
 local TextView = require "core.textview"
@@ -29,8 +28,6 @@ local PROJECT_CHAT = "Project Chat" -- Not a valid External Agent name.
 local CHAT_ICON = view_icons.menu("\u{F0B79}") -- Material Design chat bubble.
 -- The thread keeps at most this many messages. A full page asks for the next page at once.
 local MAX_SHOWN, PAGE = 500, 100
--- The message box grows up to this many lines, then scrolls.
-local MAX_BOX_LINES = 8
 -- Messages of one author within this many seconds share one header.
 local GROUP_SECONDS = 300
 local EMPTY = {}
@@ -59,247 +56,6 @@ function plugin.request(method, params, on_reply)
   if not client then return on_reply({code = "offline", message = err}) end
   params.project = core.root_project().path
   client:request(method, params, nil, on_reply)
-end
-
-------------------------------------------------------------------------------------------------------------------
--- Line breaks
-
-local function continuation(text, pos)
-  local byte = text:byte(pos + 1)
-  return byte ~= nil and byte >= 0x80 and byte < 0xC0
-end
-
--- The end of the line that starts at `first` and must end by `stop`: after the last space that fits, or inside a
--- word that is wider than the line. A line has at least one character, and a cut never splits a UTF-8 sequence.
-local function fit(font, text, first, stop, width)
-  if font:get_width(text:sub(first + 1, stop)) <= width then return stop end
-  local low, high = first + 1, stop
-  while continuation(text, low) and low < stop do low = low + 1 end
-  while low < high do
-    local mid = math.floor((low + high + 1) / 2)
-    while mid > low and continuation(text, mid) do mid = mid - 1 end
-    if mid > low and font:get_width(text:sub(first + 1, mid)) <= width then low = mid else high = mid - 1 end
-    if mid == low then break end
-  end
-  -- Spaces after the last word that fits stay on its line.
-  if text:byte(low + 1) == 32 then
-    while low < stop and text:byte(low + 1) == 32 do low = low + 1 end
-    return low
-  end
-  for pos = low, first + 1, -1 do
-    if text:byte(pos) == 32 then return pos end
-  end
-  return low
-end
-
--- Breaks `text` into lines that fit `width`. Each line is {first, last}: byte offsets, without the line break.
-local function break_lines(font, text, width)
-  local lines, pos = {}, 0
-  while true do
-    local stop = (text:find("\n", pos + 1, true) or #text + 1) - 1
-    local first = pos
-    repeat
-      local last = fit(font, text, first, stop, width)
-      lines[#lines + 1] = {first, last}
-      first = last
-    until first >= stop
-    if stop >= #text then return lines end
-    pos = stop + 1
-  end
-end
-
-------------------------------------------------------------------------------------------------------------------
--- The message box: text in lines that wrap. Enter sends it; Shift+Enter starts a new line.
-
-local MessageBox = Object:extend()
-
-function MessageBox:new(placeholder)
-  self.input = LineInput("", true)
-  self.placeholder = placeholder
-  self.x, self.y, self.w, self.h, self.scroll = 0, 0, 0, 0, 0
-  -- Room on the right for a button.
-  self.trail = 0
-end
-
-function MessageBox:get_text() return self.input.text end
-
-function MessageBox:set_text(text)
-  self.input:set_text(text or "")
-  self.error, self.goal_x = nil, nil
-  core.redraw = true
-end
-
-function MessageBox:set_error(message)
-  self.error = message
-  core.redraw = true
-end
-
-function MessageBox:changed()
-  self.error, self.goal_x = nil, nil
-  core.redraw = true
-end
-
-function MessageBox:on_text(text)
-  self.input:insert(text)
-  self:changed()
-  return true
-end
-
-local function pad_x() return ui.metrics().pad_x end
-local function pad_y() return math.floor((ui.metrics().field_h - ui.font():get_height()) / 2) end
-
--- The box's lines for its width. The text, the width and the font size key the cache.
-function MessageBox:lines()
-  local font, width = ui.font(), math.max(1, self.w - pad_x() - math.max(pad_x(), self.trail))
-  local cache = self.cache
-  if not cache or cache.text ~= self.input.text or cache.width ~= width or cache.size ~= font:get_size() then
-    cache = {text = self.input.text, width = width, size = font:get_size(),
-      lines = break_lines(font, self.input.text, width)}
-    self.cache = cache
-  end
-  return cache.lines
-end
-
--- The height for `width`: one line up to MAX_BOX_LINES lines.
-function MessageBox:height_for(width)
-  self.w = width
-  local count = math.max(1, math.min(MAX_BOX_LINES, #self:lines()))
-  return count * ui.font():get_height() + 2 * pad_y()
-end
-
-function MessageBox:set_rect(x, y, w, h)
-  self.x, self.y, self.w, self.h = x, y, w, h
-end
-
-function MessageBox:contains(x, y)
-  return x >= self.x and x < self.x + self.w and y >= self.y and y < self.y + self.h
-end
-
--- The line of the offset `pos`. At a wrap, the offset belongs to the next line.
-function MessageBox:line_of(pos)
-  local lines = self:lines()
-  for i = #lines, 1, -1 do
-    if lines[i][1] <= pos then return i, lines[i] end
-  end
-  return 1, lines[1]
-end
-
-function MessageBox:offset_at(x, y)
-  local lines, font = self:lines(), ui.font()
-  local row = math.floor((y - self.y - pad_y() + self.scroll) / font:get_height()) + 1
-  local line = lines[math.max(1, math.min(#lines, row))]
-  return self.input:offset_at(font, x - self.x - pad_x(), line[1], line[2])
-end
-
--- Moves the caret one line up or down at the same x, as an Editor does.
-function MessageBox:move_line(delta, select)
-  local font, text = ui.font(), self.input.text
-  local i, line = self:line_of(self.input.caret)
-  local goal = self.goal_x or font:get_width(text:sub(line[1] + 1, self.input.caret))
-  local lines = self:lines()
-  local target = lines[i + delta]
-  local pos = not target and (delta < 0 and 0 or #text) or self.input:offset_at(font, goal, target[1], target[2])
-  self.input:set_caret(pos, select)
-  self.goal_x = goal
-  core.redraw = true
-end
-
----Performs an editor line command, without its "core:" prefix. Returns false for a command that the box does
----not have.
-function MessageBox:perform(name)
-  local kind, direction = name:match("^(%a+)_to_(%a+)_line$")
-  if (kind == "move" or kind == "select") and (direction == "previous" or direction == "next") then
-    self:move_line(direction == "previous" and -1 or 1, kind == "select")
-    return true
-  end
-  local before = self.input.text
-  if not self.input:perform(name) then return false end
-  if self.input.text ~= before then self:changed() else self.goal_x = nil end
-  core.redraw = true
-  return true
-end
-
-function MessageBox:on_mouse_pressed(x, y, clicks)
-  local pos = self:offset_at(x, y)
-  self.goal_x = nil
-  if clicks >= 3 then
-    self.input:perform("select_all")
-  elseif clicks == 2 then
-    self.input:set_caret(pos)
-    self.input:perform("move_to_next_word_end")
-    local last = self.input.caret
-    self.input:perform("move_to_previous_word_start")
-    self.input.anchor, self.input.caret = self.input.caret, last
-  else
-    self.input:set_caret(pos, keymap.modkeys.shift)
-    self.selecting = true
-  end
-  core.redraw = true
-  return true
-end
-
-function MessageBox:on_mouse_moved(x, y)
-  if not self.selecting then return false end
-  self.input:set_caret(self:offset_at(x, y), true)
-  core.redraw = true
-  return true
-end
-
-function MessageBox:on_mouse_released() self.selecting = false end
-
--- Scrolls the box's text by `lines`. Returns false when the text fits.
-function MessageBox:scroll_lines(lines)
-  local font_h = ui.font():get_height()
-  local max = math.max(0, #self:lines() * font_h - (self.h - 2 * pad_y()))
-  if max == 0 then return false end
-  self.scroll = math.max(0, math.min(max, self.scroll - lines * font_h))
-  self.scrolled = true
-  core.redraw = true
-  return true
-end
-
-function MessageBox:draw(focused)
-  local m, font = ui.metrics(), ui.font()
-  local x, y, w, h = self.x, self.y, self.w, self.h
-  local font_h = font:get_height()
-  surface.draw("well", x, y, w, h, m.control_radius, self.error and style.dialog_danger or focused and style.dialog_focus_ring or nil)
-  local input, lines, text = self.input, self:lines(), self.input.text
-  local caret_line = self:line_of(input.caret)
-  local view_h = h - 2 * pad_y()
-  -- The text scrolls as little as it can to keep the caret in view, unless the wheel moved it.
-  local max = math.max(0, #lines * font_h - view_h)
-  if focused and not self.selecting and not self.scrolled then
-    local caret_y = (caret_line - 1) * font_h
-    self.scroll = math.max(caret_y + font_h - view_h, math.min(self.scroll, caret_y))
-  end
-  self.scroll = math.max(0, math.min(max, self.scroll))
-  local tx, ty = x + pad_x(), y + pad_y() - self.scroll
-  core.push_clip_rect(x + m.border, y + pad_y(), w - 2 * m.border, view_h)
-  if text == "" and self.placeholder then
-    renderer.draw_text(font, self.placeholder, tx, ty, style.dialog_placeholder)
-  end
-  local first, last = input:selection()
-  for i, line in ipairs(lines) do
-    local ly = ty + (i - 1) * font_h
-    if ly + font_h > y and ly < y + h then
-      if focused and first ~= last and first <= line[2] and last >= line[1] then
-        local from, to = math.max(first, line[1]), math.min(last, line[2])
-        local left = font:get_width(text:sub(line[1] + 1, from))
-        local width = font:get_width(text:sub(from + 1, to))
-        -- A selected line break shows as a space at the line's end.
-        if last > line[2] and text:byte(line[2] + 1) == 10 then width = width + font:get_width(" ") end
-        renderer.draw_rect(tx + left, ly, width, font_h, style.selection)
-      end
-      renderer.draw_text(font, text:sub(line[1] + 1, line[2]), tx, ly, style.dialog_text)
-    end
-  end
-  if focused then
-    local line = lines[caret_line]
-    local caret_x = font:get_width(text:sub(line[1] + 1, input.caret))
-    renderer.draw_rect(tx + caret_x, ty + (caret_line - 1) * font_h, math.max(1, math.floor(1.5 * SCALE)), font_h,
-      style.dialog_text_strong)
-  end
-  core.pop_clip_rect()
 end
 
 ------------------------------------------------------------------------------------------------------------------
@@ -456,7 +212,7 @@ function ExternalAgentView:new(agent)
   self.stick = true
   self.content_h, self.last_max = 0, 0
   self.project_chat = agent == PROJECT_CHAT
-  self.field = MessageBox(self.project_chat and "Message" or "Message " .. agent)
+  self.field = TextArea {placeholder = self.project_chat and "Message" or "Message " .. agent}
   if self.project_chat then
     self.view_icon = CHAT_ICON
     self.recipient_button = Button { label = "To: Choose agent", icon = ui.icons.chevron_down, kind = "ghost",
@@ -1421,6 +1177,6 @@ command.add(nil, {
     {keywords = {"agent", "external agents", "Pi", "antigravity", "agy", "conversation", "message", "reply"}, opens_view = true}),
 })
 
-plugin.break_lines = break_lines
+plugin.break_lines = TextArea.break_lines
 
 return plugin

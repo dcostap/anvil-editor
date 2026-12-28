@@ -88,6 +88,17 @@ test.describe("Agent editor control", function()
     -- A new time alone keeps the days.
     woken = control:call("tab_group", {action = "update", group = made.group, wake_time = "7:30", request_id = "w2"}, "agent")
     test.equal(woken.wakeup.time .. " " .. table.concat(woken.wakeup.days, ","), "07:30 mon,fri")
+    local storage = require "core.storage"
+    woken = control:call("tab_group", {action = "update", group = made.group, wake_prompt = "Go on", request_id = "w4"}, "agent")
+    test.equal(woken.wake_prompt, "Go on"); test.equal(woken.prompts_not_sent, nil)
+    storage.save("wakeups", "state", {done = {}, pending = {
+      {id = "wake-" .. made.group .. "-5", terminal = "t1", time = 5, failed = 6, error = "No API key"},
+      {id = "wake-" .. made.group .. "-5", terminal = "t2", time = 5}, {id = "wake-other-5", terminal = "t3", failed = 6}}})
+    test.same(control:call("workspace_state", {}, "agent").tab_groups[1].prompts_not_sent,
+      {{terminal = "t1", time = 5, error = "No API key"}})
+    storage.clear("wakeups")
+    test.equal(control:call("tab_group", {action = "update", group = made.group, wake_prompt = "", request_id = "w5"},
+      "agent").wake_prompt, nil)
     test.equal(control:call("tab_group", {action = "update", group = made.group, wake_time = "none",
       request_id = "w3"}, "agent").wakeup, nil)
     control:call("tab_group", {action = "ungroup", panes = {b.id}, request_id = "g4"}, "agent")

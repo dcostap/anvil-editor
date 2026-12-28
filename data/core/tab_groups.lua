@@ -25,7 +25,13 @@ function tab_groups.valid(value)
   local prompt = type(value.prompt) == "string" and value.prompt:match("%S") and value.prompt or nil
   if prompt and #prompt > tab_groups.PROMPT_LIMIT then return nil, "The prompt is too long" end
   return {id = value.id, name = name, color = known_color(value.color), wake = wakeup.valid(value.wake),
-    prompt = prompt, before = type(value.before) == "string" and value.before or nil}
+    prompt = prompt, since = type(value.since) == "number" and value.since or nil, before = type(value.before) == "string" and value.before or nil}
+end
+
+local NO_PROMPT = "Only a Project on this PC can send a prompt"
+---Whether this Project can send prompts. This PC's Machine server delivers them, and only to its own Terminals.
+function tab_groups.can_prompt()
+  return require("core.machine_project").parse(core.root_project().path) == nil and not require("core.fs").machine
 end
 
 function tab_groups.list() return panes.tab_groups end
@@ -54,6 +60,8 @@ function tab_groups.create(fields, members)
   if #panes.tab_groups >= tab_groups.LIMIT then return nil, "This Project has too many Tab Groups" end
   local value = {id = "tabs-" .. require("net").random_token():sub(1, 12)}
   for key, field in pairs(fields) do value[key] = field end
+  value.since = value.wake and value.prompt and os.time() or nil
+  if value.prompt and not tab_groups.can_prompt() then return nil, NO_PROMPT end
   local group, err = tab_groups.valid(value)
   if not group then return nil, err end
   panes.tab_groups[#panes.tab_groups + 1] = group
@@ -88,10 +96,14 @@ function tab_groups.update(id, fields)
   for key, field in pairs(group) do value[key] = field end
   for key, field in pairs(fields) do value[key] = field or nil end
   if fields.wake and not wakeup.valid(fields.wake) then return nil, "The Wakeup is invalid" end
+  if fields.prompt and not tab_groups.can_prompt() then return nil, NO_PROMPT end
   if fields.color and not known_color(fields.color) then return nil, "The color is unknown" end
   local changed, err = tab_groups.valid(value)
   if not changed then return nil, err end
   move_snoozes(id, group.wake, changed.wake)
+  -- The prompt runs from the first Wakeup after this time. Without it, a new prompt would run for a time that passed.
+  if not changed.wake or not changed.prompt then changed.since = nil
+  elseif not group.prompt or not wakeup.same(group.wake, changed.wake) then changed.since = os.time() end
   for key in pairs(group) do group[key] = nil end
   for key, field in pairs(changed) do group[key] = field end
   panes.tab_groups_changed("changed Tab Group " .. id)

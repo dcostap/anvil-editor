@@ -61,6 +61,16 @@ function wakeup.next(value, now)
   end
 end
 
+---The last time at or before `now` at which the Wakeup came, in Unix seconds.
+function wakeup.previous(value, now)
+  local today = os.date("*t", now)
+  for offset = 0, 8 do
+    local time = os.time {year = today.year, month = today.month, day = today.day - offset,
+      hour = math.floor(value.minute / 60), min = value.minute % 60, sec = 0}
+    if time and time <= now and wakeup.has_day(value, os.date("*t", time).wday) then return time end
+  end
+end
+
 ---The days before the time: "" for every day, "Mon–Fri", or "Mon, Wed".
 function wakeup.days_text(value)
   if not value.days then return "" end

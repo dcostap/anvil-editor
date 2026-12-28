@@ -950,3 +950,95 @@ test("Pi draws Anvil agent tools for the user", () => {
   assert.ok(renderer("agent_read").renderCall({terminal, project}, theme, context()).render(20).every(line => line.length <= 20),
     "A long call line is cut at the screen edge");
 });
+
+// A Tab Group's prompt must reach the conversation exactly once. Pi drops a queued custom message when the user presses
+// Escape, so only the message in the conversation file proves the delivery.
+test("a wakeup prompt counts as delivered only from the conversation, and comes back after Pi drops it", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "anvil-pi-wakeup-"));
+  const old = process.env.ANVIL_TERMINAL_AGENT_REPORT;
+  process.env.ANVIL_TERMINAL_AGENT_REPORT = path.join(dir, "terminal-sessions", "terminal.agent");
+  const file = path.join(dir, "session.jsonl");
+  let entries = [], commands = [], latest, idle = true, sent = [], steers = 0, receipts = [], broken = false;
+  const ctx = {mode: "tui", isIdle: () => idle, abort() {}, model: {provider: "local", id: "scripted"}, ui: {notify() {}},
+    sessionManager: {getSessionId: () => "s", getSessionFile: () => file, getBranch: () => entries, getEntries: () => entries}};
+  // One Pi process: its own handlers on the shared conversation.
+  function start() {
+    const handlers = new Map();
+    require("../data/tools/agent-sessions/pi-control.cjs")({
+      events: {emit(name) { if (name === "anvil:agent-steer") steers++; }}, registerTool() {}, registerMcpServer() {},
+      unregisterMcpServer() {}, getThinkingLevel: () => "off", sendUserMessage() {},
+      on(name, fn) { const previous = handlers.get(name); handlers.set(name, async (...a) => { await previous?.(...a); return fn(...a); }); },
+      appendEntry(customType, data) { entries.push({type: "custom", customType, data}); },
+      sendMessage(message, options) { if (broken) return; sent.push({message, options}); idle = false; }});
+    return handlers;
+  }
+  const land = message => entries.push({type: "custom_message", customType: message.customType, content: message.content,
+    details: message.details});
+  const server = http.createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    latest = JSON.parse(body);
+    receipts.push(...latest.receipts);
+    res.writeHead(200, {"content-type": "application/json"});
+    res.end(JSON.stringify({commands}));
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  const status = id => receipts.filter(r => r.id === id).at(-1)?.status;
+  const settle = () => new Promise(resolve => setTimeout(resolve, 1200));
+  let pi;
+  try {
+    await fs.mkdir(path.join(dir, "machine", "agents"), {recursive: true});
+    await fs.writeFile(path.join(dir, "machine", "agents", "terminal.json"), JSON.stringify({version: 1,
+      url: `http://127.0.0.1:${server.address().port}`, token: "t"}));
+    pi = start();
+    await pi.get("session_start")({}, ctx);
+    // Busy: the prompt steers, and nothing proves it yet.
+    idle = false;
+    commands = [{id: "wake-1", action: "wakeup", text: "Check the build", group: "Daily", attempt: 0}];
+    await until(() => sent.length === 1);
+    assert.equal(sent[0].message.content, "Check the build");
+    assert.equal(sent[0].options.deliverAs, "steer");
+    assert.equal(steers, 1, "A waiting tool must let go of Pi");
+    await settle();
+    assert.equal(status("wake-1"), "pending");
+    assert.equal(sent.length, 1, "Pi still has it in its queue");
+    // The user presses Escape: Pi settles without the message, so it goes again.
+    idle = true;
+    await until(() => sent.length === 2);
+    // It is in the conversation, but Pi writes a new conversation's file only after the first answer.
+    land(sent[1].message);
+    await settle();
+    assert.equal(status("wake-1"), "pending");
+    await fs.writeFile(file, "{}\n");
+    await until(() => status("wake-1") === "accepted");
+    assert.equal(sent.length, 2);
+    // Pi died and came back. Anvil does not know the outcome and asks again.
+    await pi.get("session_shutdown")({}, ctx);
+    receipts = []; idle = true;
+    pi = start();
+    await pi.get("session_start")({}, ctx);
+    await until(() => status("wake-1") === "accepted");
+    assert.equal(sent.length, 2, "The conversation already has it");
+    // Pi that never takes the prompt fails visibly, and only a new attempt tries again.
+    broken = true;
+    commands = [{id: "wake-2", action: "wakeup", text: "Again", group: "Daily", attempt: 0}];
+    const deadline = Date.now() + 25000;
+    while (status("wake-2") !== "failed") {
+      if (Date.now() > deadline) throw new Error("The lost prompt did not fail");
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    broken = false;
+    await settle();
+    assert.equal(sent.length, 2);
+    commands = [{...commands[0], attempt: 1}];
+    await until(() => sent.length === 3);
+    land(sent[2].message);
+    await until(() => status("wake-2") === "accepted");
+  } finally {
+    await pi?.get("session_shutdown")({}, ctx);
+    server.closeAllConnections?.();
+    await new Promise(resolve => server.close(resolve));
+    if (old === undefined) delete process.env.ANVIL_TERMINAL_AGENT_REPORT; else process.env.ANVIL_TERMINAL_AGENT_REPORT = old;
+    await fs.rm(dir, {recursive: true, force: true});
+  }
+});

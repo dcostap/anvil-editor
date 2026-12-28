@@ -90,6 +90,16 @@ A new Pane beside a Tab joins that Tab's group: a split, a drop on a line, or Du
 
 A group can have a Wakeup (`core.wakeup`): a minute of the day and optional weekdays, in local time. It does not run by itself. **Snooze until** in a Tab's menu, and `until_group_wakes` in the `snooze` tool, save the next Wakeup as a normal Snooze time, so a lost Wakeup cannot hide a Pane and a missed one ends the Snooze when Anvil next runs. A new Wakeup sends `move_snoozes` to the Sidebar, which moves only the Snoozes that end at the old time. Without a Wakeup, or outside the group, a saved time stays as it is.
 
+A group's prompt goes to each of its Pis at the Wakeup, also to one that is busy, not snoozed or unloaded. `core.wakeup_prompts` runs in the Machine server, because no Project process has to be open. It reads the saved Workspaces, so a group on another Machine's Project has no prompt, and a Pi that runs on another Machine fails with a message. The rules:
+
+- `since` in the group's record is the time of the last change to the Wakeup, or when the prompt was added. Only a later Wakeup sends it. Missed Wakeups send it once.
+- `storage/wakeups/state` holds the last Wakeup of each group and one entry for each prompt on its way. One save writes both.
+- An entry has the same ID in each try. It goes away only when Pi says that the prompt is in its conversation file. Pi's queue is no proof: Escape empties it.
+- At most two Pis start at the same time. An entry without a Pi that takes it fails after five minutes. A busy Pi and an Anvil without a Window do not count as failures.
+- A failed entry stays until the user chooses **Retry Prompt** or **Discard Prompt** in the Tab's menu, its Tab closes, or the group's next Wakeup replaces it. The Sidebar writes the choice to `storage/wakeups/requests`.
+
+In Pi, `pi-control.cjs` handles the `wakeup` command. It adds the prompt as an `anvil-wakeup` message with the entry's ID, steers a busy Pi, and sends again when an idle Pi lost it. Run `runtime/wakeup_prompts.lua`, `ui/control_pi.lua` and `node --test tests/pi-control.test.cjs` after changes.
+
 The Sidebar draws a group as a header row with its Tabs below. A click folds it; the fold is saved for each Window, as for Projects. Like a collapsed Project, a folded group still shows the Tabs that need the user. A drag of the header moves the block between the Project's other Tabs. It cannot move to another Project. The gap below a group is outside it.
 
 Run `ui/tab_groups.lua`, `ui/sidebar_view.lua`, `ui/panes.lua` and `ui/pane_workspace.lua` after changes. Check the `project-sidebar-groups` and `tab-group-dialog` render scenarios after visual changes.

@@ -201,6 +201,7 @@ end
 -- Its tone is "warn", "error" or "result" for an Unread Result.
 -- A time under an hour counts seconds, so `ticking` tells the caller to draw again each second.
 function tab.agent_line(agent, now, unread)
+  if agent.failure then return agent.failure, nil, "error", false end
   if agent.command then
     local elapsed = math.max(0, (agent.finished or now) - agent.since)
     local text = agent.finished and (agent.state == "error" and "Failed" or "Done") or "Running"

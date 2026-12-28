@@ -7,6 +7,10 @@ const path = require("node:path");
 const { randomUUID } = require("node:crypto");
 const ENTRY = "anvil-control";
 const MCP_USED = "anvil-mcp-used";
+// A Tab Group's prompt. The message carries its ID, so the conversation itself proves the delivery.
+const WAKEUP = "anvil-wakeup";
+// How long an idle Pi may take to show a prompt that it got, and how often Anvil sends a prompt that Pi lost.
+const WAKEUP_WAIT = 3000, WAKEUP_TRIES = 3;
 // The longest time that a user message waits for its turn to start before Anvil sends Pi more messages.
 const START_WAIT = 10000;
 // Project Chat: at most this many messages wait for Anvil, and one exchange carries at most CHAT_BATCH bytes of them.
@@ -247,7 +251,7 @@ module.exports = function (pi) {
   let instance, agentName, usedMcp, footerLabel;
   const moveKey = Symbol.for("pi.sessionMove");
   // Keep the branch's retry history separate from the small amount of work in each exchange.
-  const receipts = new Map(), awaiting = new Set(), tasks = new Map();
+  const receipts = new Map(), awaiting = new Set(), tasks = new Map(), wakeups = new Map();
   const outboxes = new Map([[discovery, new Map()], [hostDiscovery, new Map()]]);
   const reports = new Map();
   // The models that /model offers: the scoped models, or else every model with credentials.
@@ -441,13 +445,44 @@ module.exports = function (pi) {
     return true;
   }
 
+  // Pi drops a queued custom message when the user presses Escape or takes the queue back, and a crash loses it. So a
+  // prompt stays "pending" until the conversation has it on the disk, and goes again when an idle Pi lost it.
+  function deliverWakeups() {
+    if (!wakeups.size) return;
+    const landed = new Set(ctx.sessionManager.getEntries().filter(e => e.type === "custom_message" && e.customType === WAKEUP)
+      .map(e => e.details?.requestId));
+    const finish = (wake, status, error) => {
+      wakeups.delete(wake.command.id);
+      Object.assign(wake.receipt, {status, error});
+      reportReceipt(wake.receipt);
+    };
+    for (const wake of wakeups.values()) {
+      const {command} = wake, idle = ctx.isIdle();
+      if (landed.has(command.id)) {
+        // Pi writes the file of a new conversation after its first answer.
+        if (idle || fsSync.existsSync(ctx.sessionManager.getSessionFile() || "")) finish(wake, "accepted");
+        continue;
+      }
+      if (deferred.length || blocked() || wake.tries && (!idle || Date.now() - wake.sent < WAKEUP_WAIT)) continue;
+      if (wake.tries === WAKEUP_TRIES) { finish(wake, "failed", "Pi did not take the prompt"); continue; }
+      wake.tries++;
+      wake.sent = Date.now();
+      try {
+        pi.sendMessage({customType: WAKEUP, content: command.text, display: true,
+          details: {requestId: command.id, group: command.group}}, {triggerTurn: true, deliverAs: "steer"});
+        if (!idle) pi.events.emit("anvil:agent-steer", undefined);
+      } catch (error) { finish(wake, "failed", String(error.message || error).slice(0, 512)); }
+    }
+  }
+
   function receive(command, endpoint) {
     if (!command || typeof command.id !== "string" || command.id.length > 128) return;
     // The move has copied the old file. Leave the command in the server queue for the moved conversation.
     const move = process[moveKey];
     if (move && move.source === ctx.sessionManager.getSessionFile()) return;
     const previous = receipts.get(command.id);
-    if (previous) {
+    const again = command.action === "wakeup" && previous?.status === "failed" && command.attempt > (previous.attempt ?? -1);
+    if (previous && !again) {
       reportReceipt(previous); // A retry after reload needs its answer, not another delivery.
       return;
     }
@@ -461,7 +496,16 @@ module.exports = function (pi) {
   function dispatch(command, receipt, queued = false) {
     const {endpoint} = receipt;
     try {
-      if (command.action === "interrupt") {
+      if (command.action === "wakeup") {
+        receipt.attempt = command.attempt;
+        if (typeof command.text !== "string" || !command.text.trim() || Buffer.byteLength(command.text) > 32768) {
+          throw new Error("Invalid prompt");
+        }
+        receipt.status = "pending";
+        wakeups.set(command.id, {command, receipt, tries: 0, sent: 0});
+        reportReceipt(receipt);
+        deliverWakeups();
+      } else if (command.action === "interrupt") {
         saveReceipt(receipt);
         ctx.abort();
       } else if (command.action === "human") {
@@ -578,6 +622,13 @@ module.exports = function (pi) {
       [parts[2].trimEnd(), s => theme.fg("customMessageText", s)]], box(theme, options.outputPad ?? 1));
   });
 
+  pi.registerMessageRenderer?.(WAKEUP, (message, options, theme) => {
+    if (typeof message.content !== "string") return undefined;
+    const title = `Wakeup${message.details?.group ? " of " + clean(message.details.group) : ""}`;
+    return view([[title, s => theme.fg("customMessageLabel", theme.bold(s))], ["", s => s],
+      [message.content.trimEnd(), s => theme.fg("customMessageText", s)]], box(theme, options.outputPad ?? 1));
+  });
+
   async function exchangeAt(file, register) {
     const next = JSON.parse(await fs.readFile(file, "utf8"));
     if (next.version !== 1 || !/^http:\/\/127\.0\.0\.1:\d+$/.test(next.url)
@@ -686,6 +737,7 @@ module.exports = function (pi) {
         const {command, receipt} = deferred.shift();
         dispatch(command, receipt, true);
       }
+      deliverWakeups();
       // Anvil's MCP server runs in the Machine server, so Pi registers it there. The Project process that shows this
       // Terminal also reports on it, for its Panes and for pi_start.
       try { await exchangeAt(discovery, false); } catch {}
@@ -710,7 +762,7 @@ module.exports = function (pi) {
     usedMcp = typeof ctx.ui?.setFooterLabel === "function" && ctx.sessionManager.getEntries().some(entry =>
       entry.type === "custom" && entry.customType === MCP_USED && entry.data === ctx.sessionManager.getSessionId());
     chat.length = 0; request = null;
-    receipts.clear(); awaiting.clear(); tasks.clear(); reports.clear(); active = null; lastMessage = null;
+    receipts.clear(); wakeups.clear(); awaiting.clear(); tasks.clear(); reports.clear(); active = null; lastMessage = null;
     for (const outbox of outboxes.values()) outbox.clear();
     listsTime = 0; compactionError = undefined;
     const entries = ctx.sessionManager.getBranch();
@@ -758,6 +810,10 @@ module.exports = function (pi) {
     post({kind: "user", text: event.text, request});
   });
   pi.on("message_end", event => {
+    if (event.message.role === "custom" && event.message.customType === WAKEUP && !stopped) {
+      request = event.message.details?.requestId;
+      post({kind: "user", text: textOf(event.message.content), request});
+    }
     if (event.message.role !== "assistant") return;
     lastMessage = event.message;
     // Text before tool calls is output on the way. The text that ends a turn is an answer.

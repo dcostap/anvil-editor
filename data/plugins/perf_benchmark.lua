@@ -1440,7 +1440,8 @@ local function scenario_is_ready()
     if require("core.ui.dialog").current() then return true end
     config.transitions = false
     local group = assert(require("core.tab_groups").create {name = "Daily", color = "green",
-      wake = {minute = 540, days = {2, 3, 4, 5, 6}}})
+      wake = {minute = 540, days = {2, 3, 4, 5, 6}},
+      prompt = "Check the overnight builds and fix what broke.\nReport only what needs my decision."})
     require("core.tab_group_dialog").open(group.id)
     return false
   end

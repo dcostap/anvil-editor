@@ -231,6 +231,23 @@ test.describe("Tab Groups", function()
     -- The last day stays on.
     for index = 1, 5 do shown_dialog.days:toggle(index) end
     test.same(work.wake.days, {6})
+    -- Enter starts a line in the prompt. Escape closes the Dialog and keeps the text.
+    test.equal(work.since, nil)
+    shown_dialog:focus(shown_dialog.prompt)
+    shown_dialog.prompt:on_text("Check the build")
+    shown_dialog:confirm()
+    shown_dialog.prompt:on_text("and report")
+    shown_dialog:cancel()
+    test.equal(dialog.current(), nil)
+    test.equal(work.prompt, "Check the build\nand report")
+    -- The prompt starts with the next Wakeup. Its text can change without a new start.
+    test.ok(work.since and work.since <= os.time())
+    work.since = 5
+    test.ok(tab_groups.update(work.id, {prompt = "Other"})); test.equal(work.since, 5)
+    test.ok(tab_groups.update(work.id, {wake = {minute = 60}})); test.ok(work.since > 5)
+    request {action = "tab_group", op = "customize", id = work.id}
+    shown_dialog = dialog.current()
+    test.equal(shown_dialog.prompt:get_text(), "Other")
     test.ok(enter "")
     test.equal(work.wake, nil)
     shown_dialog:close()

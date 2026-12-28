@@ -16,7 +16,7 @@ local function publish(path, value)
 end
 
 -- `open_ids` lists the Terminal Session records without a closed marker.
-function M.new(server, live_record, open_ids, saved_session)
+function M.new(server, live_record, open_ids, saved_session, wakeup_terminal)
   -- One Control for each Project, keyed by its path. It holds the Project's Pi conversations.
   local controls, registered = {}, {}
   local pending = {}
@@ -274,7 +274,56 @@ function M.new(server, live_record, open_ids, saved_session)
       server.reply(client, id, {result = {}}, json.encode(value))
     end, function() return client.dead end, "work:" .. client.device .. ":" .. params.caller)
   end
-  -- New Pi and revival both load the Project without focus, then wait for its shell before answering.
+  -- Starts Pi in the Project `root`, or revives its Terminal `revive`. A Project that is not loaded loads without focus
+  -- first. `done(ok, result, code)` runs once, when the shell is ready, unless `dead()`. Without a loaded Project, no
+  -- Window can load one, and the code is "no_window".
+  local function start(root, revive, dead, done)
+    if not hub then return done(false, "Agent control is disabled", "disabled") end
+    core.add_thread(function()
+      local function editor(project, name, args)
+        local answered, ok, value
+        hub:editor_call(project, name, args, function(a, b) answered, ok, value = true, a, b end, dead)
+        while not answered and not dead() do coroutine.yield(.05) end
+        return ok, value
+      end
+      -- One request ID for every try, so a try whose reply was lost does not open a second Pane.
+      local request = net.random_token()
+      local function open()
+        if revive then return editor(root, "terminal", {action = "revive", terminal = revive, request_id = request}) end
+        return editor(root, "terminal_start", {cwd = root, executable = "pi", request_id = request})
+      end
+      local ok, result = open()
+      if dead() then return end
+      -- Only a Project without a desktop Window loads. Another failure is the answer.
+      if not ok and not tostring(result):find("not loaded", 1, true) then return done(false, tostring(result), "failed") end
+      if not ok then
+        local endpoints
+        hub:discover({}, function(found) endpoints = found end)
+        while not endpoints do coroutine.yield(.05) end
+        if not endpoints[1] then return done(false, "Open Anvil on the desktop first", "no_window") end
+        local loading, err = editor(endpoints[1].project, "project", {action = "open", path = root, request_id = net.random_token()})
+        if dead() then return end
+        if not loading then return done(false, tostring(err), "not_loaded") end
+        local deadline = system.get_time() + 20
+        repeat
+          coroutine.yield(.5)
+          ok, result = open()
+        until ok or dead() or system.get_time() > deadline
+        if dead() then return end
+        if not ok then return done(false, "The Project did not open on the desktop", "not_loaded") end
+      end
+      local deadline = system.get_time() + 30
+      while ok and result.status == "starting" and system.get_time() < deadline and not dead() do
+        coroutine.yield(.2)
+        ok, result = editor(root, "operation_read", {operation = result.operation})
+      end
+      if dead() then return end
+      if not ok or result.status ~= "ready" then
+        return done(false, (not ok and result or result.error) or "The Terminal did not start", "failed")
+      end
+      done(true, result)
+    end)
+  end
   local function start_terminal(client, id, params, revive)
     -- A new Terminal starts in a folder of this Machine. A saved one can be a Pi for another Machine's Project.
     local root = revive and desktop_project(client, params.project) or server.project_root(params.project)
@@ -282,54 +331,9 @@ function M.new(server, live_record, open_ids, saved_session)
     if revive and not saved_session(params.terminal, root) then
       return server.fail(client, id, "not_found", "This Project has no such Terminal Session")
     end
-    if not hub then return server.fail(client, id, "disabled", "Agent control is disabled") end
-    core.add_thread(function()
-      local function editor(name, args)
-        local done, ok, value
-        hub:editor_call(root, name, args, function(a, b) done, ok, value = true, a, b end, function() return client.dead end)
-        while not done and not client.dead do coroutine.yield(.05) end
-        return ok, value
-      end
-      -- One request ID for every try, so a try whose reply was lost does not open a second Pane.
-      local request = net.random_token()
-      local function start()
-        if revive then return editor("terminal", {action = "revive", terminal = params.terminal, request_id = request}) end
-        return editor("terminal_start", {cwd = root, executable = "pi", request_id = request})
-      end
-      local ok, result = start()
-      -- Only a Project without a desktop Window loads. Another failure is the answer.
-      if not ok and not client.dead and not tostring(result):find("not loaded", 1, true) then
-        return server.fail(client, id, "failed", tostring(result))
-      end
-      if not ok and not client.dead then
-        local done, endpoints
-        hub:discover({}, function(found) done, endpoints = true, found end)
-        while not done do coroutine.yield(.05) end
-        local window = endpoints[1]
-        if not window then return server.fail(client, id, "not_loaded", "Open Anvil on the desktop first") end
-        local loading, err
-        hub:editor_call(window.project, "project", {action = "open", path = root, request_id = net.random_token()},
-          function(a, b) done, loading, err = false, a, b end, function() return client.dead end)
-        while done and not client.dead do coroutine.yield(.05) end
-        if client.dead then return end
-        if not loading then return server.fail(client, id, "not_loaded", tostring(err)) end
-        local deadline = system.get_time() + 20
-        repeat
-          coroutine.yield(.5)
-          ok, result = start()
-        until ok or client.dead or system.get_time() > deadline
-        if not ok then return server.fail(client, id, "not_loaded", "The Project did not open on the desktop") end
-      end
+    start(root, revive and params.terminal, function() return client.dead end, function(ok, result, code)
       if client.dead then return end
-      local deadline = system.get_time() + 30
-      while ok and result.status == "starting" and system.get_time() < deadline and not client.dead do
-        coroutine.yield(.2)
-        ok, result = editor("operation_read", {operation = result.operation})
-      end
-      if client.dead then return end
-      if not ok or result.status ~= "ready" then
-        return server.fail(client, id, "failed", (not ok and result or result.error) or "The Terminal did not start")
-      end
+      if not ok then return server.fail(client, id, code == "no_window" and "not_loaded" or code, result) end
       if revive then
         return server.reply(client, id, {result = {terminal = result.terminal, pi = result.pi == true}})
       end
@@ -339,6 +343,45 @@ function M.new(server, live_record, open_ids, saved_session)
   end
   methods["pi.new"] = function(client, id, params) return start_terminal(client, id, params, false) end
   methods["terminal.revive"] = function(client, id, params) return start_terminal(client, id, params, true) end
+  local prompts = require("core.wakeup_prompts").new {
+    log = server.log, terminal = wakeup_terminal,
+    start = function(project, terminal, done)
+      start(project, terminal, function() return false end, function(ok, result, code)
+        done(ok, not ok and result or nil, code == "no_window")
+      end)
+    end,
+    send = function(terminal, command)
+      local record = live_record(terminal)
+      local item = record and observe(record)
+      local peer = item and item.control.peers[terminal]
+      -- A receipt of a Pi that stopped reporting proves nothing.
+      if not peer or system.get_time() - peer.seen >= 10 then return nil, "Pi is not connected to Anvil" end
+      local receipt = peer.receipts[command.id]
+      if receipt and receipt.status == "failed" and receipt.attempt ~= command.attempt then
+        -- The user asked for another try.
+        peer.receipts[command.id], receipt = nil, nil
+      end
+      if receipt then
+        if receipt.error == "Unknown Pi control operation" then receipt.error = "Reload this Pi to get Anvil's new extension" end
+        return receipt
+      end
+      local ok, err = pcall(item.control.queue_agent_command, item.control, {terminal = terminal}, command)
+      return nil, not ok and tostring(err) or nil
+    end,
+  }
+  core.add_thread(function()
+    -- Anvil starts this server first. Its Projects need a moment to load.
+    local next_check = system.get_time() + 5
+    while true do
+      local clock = system.get_time()
+      if clock >= next_check then
+        next_check = clock + 5
+        core.try(prompts.check, prompts, os.time())
+      end
+      core.try(prompts.deliver, prompts, os.time(), clock)
+      coroutine.yield(1)
+    end
+  end)
   -- `terminal.snooze {project, terminal, seconds}` snoozes the Terminal's Pane in the loaded Project, as the Sidebar
   -- does. Without `seconds`, it removes the Snooze.
   methods["terminal.snooze"] = function(client, id, params)

@@ -122,7 +122,8 @@ function Scene:new(mode)
     {["tab_group:C:/Projects/anvil-editor:old"] = true, ["snoozed:C:/Projects/anvil-editor:work"] = false,
       ["project:D:/Work/Israel Mallo Mart\u{00ED}nez - ManualSistemas"] = true, ["project:C:/Projects/docs-site"] = true},
     {},
-    {c = os.time() + 3 * 60 * 60}, {deepseek = {from = os.time() - 3 * DAY - 25 * MINUTE, to = os.time() - 25 * MINUTE}})
+    {c = os.time() + 3 * 60 * 60}, {deepseek = {from = os.time() - 3 * DAY - 25 * MINUTE, to = os.time() - 25 * MINUTE}},
+    mode == "groups" and {deepseek = {error = "Pi is not connected to Anvil"}} or nil)
   if mode == "groups" then add_tab_groups(model) end
   self.sidebar:set_model(model, 1)
   if mode == "search" then

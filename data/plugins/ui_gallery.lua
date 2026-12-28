@@ -23,6 +23,7 @@ local Select = require "core.ui.select"
 local Spinner = require "core.ui.spinner"
 local StatusDot = require "core.ui.status_dot"
 local Switch = require "core.ui.switch"
+local TextArea = require "core.ui.text_area"
 local TextField = require "core.ui.text_field"
 
 local gallery = {}
@@ -102,6 +103,10 @@ local function inputs_page()
         stacked = true, control = refused,
       },
       Field { title = "Disabled", stacked = true, control = TextField { text = "localhost", enabled = false } },
+      Field {
+        title = "Long text", description = "A Text Area wraps its lines and grows with its text. Enter starts a new line.",
+        stacked = true, control = TextArea { text = "Check the overnight builds.\nReport what broke.", min_lines = 3 },
+      },
     },
     Group {
       title = "Settings rows",

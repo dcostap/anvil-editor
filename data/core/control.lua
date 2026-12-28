@@ -70,10 +70,11 @@ tool("snooze", "Set or remove Anvil's Snooze for a Terminal's Pane. Omit pane an
   {action = choice("set", "remove"), pane = id, terminal = id,
     seconds = {type = "integer", minimum = 1, maximum = 31536000}, until_group_wakes = {type = "boolean"}, request_id = id},
   {"action", "request_id"}, false)
-tool("tab_group", "Organize this Project's Tabs in named groups, like a web browser's tab groups. workspace_state lists the groups and each Pane's tab_group. create needs a name and can take Panes at once. update changes the given fields; color none removes the color. add puts Panes in the group, also from another one. ungroup takes Panes out of their group. delete removes a group and leaves its Tabs. wake_time, such as 09:00 in local time, brings its Snoozed Tabs back at that time on each of wake_days, or each day without wake_days; none removes the wakeup. Name members by pane or terminal ID. Groups and their Tabs stay in place across restarts. Focus does not change.",
+tool("tab_group", "Organize this Project's Tabs in named groups, like a web browser's tab groups. workspace_state lists the groups and each Pane's tab_group. create needs a name and can take Panes at once. update changes the given fields; color none removes the color. add puts Panes in the group, also from another one. ungroup takes Panes out of their group. delete removes a group and leaves its Tabs. wake_time, such as 09:00 in local time, brings its Snoozed Tabs back at that time on each of wake_days, or each day without wake_days; none removes the wakeup. wake_prompt is sent to each Pi of the group at that time, also to a busy or unloaded one; an empty text removes it. A Tab with its own longer Snooze gets neither. Failed prompts are in prompts_not_sent. Set a wakeup or prompt only when the user asks. Name members by pane or terminal ID. Groups and their Tabs stay in place across restarts. Focus does not change.",
   {action = choice("create", "update", "delete", "add", "ungroup"), group = id, name = string_schema(80),
     color = choice("none", table.unpack(require("core.tab_groups").COLORS)),
     wake_time = string_schema(8), wake_days = {type = "array", items = choice(table.unpack(wakeup.DAYS)), maxItems = 7},
+    wake_prompt = {type = "string", maxLength = tab_groups.PROMPT_LIMIT},
     panes = {type = "array", items = id, maxItems = 64}, terminals = {type = "array", items = id, maxItems = 64},
     request_id = id},
   {"action", "request_id"}, false)
@@ -220,7 +221,18 @@ end
 function M:tab_group_state(group)
   local members = protocol_json.array()
   for index, pane in ipairs(tab_groups.members(group.id)) do members[index] = pane.id end
-  return {group = group.id, name = group.name, color = group.color, panes = members, wakeup = wake_state(group.wake)}
+  local state = {group = group.id, name = group.name, color = group.color, panes = members,
+    wakeup = wake_state(group.wake), wake_prompt = group.prompt}
+  if group.prompt then
+    local saved = require("core.storage").load("wakeups", "state")
+    for _, entry in ipairs(type(saved) == "table" and saved.pending or {}) do
+      if entry.failed and entry.id:find("wake-" .. group.id .. "-", 1, true) == 1 then
+        state.prompts_not_sent = state.prompts_not_sent or {}
+        table.insert(state.prompts_not_sent, {terminal = entry.terminal, time = entry.time, error = entry.error})
+      end
+    end
+  end
+  return state
 end
 
 -- The Panes that `args` names by their own ID or by a Terminal Session in them.
@@ -256,9 +268,11 @@ function M:tab_group(args)
     if not args.wake_days and old then wake.days = old.days end
     fields.wake = wake
   end
+  if args.wake_prompt then fields.prompt = args.wake_prompt:match("%S") and args.wake_prompt or false end
   if args.action == "create" then
     assert(args.name and not args.group, "create needs a name, and no group")
     fields.color, fields.wake = fields.color or nil, fields.wake or nil
+    fields.prompt = fields.prompt or nil
     group = assert(tab_groups.create(fields, members))
   else
     group = assert(tab_groups.find(args.group or ""), "Tab Group not found")
