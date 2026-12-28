@@ -289,7 +289,7 @@ The sign-out tests send Windows messages only to their own processes. They never
 
 ## Pi launch
 
-A Pi that Anvil starts shows as one starting Pi until it is ready: `terminal:open_pi`, `pi_start` and a resume after revival. The shell, the command, Pi's status, its title and its model arrive one by one, and each would change the Tab. `TerminalView:begin_pi_launch` holds the Tab's name and icon instead, and the Sidebar says "Starting". A new Pi takes Pi's own title for its folder. A resumed Pi keeps its saved title and model.
+A Pi that Anvil starts shows as one starting Pi until it is ready: `terminal:open_pi`, `pi_start`, New Pi in the Companion (`pi.new`) and a resume after revival. The shell, the command, Pi's status, its title and its model arrive one by one, and each would change the Tab. `TerminalView:begin_pi_launch` holds the Tab's name and icon instead, and the Sidebar says "Starting". A new Pi takes Pi's own title for its folder. A resumed Pi keeps its saved title and model.
 
 The launch ends when Pi has reported its status, title and model, or 3 seconds after its first status, for a Pi without Anvil's extension or with another title. It also ends when the shell stays idle for 5 seconds, such as when `pi` is not installed, and after 30 seconds without a status. Then the Tab shows the Terminal as it is. A question that Pi asks before it starts, such as for project trust, shows as "Needs you" and stops these limits.
 

@@ -134,6 +134,56 @@ test.describe("Prepared Pi", function()
     test.equal(#launches(), 1, "Copy View started Pi")
   end)
 
+  -- Seam: a Companion's `pi.new` -> a real Machine server -> this editor's control endpoint -> a real shell.
+  test.it("opens a Companion's new Pi like one from the desktop", function()
+    config.plugins.terminal.prepare_pi = false
+    local prepared = watch_preparation()
+    local runtime, machine = require "core.control_runtime", dofile("tests/fixtures/machine_server.lua")
+    local active = panes.create {factory = function() return require("core.view")() end}
+    local server, client
+    local ok, err = pcall(function()
+      runtime.start()
+      server = machine.start(USERDIR, {dir})
+      client = require("core.machine_client").new(machine.discovery_path(USERDIR))
+      test.ok(wait_for(function() return client.state == "ready" end), "The Machine server did not start")
+      -- Opens one Pi and returns its View and the names that its Tab showed until Pi was ready.
+      local function new_pi()
+        local failure, result, view
+        local known, names = {}, {}
+        for _, open in ipairs(terminal.open_views()) do known[open] = true end
+        client:request("pi.new", {project = dir}, nil, function(e, r) failure, result = e, r end)
+        test.ok(wait_for(function()
+          for _, open in ipairs(terminal.open_views()) do
+            if not known[open] then known[open], view = true, track(open) end
+          end
+          if view then
+            service(view)
+            names[#names + 1] = view.pi_launch and view:get_name() or nil
+          end
+          return failure or result and view and view.agent_app == "pi"
+        end), "The new Pi did not start")
+        test.ok(result, failure and failure.message)
+        test.equal(result.terminal, view.session_id)
+        test.ok(#names > 0, "the desktop showed the start of a Terminal, not of a Pi")
+        for _, name in ipairs(names) do test.equal(name, "\u{03C0} - " .. dir:match("[^/\\]+$")) end
+        test.equal(panes.active(), active, "the new Pi took focus")
+        return view
+      end
+      new_pi()
+      test.equal(#launches(), 1)
+      -- The next one takes the Pi that waits, as Alt+F does.
+      config.plugins.terminal.prepare_pi = true
+      test.ok(wait_for(function() return terminal.prepare_pi_session() end), "Pi preparation did not finish")
+      local id = prepared.session:stats().session_id
+      test.equal(new_pi().session_id, id)
+    end)
+    if client then client:close() end
+    machine.stop(server)
+    runtime.stop()
+    panes.close(active)
+    test.ok(ok, err)
+  end)
+
   test.it("gives a new Pi the prepared Pi and never gives it to a normal Terminal", function()
     local prepared = watch_preparation()
     open_pi()

@@ -294,7 +294,7 @@ function M.new(server, live_record, open_ids, saved_session)
       local request = net.random_token()
       local function start()
         if revive then return editor("terminal", {action = "revive", terminal = params.terminal, request_id = request}) end
-        return editor("terminal_start", {cwd = root, request_id = request})
+        return editor("terminal_start", {cwd = root, executable = "pi", request_id = request})
       end
       local ok, result = start()
       -- Only a Project without a desktop Window loads. Another failure is the answer.
@@ -333,9 +333,6 @@ function M.new(server, live_record, open_ids, saved_session)
       if revive then
         return server.reply(client, id, {result = {terminal = result.terminal, pi = result.pi == true}})
       end
-      local typed, err = editor("terminal", {action = "input", terminal = result.terminal, text = "pi\r",
-        request_id = net.random_token()})
-      if not typed then return server.fail(client, id, "failed", err) end
       server.log("Machine server started Pi in Terminal %s for %s", result.terminal, client.device or "owner")
       server.reply(client, id, {result = {terminal = result.terminal}})
     end)

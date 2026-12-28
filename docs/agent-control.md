@@ -198,7 +198,7 @@ The Tour uses the real Buffers, including unsaved text. Edits and saves work as 
 }
 ```
 
-For `terminal_start`, readiness describes the shell, not the optional program. Read its Terminal output to check program startup. `pi_start` also waits for Pi's control connection.
+For `terminal_start`, readiness describes the shell, not the optional program. Read its Terminal output to check program startup. The executable `pi` without arguments opens the user's normal new Pi, with Pi's defaults and in any shell. `pi_start` also waits for Pi's control connection.
 
 Use `terminal` with `action: "revive"`, the Terminal ID and a `request_id` to resume a saved Terminal Session without selecting it. Check `operation_read` for shell readiness. The ID stays the same. A closed Pane must be reopened on the desktop.
 

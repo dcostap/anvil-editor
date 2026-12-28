@@ -317,7 +317,10 @@ function M:launch(args, caller, pi)
     executable = "pi"
     argv = {"--provider", args.provider, "--model", args.model, "--thinking", args.thinking}
   end
+  -- Plain Pi opens as the user's own new Pi does, in any shell.
+  local plain_pi = not pi and executable == "pi" and #argv == 0
   local command
+  if plain_pi then executable = nil end
   if executable then
     local shell = (require("core.config").plugins.terminal.shell or ""):lower()
     assert(shell == "" or shell:find("powershell", 1, true) or shell:find("pwsh", 1, true),
@@ -328,7 +331,7 @@ function M:launch(args, caller, pi)
     assert(#command <= 16384, "Program command line is too long")
   else assert(#argv == 0, "Arguments need an executable") end
   local options = place_options(args)
-  options.cwd = args.cwd
+  options.cwd, options.pi = args.cwd, plain_pi
   local view, err = require("plugins.terminal").open(options)
   assert(view, err)
   view.input_used = true
