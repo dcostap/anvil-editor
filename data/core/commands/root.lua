@@ -7,9 +7,10 @@ local layout = require "core.pane_layout"
 
 -- The Pane that a command acts on: `target`, such as the Pane of a right-clicked Tab, or else the active Pane.
 -- A target that closed in the meantime is not valid, and does not fall back to the active Pane.
+-- A shortcut passes its key event, which has no `id`, so it acts on the active Pane.
 local function command_pane(target)
   local pane
-  if type(target) == "table" then pane = panes.find(target) else pane = panes.active() end
+  if type(target) == "table" and target.id then pane = panes.find(target) else pane = panes.active() end
   return pane ~= nil, pane
 end
 

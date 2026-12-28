@@ -81,6 +81,23 @@ test.describe("Pane navigation and movement", function()
     end)
   end
 
+  test.it("acts on the active Pane for a shortcut, whose command gets the key event", function()
+    local one = panes.create { factory = factory("one") }
+    local two = panes.split(one, "right", { factory = factory("two") })
+    panes.focus(two)
+    local function press(key)
+      core.on_event("keypressed", key, {modifiers = 0, scancode = 0, ctrl = true, shift = false, alt = false,
+        super = false, altgr = false, ["repeat"] = false})
+      core.on_event("keyreleased", key, {modifiers = 0, scancode = 0})
+    end
+    press("w")
+    test.same(names(), { "one" })
+    test.equal(panes.active(), one)
+    -- A Pane that closed is not valid as a target, and the active Pane does not take its place.
+    test.not_ok(command.perform("pane:close", two))
+    test.same(names(), { "one" })
+  end)
+
   test.it("moves a singleton Pane into another Pane Group", function()
     local one = panes.create { factory = factory("one") }
     local two = panes.create { factory = factory("two") }
