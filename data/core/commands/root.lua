@@ -5,8 +5,11 @@ local config = require "core.config"
 local panes = require "core.panes"
 local layout = require "core.pane_layout"
 
-local function active_pane()
-  local pane = panes.active()
+-- The Pane that a command acts on: `target`, such as the Pane of a right-clicked Tab, or else the active Pane.
+-- A target that closed in the meantime is not valid, and does not fall back to the active Pane.
+local function command_pane(target)
+  local pane
+  if type(target) == "table" then pane = panes.find(target) else pane = panes.active() end
   return pane ~= nil, pane
 end
 
@@ -200,8 +203,8 @@ end
 
 -- A running Terminal has one address: an agent's for Pi, else its own.
 for name, pi in pairs {["pane:copy_agent_address"] = true, ["pane:copy_terminal_address"] = false} do
-  command.add(function()
-    local pane = panes.active()
+  command.add(function(target)
+    local _, pane = command_pane(target)
     local view = pane and pane.current_view
     return view and view.terminal_view and view.state == "running" and (view.agent_app == "pi") == pi
       and view.session_id ~= nil, pane
@@ -221,6 +224,8 @@ local commands = {
   ["pane:close_all"] = command.palette(function() return panes.close_all() end),
   ["pane:close_others"] = command.palette(function(pane)
     local result = true
+    -- The Pane that stays takes the focus first, so no closing Pane passes it to the next one that closes.
+    if pane ~= panes.active() then panes.focus(pane) end
     local others = panes.navigable()
     for index = #others, 1, -1 do
       local candidate = others[index]
@@ -305,7 +310,7 @@ for _, direction in ipairs { "left", "right", "up", "down" } do
   end
 end
 
-command.add(active_pane, commands)
+command.add(command_pane, commands)
 
 -- Numbered Panes can be in other Projects, so these commands need no active Pane.
 local number_commands = {}

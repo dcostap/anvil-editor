@@ -40,7 +40,7 @@ A hosted D3D11 surface keeps its last frame in its texture. The cell hashes of `
 
 A popup is a card that floats over its host: the Root Panel, or a Sidebar's surface. `core.popup` places popups in their host and hit-tests them. The Context Menu, the autocomplete description and the treelist tooltip use it.
 
-A Context Menu opens against the thing that it belongs to, not at the pointer. Give `context_menu.open` that thing's rectangle as `anchor`. The menu opens below it, or above it without space below. With `side = "right"`, it opens beside it, as for a Sidebar row. A View returns the rectangle after its items from `view:context_menu(x, y)`. Over text there is no `anchor`, and the menu opens at the pointer. `target` names the thing, so its owner can mark it while `context_menu.target()` returns it.
+A Context Menu opens against the thing that it belongs to, not at the pointer. Give `context_menu.open` that thing's rectangle as `anchor`. The menu opens below it, or above it without space below. With `side = "right"`, it opens beside it, as for a Sidebar row. A View returns the rectangle after its items from `view:context_menu(x, y)`. Over text there is no `anchor`, and the menu opens at the pointer. `target` names the thing, so its owner can mark it while `context_menu.target()` returns it. A right-click on a Title Bar Tab does not select it: the menu's commands get the Tab's Pane or its file as their argument. The `pane:` commands act on that Pane, or on the active Pane without one.
 
 In a hosted Project, the Root Panel starts at `content_x`. The shell shows the Sidebar over each Project pixel left of it, so a popup must not leave the Root Panel. Do not clamp popups to the window size.
 

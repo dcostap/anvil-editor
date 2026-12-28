@@ -405,6 +405,7 @@ function TitleBar:open_menu(index)
   context_menu().open(rect.x, rect.y + rect.h, simple_menu().items(index), {
     button = "left",
     anchor = rect,
+    target = self,
     on_mouse_moved = function(x, y)
       local other = self:menu_at(x, y)
       if not other or other == self.open_menu_index then return false end
@@ -629,22 +630,33 @@ local function perform_caption(index)
   end
 end
 
--- The Context Menu of a Tab. A right-click focuses the Tab's Pane first, so the commands act on it.
 local icons = require("core.context_menu").icons
-local TAB_MENU = {
-  { label = "Close", icon = icons.close, command = "pane:close" },
-  { label = "Close Others", icon = icons.close_others, command = "pane:close_others" },
-  { label = "Reopen Closed Pane", icon = icons.reopen, command = "core:reopen_last_closed_pane" },
-  "-",
-  { label = "Split Right", icon = icons.split_right, command = "pane:copy_view_to_split_right" },
-  { label = "Split Down", icon = icons.split_down, command = "pane:copy_view_to_split_down" },
-  "-",
-  { label = "Copy Agent Address", icon = icons.path, command = "pane:copy_agent_address" },
-  { label = "Copy Terminal Address", icon = icons.path, command = "pane:copy_terminal_address" },
-  { label = "Copy Path", icon = icons.path, command = "editor:copy_absolute_filepath" },
-  { label = "Copy Relative Path", icon = icons.path, command = "editor:copy_relative_filepath" },
-  { label = "Reveal in Explorer", icon = icons.reveal, command = "editor:reveal_active_file_in_explorer" },
-}
+
+-- The Context Menu items of a Pane's Tab. Each command gets the Pane or its file, so the Tab does not take the focus.
+local function tab_menu(pane)
+  local args, view = { pane }, pane.current_view
+  local items = {
+    { label = "Close", icon = icons.close, command = "pane:close", args = args },
+    { label = "Close Others", icon = icons.close_others, command = "pane:close_others", args = args },
+    { label = "Reopen Closed Pane", icon = icons.reopen, command = "core:reopen_last_closed_pane" },
+    "-",
+    { label = "Split Right", icon = icons.split_right, command = "pane:copy_view_to_split_right", args = args },
+    { label = "Split Down", icon = icons.split_down, command = "pane:copy_view_to_split_down", args = args },
+    "-",
+    { label = "Copy Agent Address", icon = icons.path, command = "pane:copy_agent_address", args = args },
+    { label = "Copy Terminal Address", icon = icons.path, command = "pane:copy_terminal_address", args = args },
+  }
+  local target = require("core.file_context").view_path_target(view.get_focus_view and view:get_focus_view() or view)
+  if target then
+    local file = { target.path }
+    for _, item in ipairs {
+      { label = "Copy Path", icon = icons.path, command = "editor:copy_absolute_filepath", args = file },
+      { label = "Copy Relative Path", icon = icons.path, command = "editor:copy_relative_filepath", args = file },
+      { label = "Reveal in Explorer", icon = icons.reveal, command = "editor:reveal_active_file_in_explorer", args = file },
+    } do items[#items + 1] = item end
+  end
+  return view.add_file_commit_items and view:add_file_commit_items(items) or items
+end
 
 function TitleBar:on_mouse_pressed(button, x, y, clicks)
   if button == "right" then
@@ -654,10 +666,7 @@ function TitleBar:on_mouse_pressed(button, x, y, clicks)
       -- A Tab at the lane's edge shows only in part, and the menu starts at that part.
       local left = math.max(rect.x, self.tab_lane.x)
       local anchor = { x = left, y = rect.y, w = math.min(rect.x + rect.w, self.tab_lane.x + self.tab_lane.w) - left, h = rect.h }
-      panes().focus(pane)
-      local view = pane.current_view
-      local items = view.add_file_commit_items and view:add_file_commit_items({ table.unpack(TAB_MENU) }) or TAB_MENU
-      require("core.context_menu").open(x, y, items, { button = "right", anchor = anchor })
+      context_menu().open(x, y, tab_menu(pane), { button = "right", anchor = anchor, target = pane })
     end
     -- The Title Bar is not part of the focused View, so it never shows that View's menu.
     return true
@@ -858,7 +867,8 @@ function TitleBar:draw()
     end
     draw_sidebar_glyph(toggle, self.hovered_sidebar_toggle and style.text or style.dim)
   end
-  local menu_open = context_menu().is_open() and self.open_menu_index
+  local menu_target = context_menu().target()
+  local menu_open = menu_target == self and self.open_menu_index
   for i, rect in ipairs(self.menu_rects) do
     if menu_open == i then
       draw_tab_tile(rect.x, rect.y, rect.w, rect.h, style.titlebar_control_pressed)
@@ -875,7 +885,8 @@ function TitleBar:draw()
   for i, entry in ipairs(pane_entries) do
     local rect = self.entries[i]
     if rect then
-      local hovered = self.hovered_entry == i
+      -- A Tab keeps its hover look while its Context Menu shows.
+      local hovered = self.hovered_entry == i or menu_target == entry.pane
       if entry.active then
         draw_tab_tile(rect.x, rect.y, rect.w, rect.h,
           style.titlebar_tab_active or style.background)
