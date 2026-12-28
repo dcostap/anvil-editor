@@ -114,7 +114,7 @@ Viewers show the Controller's screen at its size. They send no query answers or 
 
 The client sends `TAKE` with the control generation that it saw last, then the input on the same pipe. The host refuses an old generation and drops a Viewer's input. After a grant or a resize, the host sends a `ROLE` record to each Client at that place in the output.
 
-Each Client resizes its own screen there. A handoff sends no snapshot. A `ROLE` also counts the attached Clients.
+Each Client resizes its own screen there, with its own cell size in pixels. The host's cell size belongs to the Controller, whose display can have another scale. A handoff sends no snapshot. A `ROLE` also counts the attached Clients.
 
 The host sends one to the others when a Client attaches or leaves. The session status reports the count as `clients`. A CLOSE or END detaches its Client if another independent View remains.
 
