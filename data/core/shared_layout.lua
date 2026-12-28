@@ -230,7 +230,7 @@ local function omit_current(state, layout)
   end
   for _, group in ipairs(layout.groups) do visit(group) end
   for _, group in ipairs(state.groups or {}) do
-    if group.snoozed and group.layout and group.layout.pane_id then snoozed[group.layout.pane_id] = true end
+    if group.snoozed then require("core.pane_layout").saved_pane_ids(group.layout, snoozed) end
   end
   return function(record)
     local saved = record.view

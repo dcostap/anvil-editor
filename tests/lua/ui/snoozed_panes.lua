@@ -196,6 +196,75 @@ test.describe("Snoozed Panes", function()
     test.same(panes.navigable(), {a})
   end)
 
+  -- Snoozes a Terminal for each of `names`, puts them in one Pane Group, and focuses a file.
+  local function snoozed_group(...)
+    local a, list = file(), {}
+    for _, name in ipairs {...} do
+      local t = terminal(name)
+      snooze(t)
+      if list[1] then
+        request {action = "move", pane = t.id, target = {mode = "join", anchor = list[#list].id, side = "after"}}
+      end
+      list[#list + 1] = t
+    end
+    panes.focus(a)
+    return a, table.unpack(list)
+  end
+
+  test.it("groups Snoozed Panes that the Sidebar joins, and keeps one snoozed that leaves the group", function()
+    local a, x, y, z = snoozed_group("x", "y", "z")
+    test.same(members(x), {x, y, z})
+    test.same(panes.navigable(), {a}, "joining ended a Snooze")
+    request {action = "move", pane = y.id, target = {mode = "group", anchor = x.id, side = "before"}}
+    test.same(members(y), {y})
+    test.same(members(x), {x, z})
+    test.same(panes.navigable(), {a}, "leaving the group ended a Snooze")
+  end)
+
+  test.it("wakes only the due Pane of a Snoozed Pane Group", function()
+    for _, look in ipairs {false, true} do
+      panes.reset_for_tests()
+      local a, x, y, z = snoozed_group("x", "y", "z")
+      if look then panes.focus(y) end
+      local now = os.time()
+      storage.save("sidebar", "snoozes", {x = now + 3600, y = now - 10, z = now + 7200})
+      require("core.snoozed_panes").check()
+      test.same(members(y), {y})
+      test.same(members(x), {x, z})
+      test.same(panes.navigable(), {a, y})
+      test.equal(panes.active(), look and y or a)
+      test.ok(panes.is_visible(panes.active()), "the active Pane does not show")
+    end
+  end)
+
+  test.it("wakes a Snoozed Pane Group with its layout when all its Panes are due", function()
+    local a, x, y = snoozed_group("x", "y")
+    local single = terminal("single")
+    snooze(single)
+    panes.focus(a)
+    local now = os.time()
+    storage.save("sidebar", "snoozes", {x = now - 10, y = now - 30, single = now - 20})
+    require("core.snoozed_panes").check()
+    test.same(members(x), {x, y})
+    test.same(members(single), {single})
+    test.same(#panes.navigable(), 4)
+  end)
+
+  test.it("keeps a new Pane beside a shown Snoozed Pane until the user leaves, and never hides it", function()
+    local a, t = file(), terminal("t")
+    snooze(t)
+    storage.save("sidebar", "snoozes", {t = os.time() + 3600})
+    panes.focus(t)
+    local new = panes.split(t, "right", {factory = function() return View() end})
+    local snoozed_panes = require "core.snoozed_panes"
+    snoozed_panes.check()
+    test.same(members(t), {t, new}, "the new Pane left while the user looked at it")
+    panes.focus(a)
+    snoozed_panes.check()
+    test.same(members(t), {t})
+    test.same(panes.navigable(), {a, new})
+  end)
+
   test.it("gives a Snoozed Pane no Pane number", function()
     local projects = {{path = "C:/A", panes = {
       {id = "current", focused = 100},
@@ -260,6 +329,19 @@ test.describe("Snoozed Panes", function()
     test.is_nil(report_item(restored[1]).snoozed)
     test.ok(report_item(restored[2]).snoozed, "the restored Pane is not snoozed")
     test.ok(a)
+  end)
+
+  test.it("keeps a Snoozed Pane Group in the Workspace", function()
+    snoozed_group("x", "y")
+    local state = panes.save_workspace_state(function(view)
+      return {module = "test", state = {session = view.session_id}}
+    end)
+    test.ok(panes.restore_workspace_state(state, function(saved_view)
+      return saved_view.state.session and FakeTerminal(saved_view.state.session) or View()
+    end))
+    local restored = panes.ordered()
+    test.same(members(restored[2]), {restored[2], restored[3]})
+    test.same(panes.navigable(), {restored[1]})
   end)
 
   test.it("applies a saved Snooze when the Workspace or a recovered Terminal has no Snooze flag", function()

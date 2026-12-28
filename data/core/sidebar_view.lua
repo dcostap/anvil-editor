@@ -34,8 +34,8 @@ local icons = context_menu.icons
 -- click acts on the row that moves to the pointer.
 -- Drag and drop: a dragged Tab or a drop from another application lands on a line between Tabs, which places a new
 -- Pane there, or on a row. A Tab's middle takes the drop into its Pane; a Project's row takes it into that Project.
--- A Snoozed Tab moves between the other Snoozed Tabs of its Project, and wakes when it drops anywhere else. The Snoozed
--- fold takes other drops after the Project's other Tabs.
+-- A Snoozed Tab moves among its Project's Snoozed Tabs like any other Tab, and wakes when it drops anywhere else. The
+-- Snoozed fold takes other drops after the Project's other Tabs.
 -- The receiving Project performs each request and reports its new Tabs, which then slide to their places.
 local SidebarView = Object:extend()
 local TOOLTIP_DELAY = 0.4
@@ -1137,7 +1137,7 @@ function SidebarView:rebuild_rows()
       local row = {kind = "tab", project = project, tab = item, selected = index == active, bracket = bracket,
         id_key = "tab:" .. project.path .. ":" .. tostring(item.id), parent = parent, depth = parent and 2 or nil}
       if item.snoozed then
-        row.bracket, row.depth = nil, parent and 3 or 2
+        row.depth = parent and 3 or 2
         local list = parent and parent.snoozed_rows or snoozed
         list[#list + 1] = mark(row, item.agent)
       else
@@ -1260,10 +1260,11 @@ function SidebarView:rebuild_rows()
   local previous
   for _, row in ipairs(rows) do
     row.lifted = lift and row.area == "main" and row.project and row.project.path == lift.path or nil
-    -- A Pane Group has space above and below it, but not under its Project's row.
+    -- A Pane Group has space above and below it, but not under its Project's row or the Snoozed fold's row.
     local starts, ends = row.bracket and row.bracket.first, previous and previous.bracket and previous.bracket.last
     if (starts or ends) and previous and previous.area == row.area and previous.project == row.project
-      and previous.kind ~= "project" and previous.kind ~= "tab_group" and row.kind ~= "project" then
+      and previous.kind ~= "project" and previous.kind ~= "tab_group" and not previous.snoozed
+      and row.kind ~= "project" then
       row.spaced, previous.spaced_after = starts or nil, ends or nil
       if row.area == "main" then main_y = main_y + m.group_gap else bottom_y = bottom_y + m.group_gap end
     elseif previous and previous.area == row.area and previous.project == row.project and previous.kind ~= "project"
@@ -1785,17 +1786,11 @@ function SidebarView:unchanged(source, place, anchor)
   local single = not source.bracket
   if place.mode == "group" and (tab_group or nil) ~= source.tab.tab_group then return false end
   if anchor.id_key == source.id_key then return place.mode == "join" or single end
-  if source.tab.snoozed then
-    -- The fold hides the Pane Groups between Snoozed ones, so their numbers do not show which Tabs are neighbours.
-    local next = self:neighbor(anchor, place.side == "after" and 1 or -1)
-    return next and next.id_key == source.id_key or false
-  end
-  local group, own = anchor.tab.group, source.tab.group
-  if place.mode == "join" then
-    local next = group == own and self:neighbor(anchor, place.side == "after" and 1 or -1)
-    return next and next.id_key == source.id_key or false
-  end
-  return single and (place.side == "after" and group == own - 1 or place.side == "before" and group == own + 1)
+  -- Other Pane Groups can be between two neighbours, because the Snoozed fold lists its Tabs apart.
+  local next = self:neighbor(anchor, place.side == "after" and 1 or -1)
+  if not next or next.id_key ~= source.id_key then return false end
+  if place.mode == "join" then return anchor.tab.group == source.tab.group end
+  return single
 end
 
 -- A line beside a Tab. Inside a Pane Group with several Panes the new Pane joins it, except on the group's outer
@@ -1871,8 +1866,8 @@ function SidebarView:end_target(project, source)
   return last and self:line_target(last, "after", true, source, true) or nil
 end
 
--- Whether a drop of `source` on the Snoozed Tab `row` or beside it changes the order of their Snoozed fold.
-local function reorders_snoozed(row, source)
+-- Whether a drop of `source` on `row` keeps its Snooze: both are Snoozed Tabs of one Project.
+local function keeps_snooze(row, source)
   return source and source.tab.snoozed and row.tab and row.tab.snoozed and row.project.path == source.project.path
 end
 
@@ -1888,22 +1883,19 @@ function SidebarView:drop_target_at(x, y, source)
     -- Just below a Project's last Tab: in the gap before the next Project, or below the list.
     local above = lines and self:tab_above(y)
     if not above or not accepts(above.project) then return nil end
-    if above.kind == "tab_group" or above.parent and not reorders_snoozed(above, source) then
+    if above.kind == "tab_group" or above.parent and not keeps_snooze(above, source) then
       return self:below_group_target(above, source)
     end
-    if above.tab.snoozed and not reorders_snoozed(above, source) then
+    if above.tab.snoozed and not keeps_snooze(above, source) then
       return self:end_target(above.project, source)
     end
     return self:line_target(above, "after", true, source)
   end
   if not row.project or not accepts(row.project) then return nil end
   local part = (y - self:row_y(index)) / row.h
-  -- Each Snoozed Pane is its own Pane Group, so a Snoozed Tab has no middle to join.
-  if reorders_snoozed(row, source) then
-    return lines and self:line_target(row, part < 0.5 and "before" or "after", true, source) or nil
-  end
+  local fold = (row.snoozed or row.kind == "tab" and row.tab.snoozed) and not keeps_snooze(row, source)
   -- A Tab Group's row, and the Snoozed fold inside it, take a drop at the end of the group.
-  local group = row.kind == "tab_group" and row or (row.snoozed or row.tab and row.tab.snoozed) and row.parent
+  local group = row.kind == "tab_group" and row or fold and row.parent
   if group then
     if lines and row == group and part < EDGE then
       local above = self:above_target(row, source)
@@ -1911,8 +1903,8 @@ function SidebarView:drop_target_at(x, y, source)
     end
     return {kind = "row", row = group, project = row.project, place = {mode = "group", tab_group = group.tab_group.id}}
   end
-  -- A drop cannot snooze, so the Snoozed fold takes any other drop after the Project's other Tabs.
-  if row.snoozed or row.kind == "tab" and row.tab.snoozed then
+  -- A drop cannot snooze, so the Snoozed fold takes a drop from outside it after the Project's other Tabs.
+  if fold then
     return lines and self:end_target(row.project, source) or nil
   end
   if row.kind == "project" then
@@ -2056,7 +2048,7 @@ function SidebarView:finish_drag(x, y)
     return
   end
   -- A Snoozed Tab that leaves its fold wakes. Its saved time goes first, so the Project's check does not snooze it again.
-  local session = source.tab.snoozed and not (target and reorders_snoozed(target.row, source))
+  local session = source.tab.snoozed and not (target and keeps_snooze(target.row, source))
     and source.tab.terminal and source.tab.terminal.session
   if session and (target or drag.x >= self.width) then
     if not self:set_snooze({session = session, pane = source.tab.id, path = source.project.path}, nil) then
@@ -3145,20 +3137,23 @@ function SidebarView:draw_containers(area, width, lifted)
         local bottom = origin + row.shown.y + row.h
         if row.shown.clip_bottom then bottom = math.min(bottom, origin + row.shown.clip_bottom) end
         local alpha = math.min(first.shown.alpha * first.shown.dim, row.shown.alpha * row.shown.dim)
-        local inset = ((row.depth or 1) - 1) * m.indent
-        local x, w, tab_x = m.tab_left + inset, width - m.pad - m.tab_left - inset, m.tab_x + inset
+        local indent = ((row.depth or 1) - 1) * m.indent
+        local x = m.tab_left + indent
+        local w = width - m.pad - x
         if joined and bottom - top > 2 then
           renderer.draw_rounded_rect(x, top + 1, w, bottom - top - 2, m.radius,
             fade(style.drop_target_background, alpha * mark.alpha))
         end
         if bottom - top > 12 * SCALE then
-          renderer.draw_rect(m.rail_x + inset, top + 6 * SCALE, m.rail, bottom - top - 12 * SCALE, fade(style.text, alpha * 0.28))
+          renderer.draw_rect(m.rail_x + indent, top + 6 * SCALE, m.rail, bottom - top - 12 * SCALE,
+            fade(style.text, alpha * 0.28))
         end
-        local line, line_w = math.max(1, math.floor(SCALE + 0.5)), x + w - tab_x
+        local line, line_x = math.max(1, math.floor(SCALE + 0.5)), m.tab_x + indent
+        local line_w = x + w - line_x
         local color = fade(style.text, alpha * 0.12)
-        if first.spaced then renderer.draw_rect(tab_x, top - math.floor(m.group_gap / 2), line_w, line, color) end
+        if first.spaced then renderer.draw_rect(line_x, top - math.floor(m.group_gap / 2), line_w, line, color) end
         if row.spaced_after then
-          renderer.draw_rect(tab_x, bottom + math.floor(m.group_gap / 2) - line, line_w, line, color)
+          renderer.draw_rect(line_x, bottom + math.floor(m.group_gap / 2) - line, line_w, line, color)
         end
         first = nil
       end

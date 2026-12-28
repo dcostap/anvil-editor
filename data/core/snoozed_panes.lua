@@ -1,6 +1,7 @@
 -- Snoozed Panes. The Project Sidebar saves each Snooze time by Terminal Session, then asks this Project to snooze
 -- or wake the Terminal's Pane. Saved times also repair a Workspace whose Snooze flags were not saved yet.
--- A Snoozed Pane without a saved time wakes too, so a lost time cannot hide a Pane.
+-- A Snoozed Pane without a saved time wakes too, so a lost time cannot hide a Pane. Snoozed Panes can share a Pane
+-- Group. Each keeps its own time, and leaves the group when it wakes before the others.
 local core = require "core"
 local panes = require "core.panes"
 local layout = require "core.pane_layout"
@@ -20,6 +21,7 @@ function snoozed_panes.session(pane)
   for _, view in ipairs(panes.views(pane)) do
     if view.terminal_view and view.session_id then return view.session_id end
   end
+  return nil
 end
 
 local function changed()
@@ -104,10 +106,13 @@ function snoozed_panes.check(times)
     changed()
   end
   for _, group in ipairs(panes.groups) do
-    if group.snoozed then
-      local pane = layout.leaves(group.root)[1]
+    local members, held = group.snoozed and layout.leaves(group.root) or {}, false
+    for _, pane in ipairs(members) do held = held or (times[snoozed_panes.session(pane) or ""] or 0) > now end
+    for _, pane in ipairs(members) do
       local time = times[snoozed_panes.session(pane) or ""]
-      if type(time) ~= "number" or time <= now then due[#due + 1] = {pane = pane, time = tonumber(time) or 0} end
+      -- The user can open a Pane beside a shown Snoozed Pane. It stays there while its group shows.
+      local beside = not time and held and group == panes.visible_group()
+      if (time or 0) <= now and not beside then due[#due + 1] = {pane = pane, time = time or 0} end
     end
   end
   if #due == 0 then return 0 end

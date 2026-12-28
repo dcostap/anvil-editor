@@ -100,6 +100,12 @@ local function add_tab_groups(model)
   end
   table.insert(panes, 4, table.remove(panes, 6))
   for index, item in ipairs(panes) do if item.group > 1 then item.group = index end end
+  -- Two Snoozed Tabs share a split in the group's Snoozed fold.
+  for index, title in ipairs {"npm run watch", "npm run lint"} do
+    local item = terminal_tab(20 + index, 20, "snoozed-" .. index, title, 2 * DAY, false, 5)
+    item.snoozed, item.tab_group = true, "work"
+    table.insert(panes, 4 + index, item)
+  end
   panes.tab_groups = {
     {id = "work", name = "Nightly checks", color = "green", wake = {minute = 540, days = {2, 3, 4, 5, 6}}, prompt = true},
     {id = "old", name = "Reviews", color = "purple", wake = {minute = 1050}},
@@ -126,7 +132,7 @@ function Scene:new(mode)
     {["tab_group:C:/Projects/anvil-editor:old"] = true, ["snoozed:C:/Projects/anvil-editor:work"] = false,
       ["project:D:/Work/Israel Mallo Mart\u{00ED}nez - ManualSistemas"] = true, ["project:C:/Projects/docs-site"] = true},
     {},
-    {c = os.time() + 3 * 60 * 60}, {deepseek = {from = os.time() - 3 * DAY - 25 * MINUTE, to = os.time() - 25 * MINUTE}},
+    {c = os.time() + 3 * 60 * 60, ["snoozed-1"] = os.time() + 5 * 60 * 60, ["snoozed-2"] = os.time() + 5 * 60 * 60}, {deepseek = {from = os.time() - 3 * DAY - 25 * MINUTE, to = os.time() - 25 * MINUTE}},
     mode == "groups" and {deepseek = {error = "Pi is not connected to Anvil"}} or nil)
   if mode == "groups" then add_tab_groups(model) end
   self.sidebar:set_model(model, 1)

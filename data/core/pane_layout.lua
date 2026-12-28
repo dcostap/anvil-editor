@@ -250,6 +250,15 @@ function layout.serialize(root)
   }
 end
 
+-- The Pane IDs in a layout that `serialize` made, as a set. A damaged layout gives the IDs that it still has.
+function layout.saved_pane_ids(state, ids)
+  ids = ids or {}
+  if type(state) ~= "table" then return ids end
+  if state.pane_id then ids[state.pane_id] = true end
+  layout.saved_pane_ids(state.a, ids)
+  return layout.saved_pane_ids(state.b, ids)
+end
+
 function layout.deserialize(state, panes_by_id)
   if state == nil then return nil end
   assert(type(state) == "table", "invalid serialized Pane layout")

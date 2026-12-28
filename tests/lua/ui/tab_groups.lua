@@ -164,6 +164,50 @@ test.describe("Tab Groups", function()
     test.equal(#layout.leaves(b.group.root), 1)
   end)
 
+  -- A Tab Group whose Panes b and c are Snoozed in one split.
+  local function snoozed_split()
+    local work, a, b, c, d = filled()
+    for _, pane in ipairs {b, c} do request {action = "snooze", pane = pane.id} end
+    request {action = "move", pane = c.id, target = {mode = "join", anchor = b.id, side = "after"}}
+    panes.focus(a)
+    test.equal(shown(), "a d [work: b+c]"); test.ok(panes.is_snoozed(b))
+    return work, a, b, c, d
+  end
+
+  test.it("wakes a Snoozed split in its group, whole or one Tab at a time", function()
+    local snoozed_panes = require "core.snoozed_panes"
+    local _, _, b, c = snoozed_split()
+    snoozed_panes.check {b = os.time() - 5, c = os.time() - 5}
+    test.equal(shown(), "a d [work: b+c]", "The Wakeup of the group broke the split")
+    test.not_ok(panes.is_snoozed(b)); test.not_ok(panes.is_snoozed(c))
+
+    panes.reset_for_tests()
+    _, _, b, c = snoozed_split()
+    snoozed_panes.check {b = os.time() - 5, c = os.time() + 3600}
+    test.equal(shown(), "a d [work: c b]")
+    test.not_ok(panes.is_snoozed(b)); test.ok(panes.is_snoozed(c))
+  end)
+
+  test.it("keeps the Snooze and the group of a Tab that leaves a Snoozed split", function()
+    local work, _, b, c = snoozed_split()
+    request {action = "move", pane = c.id, target = {mode = "group", anchor = b.id, side = "before"}}
+    test.equal(shown(), "a d [work: c b]")
+    test.ok(panes.is_snoozed(b)); test.ok(panes.is_snoozed(c))
+    -- Also for Terminals that a restart cannot load.
+    request {action = "move", pane = c.id, target = {mode = "join", anchor = b.id, side = "after"}}
+    local function save(view) return {module = "plugins.terminal", state = {session_id = view.session_id}} end
+    local state = panes.save_workspace_state(save)
+    test.ok(panes.restore_workspace_state(state, function(item)
+      if item.state.session_id == "b" or item.state.session_id == "c" then error("no Terminal") end
+      return Tab(item.state.session_id)
+    end))
+    local kept = 0
+    for _, group in ipairs(panes.save_workspace_state(save).groups) do
+      if group.snoozed and group.tab_group == work.id then kept = kept + 1 end
+    end
+    test.equal(kept, 2)
+  end)
+
   test.it("survives a restart, with an empty group in its place", function()
     local work, a, b, c, d = filled()
     test.ok(tab_groups.update(work.id, {color = "green", wake = {minute = 540, days = {2, 6}}, prompt = "Go on\nplease"}))

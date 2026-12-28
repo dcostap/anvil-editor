@@ -655,6 +655,7 @@ function M.detach(target)
   if #layout.leaves(pane.group.root) == 1 then return pane end
   local old_group = remove_from_group(pane)
   local group = create_group(pane, nil, old_group.tab_group)
+  group.snoozed = old_group.snoozed
   M.active_pane = pane
   M.visible_group_value = group
   focus_view(pane)
@@ -701,7 +702,7 @@ function M.move_to_group_boundary(source_target, destination_target, placement, 
     source_group.tab_group = tab_group
     table.insert(M.groups, insertion, source_group)
   else
-    create_group(source, insertion, tab_group)
+    create_group(source, insertion, tab_group).snoozed = source_group.snoozed
   end
   M.active_pane = source
   M.visible_group_value = source.group
@@ -763,7 +764,7 @@ function M.move_to_tab_group(target, id)
   if #layout.leaves(pane.group.root) > 1 then
     local index = group_index(pane.group)
     local old_group = remove_from_group(pane)
-    create_group(pane, index + 1, old_group.tab_group)
+    create_group(pane, index + 1, old_group.tab_group).snoozed = old_group.snoozed
   end
   local moved, err = M.set_tab_group({pane}, id)
   if not moved then return nil, err end
@@ -1822,7 +1823,7 @@ function M.close_view(target, opts)
   return committed, failure
 end
 
--- A Snoozed Pane is its own Pane Group with `snoozed` set. Pane navigation and Pane numbers skip it.
+-- A Pane Group with `snoozed` set holds Snoozed Panes. Pane navigation and Pane numbers skip it.
 function M.navigable()
   local result = {}
   for _, group in ipairs(M.groups) do
@@ -1838,7 +1839,7 @@ function M.is_snoozed(target)
   return pane ~= nil and pane.group.snoozed == true
 end
 
--- Snoozes `target`: it leaves its Pane Group for its own Snoozed one. If it had focus, the shared automatic
+-- Snoozes `target`: it leaves its Pane Group for a new Snoozed one. If it had focus, the shared automatic
 -- selection rule chooses another Pane. Without one, the Project Launcher shows.
 function M.snooze(target, keep_focus)
   local pane = M.find(target)
@@ -1864,24 +1865,47 @@ function M.snooze(target, keep_focus)
   return pane
 end
 
--- Ends the Snooze of each Pane in `list`, which comes oldest Snooze first. A shown Pane, or one in a Tab Group, stays
--- where it is. The others go to new Pane Groups at the end, at most three Panes side by side in each. Focus does not
--- change.
+local function move_group_to_end(group)
+  table.remove(M.groups, group_index(group))
+  M.groups[#M.groups + 1] = group
+end
+
+-- Ends the Snooze of each Pane in `list`, which comes oldest Snooze first. A Pane leaves a Pane Group that keeps a
+-- Snoozed Pane, and stays in its Tab Group. A shown group, or one in a Tab Group, stays where it is. Another hidden
+-- group with several Panes keeps its layout and goes to the end. The other Panes go to new Pane Groups at the end, at
+-- most three side by side in each. Focus does not change.
 function M.wake(list)
-  local hidden, woken = {}, {}
+  local waking, hidden, woken = {}, {}, {}
   for _, target in ipairs(list) do
     local pane = M.find(target)
-    if pane and pane.group.snoozed then
+    if pane and pane.group.snoozed and not waking[pane] then
+      waking[pane] = true
       woken[#woken + 1] = pane.id
-      if pane.group == M.visible_group_value or pane.group.tab_group then pane.group.snoozed = nil
-      else hidden[#hidden + 1] = pane end
+    end
+  end
+  for _, id in ipairs(woken) do
+    local pane = M.panes_by_id[id]
+    local group, stays = pane.group, false
+    local members = layout.leaves(group.root)
+    for _, member in ipairs(members) do stays = stays or not waking[member] end
+    if stays then
+      remove_from_group(pane)
+      members = {pane}
+      create_group(pane, nil, group.tab_group)
+      if M.active_pane == pane and M.visible_group_value == group then M.visible_group_value = pane.group end
+      group = pane.group
+    end
+    if group == M.visible_group_value or group.tab_group then group.snoozed = nil
+    elseif #members == 1 then hidden[#hidden + 1] = pane
+    elseif group.snoozed then
+      group.snoozed = nil
+      move_group_to_end(group)
     end
   end
   for first = 1, #hidden, 3 do
     local group = hidden[first].group
     group.snoozed = nil
-    table.remove(M.groups, group_index(group))
-    M.groups[#M.groups + 1] = group
+    move_group_to_end(group)
     for index = first + 1, math.min(first + 2, #hidden) do
       local pane = hidden[index]
       remove_from_group(pane)
@@ -2412,9 +2436,9 @@ function M.restore_workspace_state(state, load_view, omit_current)
         M.next_group_id = math.max(M.next_group_id, numeric_id(group.id, "group"))
         for _, pane in ipairs(layout.leaves(root)) do pane.group = group end
       end
-      local saved = record.layout
+      local saved = layout.saved_pane_ids(record.layout)
       for _, item in ipairs(M.unrestored) do
-        if type(saved) == "table" and saved.pane_id == item.record.id then
+        if saved[item.record.id] then
           item.snoozed, item.tab_group = record.snoozed == true or nil, record.tab_group
         end
       end

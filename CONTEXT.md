@@ -762,7 +762,7 @@ The time of day, on every day or chosen weekdays, at which a Tab Group's Snoozed
 _Avoid_: alarm, schedule, reminder
 
 **Snoozed Pane**:
-A Terminal's Pane with a Snooze. It is its own Pane Group, listed in the Snoozed section at the end of its Tab Group or of its Project in the Project Sidebar. It stays in its Tab Group and wakes there. Pane navigation and Pane numbers skip it, but Text Search still finds its Terminal.
+A Terminal's Pane with a Snooze. It leaves its Pane Group, and the Project Sidebar lists it in the Snoozed section at the end of its Tab Group or of its Project. The user can put Snoozed Panes of one Project together in a Pane Group there. Each keeps its own Snooze and leaves that group when it wakes before the others. A Snoozed Pane stays in its Tab Group and wakes there. Pane navigation and Pane numbers skip it, but Text Search still finds its Terminal.
 _Avoid_: hidden Pane, held Pane
 
 **Unloaded Terminal**:

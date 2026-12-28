@@ -126,11 +126,13 @@ A right-click on a Terminal Tab in the Sidebar sets or removes a Snooze. The Sid
 
 The Sidebar wakes at the next Snooze time. A Snooze stays saved, even when the model does not list its Terminal Session. The Sidebar then sends `snooze` or `unsnooze` to the Pane's Project through the direct route.
 
-The Project moves a Snoozed Pane into its own Pane Group with the `snoozed` flag, saved in the Workspace. Pane navigation, Pane numbers and the Title Bar skip it. A focus request still shows it.
+The Project moves a Snoozed Pane into a new Pane Group with the `snoozed` flag, saved in the Workspace. Pane navigation, Pane numbers and the Title Bar skip it. A focus request still shows it.
 
-A Sidebar drop cannot snooze a Pane. The Snoozed fold takes a drop after the Project's other Tabs. A Snoozed Tab that the user drops between the Snoozed Tabs of its Project moves there and keeps its Snooze. Dropped anywhere else in the Sidebar or on the Project's Panes, it wakes.
+A Sidebar drop cannot snooze a Pane. The Snoozed fold takes a drop after the Project's other Tabs. Among the Snoozed Tabs of its Project, a Snoozed Tab drops like any other Tab, also into another Tab's Pane Group, and keeps its Snooze. Dropped anywhere else in the Sidebar or on the Project's Panes, it wakes.
 
-The Sidebar removes its saved time first, and the Project wakes it before a drop on its Panes, because the two requests take different routes. The Pane report marks it, and the Sidebar lists it in the collapsed Snoozed fold at the end of its Project. Snooze uses the shared automatic Pane focus replacement rule.
+Snoozed Panes in one Pane Group keep their own times. A due Pane leaves a group that still holds another Snooze. When all Panes of a hidden group are due in one check, the group wakes with its layout. A Pane without a saved time, such as a file that the user opened beside a shown Snoozed Pane, stays until the user leaves that group. Then it wakes too, so the Snoozed fold cannot hide it.
+
+The Sidebar removes its saved time first, and the Project wakes it before a drop on its Panes, because the two requests take different routes. The Pane report marks it, and the Sidebar lists it in the collapsed Snoozed fold at the end of its Tab Group or of its Project. Snooze uses the shared automatic Pane focus replacement rule.
 
 Saved Snooze recovery keeps the shown Pane. The fold shows the mark of a Snoozed Pane that needs the user, also in a collapsed Project. Collapsed Projects and Dormant Projects show a coloured count of Terminals that need the user.
 
@@ -140,7 +142,7 @@ Each Project checks the saved times every 5 seconds (`core.snoozed_panes`). It d
 
 A Terminal in Navigation History cannot hide the current View. A failed read wakes only Panes whose last known time came. The Sidebar applies a Snooze change only after its save succeeds; a failed save keeps the previous time and sends no Pane change.
 
-Due Panes wake into new Pane Groups at the end, at most three side by side, oldest Snooze first. A shown Pane, or one in a Tab Group, wakes in place. An unloaded Terminal stays unloaded when its Pane wakes, and loads when the Pane shows. Its row shows the time left and the note below too. The Sidebar also saves each Snooze's start and end in `storage/sidebar/snooze_spans`.
+Other due Panes wake into new Pane Groups at the end, at most three side by side, oldest Snooze first. A shown Pane, or one in a Tab Group, wakes in place. A Pane that leaves its Pane Group in a Tab Group goes to the end of that Tab Group. An unloaded Terminal stays unloaded when its Pane wakes, and loads when the Pane shows. Its row shows the time left and the note below too. The Sidebar also saves each Snooze's start and end in `storage/sidebar/snooze_spans`.
 
 A new time for a Snooze that has not ended keeps its start. Only the Sidebar reads this file, and a failed save of it does not fail the Snooze. After the wake, the Terminal's row shows the clock, the Snooze's length and the time since the wake, such as `12h · 12m ago`, in the place of the time left.
 

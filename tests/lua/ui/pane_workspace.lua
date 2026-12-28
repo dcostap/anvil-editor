@@ -187,11 +187,13 @@ test.describe("Pane Workspace state", function()
     end
     local state = {
       version = 1,
-      panes = { terminal("pane-1", "good"), terminal("pane-2", "broken"), terminal("pane-3", "asleep") },
+      panes = { terminal("pane-1", "good"), terminal("pane-2", "broken"), terminal("pane-3", "asleep"),
+        terminal("pane-4", "dozing") },
       groups = {
         { id = "group-1", layout = { kind = "split", axis = "x", ratio = 0.5,
           a = { kind = "pane", pane_id = "pane-1" }, b = { kind = "pane", pane_id = "pane-2" } } },
-        { id = "group-9", snoozed = true, layout = { kind = "pane", pane_id = "pane-3" } },
+        { id = "group-9", snoozed = true, layout = { kind = "split", axis = "x", ratio = 0.5,
+          a = { kind = "pane", pane_id = "pane-3" }, b = { kind = "pane", pane_id = "pane-4" } } },
       },
     }
     test.ok(panes.restore_workspace_state(state, function(saved)
@@ -203,10 +205,10 @@ test.describe("Pane Workspace state", function()
     test.not_equal(new.id, "pane-2"); test.not_equal(new.id, "pane-3")
     local saved = panes.save_workspace_state(save_view)
     test.ok(panes.restore_workspace_state(saved, load_view))
-    test.same(names(), { "good", "new", "broken", "asleep" })
-    test.ok(panes.is_snoozed("pane-3"), "the kept Terminal lost its Snooze")
+    test.same(names(), { "good", "new", "broken", "asleep", "dozing" })
+    test.ok(panes.is_snoozed("pane-3") and panes.is_snoozed("pane-4"), "a kept Terminal lost its Snooze")
     -- A Terminal that restored is not kept twice.
-    test.equal(#panes.save_workspace_state(save_view).panes, 4)
+    test.equal(#panes.save_workspace_state(save_view).panes, 5)
   end)
 
   test.it("restores every Pane when the saved location of one View cannot restore", function()

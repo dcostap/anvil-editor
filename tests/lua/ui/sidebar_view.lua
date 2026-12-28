@@ -2563,6 +2563,19 @@ test.describe("Sidebar Tab Groups", function()
     test.same(drag(view, actions, "pane-1", point(view, "Snoozed", 0.5)), move("pane-1", {mode="group", tab_group="work"}))
   end)
 
+  test.it("treats Snoozed Tabs inside a group like its other Tabs, also in a split", function()
+    local projects = model()
+    for index = 2, 4 do projects[1].panes[index].snoozed = true end
+    local view, actions = sidebar(projects, {["snoozed:C:/A:work"] = false})
+    test.equal(listed(view), "pane-1 Work >Snoozed >>pane-2 >>pane-3 >>pane-4 pane-5 Idle")
+    test.same(drag(view, actions, "pane-4", point(view, "pane-2", 0.5)),
+      move("pane-4", {mode="join", anchor="pane-2", side="after"}))
+    test.same(drag(view, actions, "pane-3", point(view, "pane-4", 0.95)),
+      move("pane-3", {mode="group", anchor="pane-4", side="after"}))
+    -- A Tab that is not Snoozed goes into the group, not into the split.
+    test.same(drag(view, actions, "pane-1", point(view, "pane-2", 0.5)), move("pane-1", {mode="group", tab_group="work"}))
+  end)
+
   test.it("takes a dragged Tab into a group and out of it", function()
     local view, actions = sidebar()
     test.same(drag(view, actions, "pane-1", point(view, "Work", 0.5)), move("pane-1", {mode="group", tab_group="work"}))
@@ -2828,15 +2841,32 @@ test.describe("Sidebar drag and drop", function()
     local view, actions = sidebar(projects)
     local before_first = {move("pane-9", {mode = "group", anchor = "pane-5", side = "before"})}
     test.same(drag(view, actions, "pane-9", tab_y(view, "pane-5", 0.1)), before_first, "Above the first")
-    test.same(drag(view, actions, "pane-9", tab_y(view, "pane-5", 0.4)), before_first, "The first's upper half")
-    test.same(drag(view, actions, "pane-9", tab_y(view, "pane-5", 0.6)),
-      {move("pane-9", {mode = "group", anchor = "pane-5", side = "after"})}, "The first's lower half")
+    test.same(drag(view, actions, "pane-9", tab_y(view, "pane-5", 0.9)),
+      {move("pane-9", {mode = "group", anchor = "pane-5", side = "after"})}, "Below the first")
+    test.same(drag(view, actions, "pane-9", tab_y(view, "pane-5", 0.5)),
+      {move("pane-9", {mode = "join", anchor = "pane-5", side = "after"})}, "The first's middle")
     local gap_y = tab_y(view, "pane-9", 1) + view:metrics().project_gap / 2
     test.same(drag(view, actions, "pane-5", gap_y),
       {move("pane-5", {mode = "group", anchor = "pane-9", side = "after"})}, "Below the fold")
     test.same(drag(view, actions, "pane-5", tab_y(view, "pane-5", 0.9)), {}, "Its own row")
     test.same(drag(view, actions, "pane-5", tab_y(view, "pane-7", 0.2)), {}, "Before the Tab after its own")
     test.same(drag(view, actions, "pane-7", tab_y(view, "pane-5", 0.8)), {}, "After the Tab before its own")
+  end)
+
+  test.it("treats Tabs in a Snoozed Pane Group like Tabs in any other Pane Group", function()
+    local projects = snoozed_model()
+    local panes = projects[1].panes
+    panes[6] = {id="pane-6",group=4,name="pwsh",snoozed=true,terminal={session="s6",state="running"}}
+    panes[7] = {id="pane-7",group=5,name="pwsh",snoozed=true,terminal={session="s7",state="running"}}
+    local view, actions = sidebar(projects)
+    test.same(drag(view, actions, "pane-7", tab_y(view, "pane-5", 0.9)),
+      {move("pane-7", {mode = "join", anchor = "pane-5", side = "after"})}, "Between the group's Tabs")
+    test.same(drag(view, actions, "pane-7", tab_y(view, "pane-5", 0.05)),
+      {move("pane-7", {mode = "group", anchor = "pane-5", side = "before"})}, "The group's outer edge")
+    test.same(drag(view, actions, "pane-6", tab_y(view, "pane-6", 0.95)),
+      {move("pane-6", {mode = "group", anchor = "pane-6", side = "after"})}, "Out of its group")
+    test.same(drag(view, actions, "pane-6", tab_y(view, "pane-5", 0.9)), {}, "Its own place in its group")
+    test.same(drag(view, actions, "pane-7", tab_y(view, "pane-6", 0.95)), {}, "After the group before its own")
   end)
 
   test.it("ends the Snooze of a Snoozed Tab dropped among the other Tabs", function()
