@@ -51,7 +51,7 @@ function TabGroupDialog:new(group)
   self:set_body(Column {
     Field {title = "Name", stacked = true, control = self.name},
     Field {title = "Color", stacked = true, control = self.colors},
-    layout.Group {Field {title = "Wake up", control = self.wakes}, self.schedule},
+    layout.Group {Field {title = "Scheduled wake up", control = self.wakes}, self.schedule},
   })
   self.footer = Row {justify = "end",
     Button {label = "Done", kind = "primary", on_click = function() self:close() end}}
