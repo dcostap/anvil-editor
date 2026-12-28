@@ -12,6 +12,8 @@ ffi.cdef [[
  void * __stdcall GetPropW(void *, const wchar_t *);
  int __stdcall IsWindowVisible(void *);
  int __stdcall IsIconic(void *);
+ typedef struct { long left, top, right, bottom; } MoveProbeRect;
+ int __stdcall GetClientRect(void *, MoveProbeRect *);
  int __stdcall PostMessageW(void *, unsigned int, uintptr_t, intptr_t);
  void * __stdcall GetWindow(void *, unsigned int);
  int __stdcall GetWindowTextW(void *, wchar_t *, int);
@@ -89,17 +91,22 @@ if path:match("/driver$") then
     for _, item in ipairs(page.items) do if item.kind == "project" and item.pid == pid then return item end end
     error("Project is missing from Sidebar")
    end
+   -- The Window's Selected Project, or nil. The model reports 0 for a Window without one.
    local function selected(page, id)
-    for _, item in ipairs(page.windows) do if item.id == id then return item.selected_project end end
+    for _, item in ipairs(page.windows) do
+     if item.id == id then return item.selected_project ~= 0 and item.selected_project or nil end
+    end
    end
    local page = model(); local ar, br, cr = row(page,a.pid), row(page,b.pid), row(page,c.pid)
    assert(selected(page,a.window_id) == cr.id, "A's original Project was not unpresented")
    wait(function() return trace():find("Shell Sidebar surface Ready: Window=" .. b.window_id, 1, true) end)
-   -- Finds A's row in B's Sidebar. Terminal rows appear while the Projects start, so rows have no fixed position. A
-   -- right-click on a Project row opens its menu, which names the row, and Escape closes it. A Terminal Tab's menu
-   -- names its Project's row too, but it offers no Move.
+   -- Finds A's row in B's Sidebar, from the bottom up: other Windows' Projects sit at the bottom. Terminal rows appear
+   -- while the Projects start, so rows have no fixed position. A right-click on a Project row opens its menu, which
+   -- names the row, and Escape closes it. A Terminal Tab's menu names its Project's row too, but it offers no Move.
    local function a_row_y()
-    for y = 46, 600, 12 do
+    local client = ffi.new("MoveProbeRect")
+    assert(user32.GetClientRect(bw, client) ~= 0)
+    for y = client.bottom - 8, 46, -12 do
      local menu = menus.open(bw, 20 + y * 65536, .3)
      if menu then
       menus.choose(bw)
