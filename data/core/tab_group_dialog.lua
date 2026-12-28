@@ -7,15 +7,17 @@ local Dialog = require("core.ui.dialog").Dialog
 local layout = require "core.ui.layout"
 local Button = require "core.ui.button"
 local Chips = require "core.ui.chips"
+local Switch = require "core.ui.switch"
 local TextArea = require "core.ui.text_area"
 local TextField = require "core.ui.text_field"
+local TimePicker = require "core.ui.time_picker"
 
 local DAY_NAMES = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"}
 local Column, Row, Field = layout.Column, layout.Row, layout.Field
 local TabGroupDialog = Dialog:extend()
 
 function TabGroupDialog:new(group)
-  TabGroupDialog.super.new(self, {title = "Tab Group", width = 460})
+  TabGroupDialog.super.new(self, {title = "Tab Group", width = 480})
   self.id = group.id
   self.name = TextField {text = group.name, on_submit = function(text) return self:update {name = text} end}
   local colors = {}
@@ -26,24 +28,30 @@ function TabGroupDialog:new(group)
   self.colors = Chips {options = colors,
     is_on = function(color) return (tab_groups.find(self.id) or {}).color == color end,
     on_change = function(color, on) return self:update {color = on and color} end}
-  self.time = TextField {text = group.wake and wakeup.time_text(group.wake.minute), placeholder = "Never", width = 96,
-    on_submit = function(text) return self:set_time(text) end}
+  -- What the switch turns on. Off and on again gives the same Wakeup back.
+  self.last_wake = group.wake or {minute = 9 * 60}
+  self.wakes = Switch {value = group.wake ~= nil, on_change = function(on) return self:set_wakes(on) end}
+  self.time = TimePicker {value = self.last_wake.minute, on_change = function(minute)
+    return self:wake() and self:update {wake = {minute = minute, days = self:wake().days}} end}
   local days = {}
   for index, day in ipairs(wakeup.WEEK) do
     days[index] = {id = day, label = DAY_NAMES[day]:sub(1, 1), tooltip = DAY_NAMES[day]}
   end
-  self.days = Chips {options = days, enabled = group.wake ~= nil,
+  self.days = Chips {options = days,
     is_on = function(day) return self:has_day(day) end,
     on_change = function(day, on) return self:set_day(day, on) end}
   -- Each Pi of the group gets the prompt at the Wakeup.
   self.prompt = tab_groups.can_prompt() and TextArea {text = group.prompt, min_lines = 3, max_lines = 10,
     on_submit = function(text) return self:update {prompt = text:match("%S") and text or false} end} or nil
+  self.schedule = Column {visible = group.wake ~= nil,
+    self.time,
+    self.days,
+    self.prompt and Field {title = "Prompt sent to agents", stacked = true, control = self.prompt} or nil,
+  }
   self:set_body(Column {
     Field {title = "Name", stacked = true, control = self.name},
     Field {title = "Color", stacked = true, control = self.colors},
-    Field {title = "Wakes at", stacked = true, control = self.time},
-    Field {title = "On", stacked = true, control = self.days},
-    self.prompt and Field {title = "Prompt", stacked = true, control = self.prompt} or nil,
+    layout.Group {Field {title = "Wake up", control = self.wakes}, self.schedule},
   })
   self.footer = Row {justify = "end",
     Button {label = "Done", kind = "primary", on_click = function() self:close() end}}
@@ -62,12 +70,13 @@ function TabGroupDialog:has_day(day)
   return wake ~= nil and wakeup.has_day(wake, day)
 end
 
--- No time removes the Wakeup.
-function TabGroupDialog:set_time(text)
-  if not text:match("%S") then return self:update {wake = false} end
-  local minute = wakeup.parse_time(text)
-  if not minute then return false, "Enter a time such as 09:00" end
-  return self:update {wake = {minute = minute, days = (self:wake() or {}).days}}
+function TabGroupDialog:set_wakes(on)
+  self.last_wake = self:wake() or self.last_wake
+  if not self:update {wake = on and self.last_wake} then return false end
+  self.schedule.visible = on
+  -- The time takes the next typed digits.
+  if on then self:focus(self.time) end
+  return true
 end
 
 -- The last day cannot go off: a Wakeup needs a day.
@@ -76,17 +85,19 @@ function TabGroupDialog:set_day(day, on)
   for _, other in ipairs(wakeup.WEEK) do
     if other == day and on or other ~= day and self:has_day(other) then days[#days + 1] = other end
   end
-  return #days > 0 and self:update {wake = {minute = self:wake().minute, days = days}}
+  return #days > 0 and self:wake() ~= nil and self:update {wake = {minute = self:wake().minute, days = days}}
 end
 
 -- An agent can remove the group while its Dialog is open.
 function TabGroupDialog:on_update()
   if not tab_groups.find(self.id) then return self:close() end
   local wake = self:wake()
-  self.days.enabled = wake ~= nil
-  -- "9" becomes "09:00" once the field is left.
-  local text = wake and wakeup.time_text(wake.minute) or ""
-  if self.focused ~= self.time and self.time:get_text() ~= text then self.time:set_text(text) end
+  if wake then
+    self.last_wake = wake
+    self.time:set_value(wake.minute)
+  end
+  self.wakes:set_value(wake ~= nil)
+  self.schedule.visible = wake ~= nil
 end
 
 -- Enter after the name finishes the Dialog.

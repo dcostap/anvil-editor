@@ -25,6 +25,7 @@ local StatusDot = require "core.ui.status_dot"
 local Switch = require "core.ui.switch"
 local TextArea = require "core.ui.text_area"
 local TextField = require "core.ui.text_field"
+local TimePicker = require "core.ui.time_picker"
 
 local gallery = {}
 -- What the gallery's Chips show as chosen.
@@ -232,6 +233,7 @@ local function pickers_page(self)
         },
       },
     },
+    Group { title = "Time picker", TimePicker { value = 14 * 60 + 30 } },
   }
 end
 

@@ -400,7 +400,7 @@ function SidebarView:context_menu(row)
   end
   if row.kind == "tab_group" then
     local path, id, items = row.project.path, row.tab_group.id, {}
-    items[1] = {label = "Customize…", icon = icons.settings, command = "sidebar:tab_group",
+    items[1] = {label = "Customize Group…", icon = icons.settings, command = "sidebar:tab_group",
       args = {self, path, "customize", id}}
     if not config.simple_mode then
       items[#items + 1] = "-"

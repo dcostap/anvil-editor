@@ -1436,7 +1436,7 @@ local function scenario_is_ready()
     view.field:on_text("Then stop.")
     return false
   end
-  if benchmark.scenario == "tab-group-dialog" then
+  if benchmark.scenario:find("^tab%-group%-dialog") then
     if require("core.ui.dialog").current() then return true end
     config.transitions = false
     local group = assert(require("core.tab_groups").create {name = "Daily", color = "green",

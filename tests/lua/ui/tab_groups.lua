@@ -208,26 +208,35 @@ test.describe("Tab Groups", function()
     local work = filled()
     request {action = "tab_group", op = "customize", id = work.id}
     local shown_dialog = test.ok(dialog.current())
-    local function enter(text)
-      shown_dialog:focus(shown_dialog.time)
-      shown_dialog:perform("select_all"); shown_dialog:perform("backspace")
-      shown_dialog.time:on_text(text)
-      return shown_dialog.time:submit()
+    local function shows(control)
+      dialog.update()
+      for _, other in ipairs(shown_dialog.live) do if other == control then return true end end
+      return false
     end
-    -- Without a time, days have no meaning.
-    shown_dialog:on_update()
-    test.not_ok(shown_dialog.days:toggle(1)); test.equal(tab_groups.find(work.id).wake, nil)
-    test.ok(enter "9")
-    shown_dialog:on_update()
+    -- Without a Wakeup, its settings do not show.
+    test.not_ok(shows(shown_dialog.time)); test.not_ok(shows(shown_dialog.days)); test.not_ok(shows(shown_dialog.prompt))
+    test.ok(shown_dialog.wakes:toggle())
+    test.ok(shows(shown_dialog.time)); test.ok(shows(shown_dialog.days)); test.ok(shows(shown_dialog.prompt))
     test.same(work.wake, {minute = 540})
-    shown_dialog:focus(shown_dialog.name); shown_dialog:on_update()
-    test.equal(shown_dialog.time:get_text(), "09:00")
+    test.equal(shown_dialog.focused, shown_dialog.time, "The time takes the next typed digits")
     -- The week starts on Monday, so 6 and 7 are the weekend.
     shown_dialog.days:toggle(6); shown_dialog.days:toggle(7)
     test.same(work.wake, {minute = 540, days = {2, 3, 4, 5, 6}})
-    -- A new time keeps the days, and a wrong one changes nothing.
-    test.ok(enter "18:30"); test.not_ok(enter "25:00")
+    -- A new time keeps the days. It applies when the focus leaves it.
+    shown_dialog:focus(shown_dialog.time)
+    shown_dialog.time:on_text("18:30")
+    dialog.update()
+    test.equal(work.wake.minute, 540); test.equal(shown_dialog.time.value, 1110)
+    shown_dialog:focus(shown_dialog.name)
     test.same(work.wake, {minute = 1110, days = {2, 3, 4, 5, 6}})
+    -- Off and on again gives the same Wakeup back.
+    test.ok(shown_dialog.wakes:toggle()); test.equal(work.wake, nil)
+    test.not_ok(shows(shown_dialog.time))
+    test.ok(shown_dialog.wakes:toggle())
+    test.same(work.wake, {minute = 1110, days = {2, 3, 4, 5, 6}})
+    -- An agent's change shows.
+    test.ok(tab_groups.update(work.id, {wake = {minute = 1125, days = work.wake.days}})); dialog.update()
+    test.equal(shown_dialog.time.value, 1125)
     -- The last day stays on.
     for index = 1, 5 do shown_dialog.days:toggle(index) end
     test.same(work.wake.days, {6})
@@ -248,7 +257,7 @@ test.describe("Tab Groups", function()
     request {action = "tab_group", op = "customize", id = work.id}
     shown_dialog = dialog.current()
     test.equal(shown_dialog.prompt:get_text(), "Other")
-    test.ok(enter "")
+    test.ok(shown_dialog.wakes:toggle())
     test.equal(work.wake, nil)
     shown_dialog:close()
   end)

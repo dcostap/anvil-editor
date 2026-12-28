@@ -2557,8 +2557,8 @@ test.describe("Sidebar Tab Groups", function()
       view:on_mouse_pressed("right", 60, point(view, name, 0.5))
       return actions[#actions][2]
     end
-    test.equal(menu_labels(menu("Work")), "Customize…|-|New Terminal|New Pi|-|Ungroup")
-    test.equal(menu_labels(menu("Idle")), "Customize…|-|New Terminal|New Pi|-|Remove Group")
+    test.equal(menu_labels(menu("Work")), "Customize Group…|-|New Terminal|New Pi|-|Ungroup")
+    test.equal(menu_labels(menu("Idle")), "Customize Group…|-|New Terminal|New Pi|-|Remove Group")
     choose(menu("Work"), "New Pi")
     test.same(actions[#actions][4], {action="perform", command="terminal:open_pi", tab_group="work"})
     choose(menu("pane-1"), "Add to Group", "Work")
