@@ -14,6 +14,8 @@ local M = {
   next_group_id = 0,
   -- Saved Terminals that did not restore. The Workspace keeps them.
   unrestored = {},
+  -- The Tab Groups of this Project, in Sidebar order. See `core.tab_groups`.
+  tab_groups = {},
 }
 
 core.panes = M
@@ -179,10 +181,11 @@ local function create_restored_identity(view, id)
   return pane
 end
 
-local function create_group(pane, index)
+local function create_group(pane, index, tab_group)
   local group = {
     id = next_id("group"),
     root = { kind = "pane", pane = pane },
+    tab_group = tab_group,
   }
   pane.group = group
   M.groups_by_id[group.id] = group
@@ -201,7 +204,62 @@ local function focus_view(pane, feedback)
   end
 end
 
+-- The Pane Group IDs of the last arrangement, so an empty Tab Group finds its place after a neighbour closes.
+local arranged = {}
+
+-- The Project's Tabs as blocks, in order: a Tab Group with its Pane Groups, or one Pane Group outside Tab Groups.
+-- The first member gives a Tab Group its place. An empty one stays before the Pane Group that followed it.
+local function tab_blocks()
+  local blocks, by_id, known = {}, {}, {}
+  for _, tab_group in ipairs(M.tab_groups) do known[tab_group.id] = tab_group end
+  for _, group in ipairs(M.groups) do
+    local tab_group = known[group.tab_group]
+    if not tab_group then group.tab_group = nil end
+    local block = tab_group and by_id[tab_group.id]
+    if not block then
+      block = {tab_group = tab_group, groups = {}}
+      blocks[#blocks + 1] = block
+      if tab_group then by_id[tab_group.id] = block end
+    end
+    block.groups[#block.groups + 1] = group
+  end
+  for _, tab_group in ipairs(M.tab_groups) do
+    if not by_id[tab_group.id] then
+      local before = tab_group.before
+      if before and not M.groups_by_id[before] then
+        local passed
+        for _, id in ipairs(arranged) do
+          passed = passed or id == before
+          if passed and M.groups_by_id[id] then before = id; break end
+        end
+      end
+      local place = #blocks + 1
+      for index, block in ipairs(blocks) do
+        for _, group in ipairs(block.groups) do if group.id == before then place = index end end
+      end
+      table.insert(blocks, place, {tab_group = tab_group, groups = {}})
+    end
+  end
+  return blocks
+end
+
+local function arrange_tabs(blocks)
+  local groups, tab_groups, before = {}, {}, nil
+  for _, block in ipairs(blocks) do
+    for _, group in ipairs(block.groups) do groups[#groups + 1] = group end
+    if block.tab_group then tab_groups[#tab_groups + 1] = block.tab_group end
+  end
+  for index = #blocks, 1, -1 do
+    local block = blocks[index]
+    if block.tab_group then block.tab_group.before = before end
+    before = block.groups[1] and block.groups[1].id or before
+  end
+  M.groups, M.tab_groups, arranged = groups, tab_groups, {}
+  for index, group in ipairs(groups) do arranged[index] = group.id end
+end
+
 local function after_mutation(reason)
+  arrange_tabs(tab_blocks())
   M.validate()
   request_refresh()
   quiet("Pane manager: %s count=%d active=%s", reason, M.count(), M.active_pane and M.active_pane.id or "none")
@@ -310,7 +368,7 @@ function M.create(opts)
   end
   local pane = create_identity(view, opts)
   local after = opts.after_group and group_index(opts.after_group)
-  local group = create_group(pane, after and after + 1)
+  local group = create_group(pane, after and after + 1, opts.tab_group or after and opts.after_group.tab_group)
   M.active_pane = pane
   M.visible_group_value = group
   if opts.focus ~= false then focus_view(pane) end
@@ -595,8 +653,8 @@ function M.detach(target)
   local pane = M.find(target)
   if not pane then return nil, "invalid Pane" end
   if #layout.leaves(pane.group.root) == 1 then return pane end
-  remove_from_group(pane)
-  local group = create_group(pane)
+  local old_group = remove_from_group(pane)
+  local group = create_group(pane, nil, old_group.tab_group)
   M.active_pane = pane
   M.visible_group_value = group
   focus_view(pane)
@@ -604,7 +662,8 @@ function M.detach(target)
   return pane
 end
 
-function M.move_to_group_boundary(source_target, destination_target, placement)
+-- The Pane joins the destination's Tab Group, unless `tab_group` names another one or is false for none.
+function M.move_to_group_boundary(source_target, destination_target, placement, tab_group)
   local source = M.find(source_target)
   local destination = M.find(destination_target)
   if not source or not destination then return nil, "invalid source or target Pane" end
@@ -613,11 +672,20 @@ function M.move_to_group_boundary(source_target, destination_target, placement)
   end
   local source_group = source.group
   local destination_group = destination.group
-  if source_group == destination_group and #layout.leaves(source_group.root) == 1 then
+  if tab_group == nil then tab_group = destination_group.tab_group end
+  tab_group = tab_group or nil
+  if source_group == destination_group and #layout.leaves(source_group.root) == 1
+      and source_group.tab_group == tab_group then
     return source
   end
 
   local singleton = #layout.leaves(source_group.root) == 1
+  if source_group == destination_group and singleton then
+    -- Only the Tab Group changes.
+    source_group.tab_group = tab_group
+    after_mutation("moved " .. source.id .. " between Tab Groups")
+    return source
+  end
   if singleton then
     local index = assert(group_index(source_group), "source Pane Group is not registered")
     table.remove(M.groups, index)
@@ -630,9 +698,10 @@ function M.move_to_group_boundary(source_target, destination_target, placement)
   )
   local insertion = destination_index + (placement == "after" and 1 or 0)
   if singleton then
+    source_group.tab_group = tab_group
     table.insert(M.groups, insertion, source_group)
   else
-    create_group(source, insertion)
+    create_group(source, insertion, tab_group)
   end
   M.active_pane = source
   M.visible_group_value = source.group
@@ -641,6 +710,86 @@ function M.move_to_group_boundary(source_target, destination_target, placement)
     "moved %s %s group %s", source.id, placement, destination_group.id
   ))
   return source
+end
+
+function M.tab_groups_changed(reason) after_mutation(reason) end
+
+-- Moves Pane Groups to the end of the Tab Group `id`, or for nil out of theirs, to the place after it. The splits
+-- stay. Focus does not change.
+function M.set_tab_group(targets, id)
+  local blocks, moving = tab_blocks(), {}
+  local destination
+  for _, block in ipairs(blocks) do if id and block.tab_group and block.tab_group.id == id then destination = block end end
+  if id and not destination then return nil, "Tab Group not found" end
+  for _, target in ipairs(targets) do
+    local pane = M.find(target)
+    if not pane then return nil, "invalid Pane" end
+    moving[pane.group] = pane.group.tab_group ~= id or nil
+  end
+  for index = #blocks, 1, -1 do
+    local block, kept, moved = blocks[index], {}, {}
+    for _, group in ipairs(block.groups) do
+      if moving[group] then moved[#moved + 1] = group else kept[#kept + 1] = group end
+    end
+    if #moved > 0 and id then
+      block.groups = kept
+      if #kept == 0 and not block.tab_group then table.remove(blocks, index) end
+    elseif #moved > 0 then
+      block.groups = kept
+      for offset, group in ipairs(moved) do
+        group.tab_group = nil
+        table.insert(blocks, index + offset, {groups = {group}})
+      end
+    end
+  end
+  if id then
+    -- In Tab order, whatever block each one came from.
+    for _, group in ipairs(M.groups) do
+      if moving[group] then
+        group.tab_group = id
+        destination.groups[#destination.groups + 1] = group
+      end
+    end
+  end
+  arrange_tabs(blocks)
+  after_mutation("changed Tab Group " .. tostring(id))
+  return true
+end
+
+-- Takes `target` out of its split and puts it at the end of the Tab Group `id`, as a drop on the group's row does.
+function M.move_to_tab_group(target, id)
+  local pane = M.find(target)
+  if not pane then return nil, "invalid Pane" end
+  if #layout.leaves(pane.group.root) > 1 then
+    local index = group_index(pane.group)
+    local old_group = remove_from_group(pane)
+    create_group(pane, index + 1, old_group.tab_group)
+  end
+  local moved, err = M.set_tab_group({pane}, id)
+  if not moved then return nil, err end
+  M.focus(pane)
+  return pane
+end
+
+-- Moves the complete Tab Group `id` before or after the block of `anchor`, a Pane ID or a Tab Group ID. Without an
+-- anchor, it goes to the end.
+function M.move_tab_group(id, anchor, side)
+  local blocks, source = tab_blocks(), nil
+  for index, block in ipairs(blocks) do
+    if block.tab_group and block.tab_group.id == id then source = table.remove(blocks, index); break end
+  end
+  if not source then return nil, "Tab Group not found" end
+  local pane, place = M.find(anchor), not anchor and #blocks + 1 or nil
+  for index, block in ipairs(blocks) do
+    local found = block.tab_group and block.tab_group.id == anchor
+    for _, group in ipairs(block.groups) do found = found or pane ~= nil and pane.group == group end
+    if found then place = index + (side == "after" and 1 or 0) end
+  end
+  if not place then return nil, "anchor not found" end
+  table.insert(blocks, place, source)
+  arrange_tabs(blocks)
+  after_mutation("moved Tab Group " .. id)
+  return true
 end
 
 function M.drop_target_at(x, y)
@@ -1409,10 +1558,11 @@ function M.move_current_view_to_new_group(source_target, opts)
     return nil, "Move the complete constrained Pane instead"
   end
   flush_pending_edit(source.current_view)
+  local tab_group = source.group.tab_group
   local transfer = detach_current_view_for_move(source)
   local moved = transfer.view
   local destination = create_identity_from_transfer(transfer, opts)
-  local group = create_group(destination)
+  local group = create_group(destination, nil, tab_group)
   M.active_pane = destination
   M.visible_group_value = group
   call_lifecycle(moved, "on_resume")
@@ -1701,7 +1851,7 @@ function M.snooze(target, keep_focus)
   end
   if #old_members > 1 then
     remove_from_group(pane)
-    create_group(pane, group_index(old_group) + 1)
+    create_group(pane, group_index(old_group) + 1, old_group.tab_group)
   end
   pane.group.snoozed = true
   if keep_focus and M.active_pane == pane then
@@ -1714,15 +1864,16 @@ function M.snooze(target, keep_focus)
   return pane
 end
 
--- Ends the Snooze of each Pane in `list`, which comes oldest Snooze first. A shown Pane stays where it is. The
--- others go to new Pane Groups at the end, at most three Panes side by side in each. Focus does not change.
+-- Ends the Snooze of each Pane in `list`, which comes oldest Snooze first. A shown Pane, or one in a Tab Group, stays
+-- where it is. The others go to new Pane Groups at the end, at most three Panes side by side in each. Focus does not
+-- change.
 function M.wake(list)
   local hidden, woken = {}, {}
   for _, target in ipairs(list) do
     local pane = M.find(target)
     if pane and pane.group.snoozed then
       woken[#woken + 1] = pane.id
-      if pane.group == M.visible_group_value then pane.group.snoozed = nil
+      if pane.group == M.visible_group_value or pane.group.tab_group then pane.group.snoozed = nil
       else hidden[#hidden + 1] = pane end
     end
   end
@@ -1744,7 +1895,7 @@ end
 
 local function save_closed_pane(pane)
   local snapshot = { views = {}, history = {}, index = pane.history.index, shared_id = pane.shared_id,
-    constrained = M.constraint(pane) ~= nil, limit = pane.history.limit }
+    constrained = M.constraint(pane) ~= nil, limit = pane.history.limit, tab_group = pane.group.tab_group }
   local indices = {}
   for _, view in ipairs(collect_owned_views(pane)) do
     local state, module = view:get_state(), view:get_module()
@@ -1790,7 +1941,7 @@ function M.restore(snapshot, opts)
     local current = views[snapshot.history[snapshot.index].view_index]
     restore_navigation_state(current, snapshot.history[snapshot.index].state)
     local pane, err = M.create { factory = function() return current end,
-      history_limit = snapshot.limit, focus = false }
+      history_limit = snapshot.limit, focus = false, tab_group = snapshot.tab_group }
     assert(pane, err)
     pane.shared_id = snapshot.shared_id
     pane.history.entries = {}
@@ -2058,7 +2209,8 @@ function M.save_workspace_state(save_view)
   for _, group in ipairs(M.groups) do
     local saved_layout = serialize_pruned_layout(group.root, valid)
     if saved_layout then
-      state.groups[#state.groups + 1] = { id = group.id, layout = saved_layout, snoozed = group.snoozed }
+      state.groups[#state.groups + 1] = { id = group.id, layout = saved_layout, snoozed = group.snoozed,
+        tab_group = group.tab_group }
       saved_groups[group] = true
     end
   end
@@ -2072,10 +2224,11 @@ function M.save_workspace_state(save_view)
       if not shown[item.record.view.state.session_id] then
         state.panes[#state.panes + 1] = item.record
         state.groups[#state.groups + 1] = { id = item.group, layout = { kind = "pane", pane_id = item.record.id },
-          snoozed = item.snoozed }
+          snoozed = item.snoozed, tab_group = item.tab_group }
       end
     end
   end
+  if #M.tab_groups > 0 then state.tab_groups = copy_saved_data(M.tab_groups) end
   if M.visible_group_value and saved_groups[M.visible_group_value] then
     state.visible_group_id = M.visible_group_value.id
   end
@@ -2241,12 +2394,18 @@ function M.restore_workspace_state(state, load_view, omit_current)
 
   local attached = {}
   local group_ids = {}
+  for _, record in ipairs(type(state.tab_groups) == "table" and state.tab_groups or {}) do
+    local tab_group, reason = require("core.tab_groups").valid(record)
+    if tab_group then M.tab_groups[#M.tab_groups + 1] = tab_group
+    else quiet("Workspace: Tab Group did not restore: %s", tostring(reason)) end
+  end
   for _, record in ipairs(state.groups) do
     if type(record) == "table" and type(record.id) == "string" and not group_ids[record.id] then
       local pruned = prune_restored_layout(record.layout, restored, attached)
       if pruned then
         local root = layout.deserialize(pruned, restored)
-        local group = { id = record.id, root = root, snoozed = record.snoozed == true or nil }
+        local group = { id = record.id, root = root, snoozed = record.snoozed == true or nil,
+          tab_group = record.tab_group }
         group_ids[group.id] = true
         M.groups[#M.groups + 1] = group
         M.groups_by_id[group.id] = group
@@ -2255,7 +2414,9 @@ function M.restore_workspace_state(state, load_view, omit_current)
       end
       local saved = record.layout
       for _, item in ipairs(M.unrestored) do
-        if record.snoozed and type(saved) == "table" and saved.pane_id == item.record.id then item.snoozed = true end
+        if type(saved) == "table" and saved.pane_id == item.record.id then
+          item.snoozed, item.tab_group = record.snoozed == true or nil, record.tab_group
+        end
       end
     end
   end
@@ -2286,8 +2447,9 @@ end
 
 -- Adopt shared split trees without replacing the Views, their history, or their cursor positions.
 function M.arrange_shared(trees, focused, members)
-  local groups = {}
+  local groups, tab_groups = {}, {}
   for _, group in ipairs(M.groups) do
+    for _, pane in ipairs(layout.leaves(group.root)) do tab_groups[pane] = group.tab_group end
     local keep = {}
     for _, pane in ipairs(layout.leaves(group.root)) do if not members[pane] then keep[pane] = true end end
     local saved = serialize_pruned_layout(group.root, keep)
@@ -2297,7 +2459,9 @@ function M.arrange_shared(trees, focused, members)
   for _, tree in ipairs(trees) do
     local group = {id=next_id("group"), root=layout.deserialize(tree, M.panes_by_id)}
     groups[#groups+1], M.groups_by_id[group.id] = group, group
-    for _, pane in ipairs(layout.leaves(group.root)) do pane.group = group end
+    for _, pane in ipairs(layout.leaves(group.root)) do
+      pane.group, group.tab_group = group, group.tab_group or tab_groups[pane]
+    end
   end
   M.groups = groups
   focused = focused or M.active_pane
@@ -2332,6 +2496,7 @@ function M.reset_for_tests()
   M.next_pane_id = 0
   M.next_group_id = 0
   M.unrestored = {}
+  M.tab_groups, arranged = {}, {}
 end
 
 function M.validate()

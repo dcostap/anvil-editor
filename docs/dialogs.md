@@ -142,6 +142,7 @@ Column { height = 240, Text { text = "..." }, layout.Spacer { grow = 1 }, Row { 
 | One line of text | `TextField`. `secret = true` hides the text and refuses Copy. |
 | A setting that is on or off | `Switch`, in a `Field` |
 | One item of a set of items, or a "mixed" state | `Checkbox` |
+| Some of a set of very short choices, such as weekdays, or one color | `Chips`. The owner keeps the state. |
 | One of 2 to 4 short choices | `Segmented` |
 | One of several choices that need a description | `RadioGroup` |
 | One choice of many, such as a database | `Select`. It opens a list below or above it. Typed letters move to an option. |

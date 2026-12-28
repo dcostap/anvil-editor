@@ -91,7 +91,23 @@ function Scene.model()
   }
 end
 
--- mode is nil, "search", "drag", "reorder" or "unload". The second Project is collapsed, so it shows only its agent's question and its
+-- Tab Groups in a loaded Project: a scheduled one with a split, a Snoozed Terminal and a Terminal that needs the user,
+-- a folded one and an empty one.
+local function add_tab_groups(model)
+  local panes = model[1].panes
+  for index, id in pairs({[1] = "work", [2] = "work", [3] = "work", [4] = "old", [6] = "work"}) do
+    panes[index].tab_group = id
+  end
+  table.insert(panes, 4, table.remove(panes, 6))
+  for index, item in ipairs(panes) do if item.group > 1 then item.group = index end end
+  panes.tab_groups = {
+    {id = "work", name = "Nightly checks", color = "green", wake = {minute = 540, days = {2, 3, 4, 5, 6}}, prompt = true},
+    {id = "old", name = "Reviews", color = "purple", wake = {minute = 1050}},
+    {id = "idle", name = "Later"},
+  }
+end
+
+-- mode is nil, "search", "drag", "reorder", "groups" or "unload". The second Project is collapsed, so it shows only its agent's question and its
 -- count. docs-site is collapsed in the main list, and its agent asks a question. The first Project's "npm run dev" Pane is snoozed, and its DeepSeek
 -- Terminal came back from a Snooze. A Dormant Project in the collapsed "Last week" group has an Unread Result.
 function Scene:new(mode)
@@ -103,9 +119,11 @@ function Scene:new(mode)
   model[4].terminals[2] = terminal("j", "\u{03C0} - notes", 5 * 60 * 60, {agent_app = "pi", agent_state = "done",
     agent_since = os.time() - 4 * 60 * 60})
   self.sidebar = SidebarView(function() end,
-    {["project:D:/Work/Israel Mallo Mart\u{00ED}nez - ManualSistemas"] = true, ["project:C:/Projects/docs-site"] = true},
+    {["tab_group:C:/Projects/anvil-editor:old"] = true, ["snoozed:C:/Projects/anvil-editor:work"] = false,
+      ["project:D:/Work/Israel Mallo Mart\u{00ED}nez - ManualSistemas"] = true, ["project:C:/Projects/docs-site"] = true},
     {},
     {c = os.time() + 3 * 60 * 60}, {deepseek = {from = os.time() - 3 * DAY - 25 * MINUTE, to = os.time() - 25 * MINUTE}})
+  if mode == "groups" then add_tab_groups(model) end
   self.sidebar:set_model(model, 1)
   if mode == "search" then
     self.sidebar:on_focus(true)

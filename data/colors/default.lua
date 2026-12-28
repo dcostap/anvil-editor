@@ -361,6 +361,9 @@ style.sidebar_selection = { 188, 201, 217, 33 }
 style.sidebar_selection_behind = { 188, 201, 217, 15 }
 style.sidebar_cursor = { 89, 160, 250, 56 }
 
+-- The colors of Tab Groups. A group without a color takes the dim text color.
+style.tab_group_colors = { blue = c("6aa6f8"), green = c("73bd79"), yellow = c("d9b658"), orange = c("e09553"),
+  red = c("e8716f"), pink = c("df80b4"), purple = c("b08cf0"), cyan = c("5cbfc4") }
 style.sidebar_card = c("313338")
 style.sidebar_shadow = { 0, 0, 0, 110 }
 style.image_grid_bright = c("34373D")

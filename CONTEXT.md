@@ -467,7 +467,11 @@ _Avoid_: open file badge, tab number
 
 **Pane Group**:
 A contiguous sequence of one or more Panes shown together. A one-Pane group fills the available work area.
-_Avoid_: tab group, split group, workspace
+_Avoid_: split group, workspace
+
+**Tab Group**:
+A named group of a Project's Tabs in the Project Sidebar, as in a web browser. It holds complete Pane Groups that stay beside each other, and moves as one block. A Tab belongs to one Tab Group or to none. A Tab Group can have a color. It stays when it has no Tab, until the user removes it. "Group" is enough where no Pane Group is meant, as in the Sidebar's menus.
+_Avoid_: subgroup, section, folder
 
 **Pane Group Rotation**:
 An action that moves each Pane clockwise to the next visual position in its Pane Group. The split geometry does not change. Focus follows the moved Pane.
@@ -754,7 +758,7 @@ A time until which a Terminal's Pane is a Snoozed Pane. Until then, the Terminal
 _Avoid_: Reminder, timer
 
 **Snoozed Pane**:
-A Terminal's Pane with a Snooze. It is its own Pane Group, listed in its Project's Snoozed section at the end of the Project in the Project Sidebar. Pane navigation and Pane numbers skip it, but Text Search still finds its Terminal.
+A Terminal's Pane with a Snooze. It is its own Pane Group, listed in the Snoozed section at the end of its Tab Group or of its Project in the Project Sidebar. It stays in its Tab Group and wakes there. Pane navigation and Pane numbers skip it, but Text Search still finds its Terminal.
 _Avoid_: hidden Pane, held Pane
 
 **Unloaded Terminal**:

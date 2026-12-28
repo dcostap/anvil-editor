@@ -65,6 +65,36 @@ test.describe("Agent editor control", function()
     test.is_nil(panes.find(pane.id))
   end)
 
+  test.it("organizes Panes in Tab Groups once, without taking focus", function()
+    local function open() return panes.create { factory = function() return View() end } end
+    local a, b, c = open(), open(), open()
+    panes.focus(a)
+    local create = {action = "create", name = "Night", color = "green", panes = {b.id}, request_id = "g1"}
+    local made = control:call("tab_group", create, "agent")
+    test.equal(control:call("tab_group", create, "agent").group, made.group)
+    control:call("tab_group", {action = "add", group = made.group, panes = {c.id}, request_id = "g2"}, "agent")
+    local state = control:call("workspace_state", {}, "agent")
+    test.equal(#state.tab_groups, 1)
+    test.equal(state.tab_groups[1].name, "Night"); test.equal(state.tab_groups[1].color, "green")
+    test.equal(table.concat(state.tab_groups[1].panes, ","), b.id .. "," .. c.id)
+    test.equal(state.panes[b.id].tab_group, made.group); test.equal(state.panes[a.id].tab_group, nil)
+    local changed = control:call("tab_group", {action = "update", group = made.group, name = "Day", color = "none",
+      request_id = "g3"}, "agent")
+    test.equal(changed.name, "Day"); test.equal(changed.color, nil)
+    control:call("tab_group", {action = "ungroup", panes = {b.id}, request_id = "g4"}, "agent")
+    test.equal(b.group.tab_group, nil)
+    control:call("tab_group", {action = "delete", group = made.group, request_id = "g5"}, "agent")
+    test.equal(control:call("workspace_state", {}, "agent").tab_groups, nil)
+    test.equal(panes.active(), a)
+    test.equal(#panes.ordered(), 3)
+    for index, args in ipairs {{action = "create"}, {action = "update", group = "missing", name = "x"},
+      {action = "add", group = made.group}, {action = "create", name = "x", panes = {"pane-999"}}} do
+      args.request_id = "bad" .. index
+      test.equal(pcall(control.call, control, "tab_group", args, "agent"), false)
+    end
+    test.equal(#require("core.tab_groups").list(), 0)
+  end)
+
   test.it("lists other Panes when a restored Terminal cannot open its session", function()
     local terminal = require "plugins.terminal"
     local id = "0123456789abcdef0123456789abcdef"

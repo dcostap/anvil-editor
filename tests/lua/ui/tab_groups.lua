@@ -1,0 +1,225 @@
+local core = require "core"
+local common = require "core.common"
+local panes = require "core.panes"
+local pane_report = require "core.pane_report"
+local tab_groups = require "core.tab_groups"
+local layout = require "core.pane_layout"
+local dialog = require "core.ui.dialog"
+local storage = require "core.storage"
+local RootPanel = require "core.rootpanel"
+local View = require "core.view"
+local test = require "core.test"
+
+local Tab = View:extend()
+function Tab:new(name)
+  Tab.super.new(self)
+  self.name, self.terminal_view, self.session_id = name, true, name
+end
+function Tab:get_name() return self.name end
+
+local function open(name) return panes.create {factory = function() return Tab(name) end} end
+
+-- The Project's Tabs as the Sidebar lists them: "a [work: b c] d", with "b+c" for a split.
+local function shown()
+  local parts, seen, inside = {}, {}, nil
+  local report = pane_report.build()
+  local function empty(before)
+    for _, group in ipairs(report.tab_groups or {}) do
+      local used = false
+      for _, item in ipairs(report) do used = used or item.tab_group == group.id end
+      if not used and group.before == before and not seen[group.id] then
+        seen[group.id] = true
+        parts[#parts + 1] = "[" .. group.name .. "]"
+      end
+    end
+  end
+  local previous
+  for _, item in ipairs(report) do
+    if item.tab_group ~= inside then
+      if inside then parts[#parts] = parts[#parts] .. "]" end
+      if not item.tab_group then empty(item.id) end
+      inside = item.tab_group
+      if inside then
+        empty(item.id)
+        parts[#parts + 1] = "[" .. tab_groups.find(inside).name .. ":"
+      end
+    else empty(item.id) end
+    if previous == item.group then parts[#parts] = parts[#parts] .. "+" .. item.name
+    else parts[#parts + 1] = item.name end
+    previous = item.group
+  end
+  if inside then parts[#parts] = parts[#parts] .. "]" end
+  empty(nil)
+  return table.concat(parts, " ")
+end
+
+-- Seam: shell requests delivered through the public event handler.
+local function request(value) core.on_event("panerequest", common.serialize(value, {escape = true}), -1, -1, 0) end
+
+test.describe("Tab Groups", function()
+  local saved
+  test.before_each(function()
+    panes.reset_for_tests()
+    saved = {root = core.root_panel, focus = core.set_active_view, active = core.active_view}
+    core.set_active_view = function(view) core.active_view = view end
+    core.root_panel = RootPanel()
+    storage.clear("sidebar", "snoozes")
+  end)
+  test.after_each(function()
+    panes.reset_for_tests()
+    core.root_panel, core.set_active_view, core.active_view = saved.root, saved.focus, saved.active
+    storage.clear("sidebar", "snoozes")
+  end)
+
+  local function filled()
+    local a, b, c, d = open "a", open "b", open "c", open "d"
+    local work = test.ok(tab_groups.create {name = "work"})
+    test.ok(panes.set_tab_group({b, c}, work.id))
+    return work, a, b, c, d
+  end
+
+  test.it("keeps its Tabs together and stays when it is empty", function()
+    local work, a, b, c, d = filled()
+    test.equal(shown(), "a d [work: b c]")
+    request {action = "move", pane = a.id, target = {mode = "group", tab_group = work.id}}
+    test.equal(shown(), "d [work: b c a]")
+    for _, pane in ipairs {a, b, c} do panes.close(pane, {force = true}) end
+    test.equal(shown(), "d [work]")
+    open "e"
+    test.equal(shown(), "d e [work]")
+    test.ok(tab_groups.remove(work.id))
+    test.equal(shown(), "d e")
+  end)
+
+  test.it("leaves its Tabs in place when the user removes it", function()
+    local work, _, b = filled()
+    test.ok(tab_groups.remove(work.id))
+    test.equal(shown(), "a d b c")
+    test.equal(tab_groups.of(b), nil)
+    -- A Tab from another Project can name a group that this Project does not have.
+    local moved = panes.create {factory = function() return Tab "moved" end, tab_group = "tabs-elsewhere"}
+    test.equal(moved.group.tab_group, nil)
+  end)
+
+  test.it("takes a Tab dropped among its Tabs and gives back one dropped outside", function()
+    local work, a, b, c, d = filled()
+    request {action = "move", pane = d.id, target = {mode = "group", anchor = c.id, side = "before"}}
+    test.equal(shown(), "a [work: b d c]")
+    request {action = "move", pane = b.id, target = {mode = "group", anchor = a.id, side = "before"}}
+    test.equal(shown(), "b a [work: d c]")
+    -- The last Tab leaves the group at the group's edge.
+    request {action = "move", pane = c.id, target = {mode = "group", anchor = c.id, side = "after", tab_group = false}}
+    test.equal(shown(), "b a [work: d] c")
+    -- A Tab beside the group joins it without another move.
+    request {action = "move", pane = c.id, target = {mode = "group", anchor = d.id, side = "after"}}
+    test.equal(shown(), "b a [work: d c]")
+    request {action = "move", pane = d.id, target = {mode = "group"}}
+    test.equal(shown(), "b a [work: c] d")
+  end)
+
+  test.it("moves as one block and never into another group", function()
+    local work, a, b, c, d = filled()
+    local home = test.ok(tab_groups.create {name = "home"})
+    panes.set_tab_group({a, d}, home.id)
+    test.equal(shown(), "[work: b c] [home: a d]")
+    request {action = "tab_group", op = "move", id = home.id, anchor = c.id, side = "before"}
+    test.equal(shown(), "[home: a d] [work: b c]")
+    request {action = "tab_group", op = "move", id = home.id, anchor = work.id, side = "after"}
+    test.equal(shown(), "[work: b c] [home: a d]")
+    request {action = "tab_group", op = "move", id = work.id}
+    test.equal(shown(), "[home: a d] [work: b c]")
+  end)
+
+  test.it("moves an empty group and keeps its place", function()
+    local a, b = open "a", open "b"
+    local idle = test.ok(tab_groups.create {name = "idle"})
+    test.equal(shown(), "a b [idle]")
+    request {action = "tab_group", op = "move", id = idle.id, anchor = b.id, side = "before"}
+    test.equal(shown(), "a [idle] b")
+    panes.close(a, {force = true})
+    test.equal(shown(), "[idle] b")
+    panes.close(b, {force = true})
+    test.equal(shown(), "[idle]")
+  end)
+
+  test.it("keeps a split together and takes one Tab out of it", function()
+    local work, a, b, c = filled()
+    panes.split(b, "right", {factory = function() return Tab "b2" end})
+    test.equal(shown(), "a d [work: b+b2 c]")
+    request {action = "tab_group", op = "leave", tab = b.id}
+    test.equal(shown(), "a d [work: c] b+b2")
+    request {action = "move", pane = b.id, target = {mode = "group", tab_group = work.id}}
+    test.equal(shown(), "a d [work: c b] b2")
+  end)
+
+  test.it("keeps a Snoozed Tab in its group and wakes it there", function()
+    local work, a, b, c = filled()
+    storage.save("sidebar", "snoozes", {b = os.time() + 3600})
+    request {action = "snooze", pane = b.id}
+    test.ok(b.group.snoozed)
+    test.equal(tab_groups.of(b), work)
+    request {action = "unsnooze", pane = b.id}
+    test.not_ok(b.group.snoozed)
+    test.equal(shown(), "a d [work: b c]")
+    test.equal(#layout.leaves(b.group.root), 1)
+  end)
+
+  test.it("survives a restart, with an empty group in its place", function()
+    local work, a, b, c, d = filled()
+    test.ok(tab_groups.update(work.id, {color = "green", wake = {minute = 540, days = {2, 6}}, prompt = "Go on\nplease"}))
+    local idle = test.ok(tab_groups.create {name = "idle"})
+    panes.move_tab_group(idle.id, d.id, "before")
+    local before = shown()
+    test.equal(before, "a [idle] d [work: b c]")
+    local state = panes.save_workspace_state(function(view) return {module = "test", state = {name = view.name}} end)
+    panes.reset_for_tests()
+    test.equal(#tab_groups.list(), 0)
+    test.ok(panes.restore_workspace_state(state, function(record) return Tab(record.state.name) end))
+    test.equal(shown(), before)
+    local restored = tab_groups.find(work.id)
+    test.equal(restored.color, "green"); test.equal(restored.prompt, "Go on\nplease")
+    test.same(restored.wake, {minute = 540, days = {2, 6}})
+  end)
+
+  test.it("starts with a Tab in its place and asks for the name", function()
+    local a, b, c = open "a", open "b", open "c"
+    request {action = "tab_group", op = "create", tab = b.id}
+    local shown_dialog = test.ok(dialog.current())
+    test.equal(shown(), "a [New Group: b] c")
+    shown_dialog:perform("select_all")
+    shown_dialog.name:on_text("Night work")
+    shown_dialog.colors:toggle(1)
+    shown_dialog:confirm()
+    test.equal(dialog.current(), nil)
+    test.equal(shown(), "a [Night work: b] c")
+    test.equal(tab_groups.of(b).color, tab_groups.COLORS[1])
+    -- The same color again removes it. An empty name is refused.
+    request {action = "tab_group", op = "customize", id = tab_groups.of(b).id}
+    shown_dialog = dialog.current()
+    shown_dialog.colors:toggle(1)
+    test.equal(tab_groups.of(b).color, nil)
+    shown_dialog.name:set_text("x"); shown_dialog:perform("select_all"); shown_dialog:perform("backspace")
+    test.not_ok(shown_dialog.name:submit())
+    shown_dialog:close()
+    test.equal(shown(), "a [Night work: b] c")
+  end)
+
+  test.it("takes the View that its menu opens", function()
+    local work = filled()
+    request {action = "perform", command = "editor:open", tab_group = work.id}
+    test.equal(#tab_groups.members(work.id), 3)
+  end)
+
+  test.it("refuses an invalid change and keeps the old values", function()
+    local work = filled()
+    test.not_ok(tab_groups.update(work.id, {name = "  "}))
+    test.not_ok(tab_groups.update(work.id, {wake = {minute = 5000}}))
+    test.not_ok(tab_groups.update(work.id, {color = "plaid"}))
+    test.equal(tab_groups.find(work.id).name, "work")
+    test.ok(tab_groups.update(work.id, {wake = {minute = 5}, color = "red"}))
+    test.ok(tab_groups.update(work.id, {wake = false, color = false}))
+    test.equal(work.wake, nil); test.equal(work.color, nil)
+    test.not_ok(tab_groups.create {name = ""})
+    test.not_ok(panes.set_tab_group({panes.ordered()[1]}, "missing"))
+  end)
+end)

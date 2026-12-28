@@ -80,6 +80,18 @@ New items, Reopen, Duplicate and Close go through the select route, so the user 
 
 Run `ui/sidebar_view.lua`, `ui/context_menu.lua` and the `project-menu`, `project-menu-background`, `terminal-focus` and `windows-move` shell probes after changes.
 
+## Tab Groups
+
+A Tab Group is a named block of Pane Groups in one Project. `core.panes` owns the model: `panes.tab_groups` holds the records in Sidebar order, and each Pane Group has an optional `tab_group` ID. `core.tab_groups` checks and changes the records. The Workspace saves both, and a change to either keeps a storage snapshot.
+
+After each Pane change, `arrange_tabs` moves the Pane Groups of a Tab Group beside its first one. Other code can thus change `panes.groups` without a rule for Tab Groups. The arrangement also clears the ID of a removed group, and of a Pane from another Project. An empty group has no Pane Group to hold its place, so its record keeps `before`: the Pane Group after it, or nil at the end.
+
+A new Pane beside a Tab joins that Tab's group: a split, a drop on a line, or Duplicate. Other new Panes go to the end, outside groups. A Pane request's target can name a `tab_group`, or false for none. A Snoozed Pane stays in its group and wakes in place.
+
+The Sidebar draws a group as a header row with its Tabs below. A click folds it; the fold is saved for each Window, as for Projects. Like a collapsed Project, a folded group still shows the Tabs that need the user. A drag of the header moves the block between the Project's other Tabs. It cannot move to another Project. The gap below a group is outside it.
+
+Run `ui/tab_groups.lua`, `ui/sidebar_view.lua`, `ui/panes.lua` and `ui/pane_workspace.lua` after changes. Check the `project-sidebar-groups` render scenario after visual changes.
+
 ## Simple Mode
 
 Simple Mode (`config.simple_mode`, `core:toggle_simple_mode`) adds the Menu Bar to the Title Bar: the Sidebar toggle, the Project name, the Menu Bar, then the Tabs. A gap on each side keeps the Menu Bar apart. It is for users who edit text and Markdown files and do not use the Command Palette.
@@ -116,7 +128,7 @@ Each Project checks the saved times every 5 seconds (`core.snoozed_panes`). It d
 
 A Terminal in Navigation History cannot hide the current View. A failed read wakes only Panes whose last known time came. The Sidebar applies a Snooze change only after its save succeeds; a failed save keeps the previous time and sends no Pane change.
 
-Due Panes wake into new Pane Groups at the end, at most three side by side, oldest Snooze first. A shown Pane wakes in place. An unloaded Terminal stays unloaded when its Pane wakes, and loads when the Pane shows. Its row shows the time left and the note below too. The Sidebar also saves each Snooze's start and end in `storage/sidebar/snooze_spans`.
+Due Panes wake into new Pane Groups at the end, at most three side by side, oldest Snooze first. A shown Pane, or one in a Tab Group, wakes in place. An unloaded Terminal stays unloaded when its Pane wakes, and loads when the Pane shows. Its row shows the time left and the note below too. The Sidebar also saves each Snooze's start and end in `storage/sidebar/snooze_spans`.
 
 A new time for a Snooze that has not ended keeps its start. Only the Sidebar reads this file, and a failed save of it does not fail the Snooze. After the wake, the Terminal's row shows the clock, the Snooze's length and the time since the wake, such as `12h · 12m ago`, in the place of the time left.
 

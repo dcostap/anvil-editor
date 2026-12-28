@@ -206,6 +206,9 @@ SCENARIOS["project-sidebar-drag-dark"] = dict(SCENARIOS["project-sidebar"], them
 # A loaded Project dragged part of the way over the Project above it, in the light and dark themes.
 SCENARIOS["project-sidebar-reorder"] = dict(SCENARIOS["project-sidebar"])
 SCENARIOS["project-sidebar-reorder-dark"] = dict(SCENARIOS["project-sidebar"], theme="default")
+# Tab Groups with a Wakeup, a split and a Snoozed fold, in the light and dark themes.
+SCENARIOS["project-sidebar-groups"] = dict(SCENARIOS["project-sidebar"])
+SCENARIOS["project-sidebar-groups-dark"] = dict(SCENARIOS["project-sidebar"], theme="default")
 SCENARIOS["focus-feedback"] = dict(SCENARIOS["project-sidebar"], window_height=500)
 # A short scrolled Sidebar with a Terminal that needs the user below the main list's edge: an Attention Pill there.
 SCENARIOS["project-sidebar-pills"] = dict(SCENARIOS["project-sidebar"], window_height=520)

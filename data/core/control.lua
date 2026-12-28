@@ -6,6 +6,7 @@ local protocol_json = require "core.lsp.json"
 local net = require "net"
 local common = require "core.common"
 local agent_name = require "core.agent_name"
+local tab_groups = require "core.tab_groups"
 local M = {}
 M.__index = M
 
@@ -68,6 +69,12 @@ tool("snooze", "Set or remove Anvil's Snooze for a Terminal's Pane. Omit pane an
   {action = choice("set", "remove"), pane = id, terminal = id,
     seconds = {type = "integer", minimum = 1, maximum = 31536000}, request_id = id},
   {"action", "request_id"}, false)
+tool("tab_group", "Organize this Project's Tabs in named groups, like a web browser's tab groups. workspace_state lists the groups and each Pane's tab_group. create needs a name and can take Panes at once. update changes the given fields; color none removes the color. add puts Panes in the group, also from another one. ungroup takes Panes out of their group. delete removes a group and leaves its Tabs. Name members by pane or terminal ID. Groups and their Tabs stay in place across restarts. Focus does not change.",
+  {action = choice("create", "update", "delete", "add", "ungroup"), group = id, name = string_schema(80),
+    color = choice("none", table.unpack(require("core.tab_groups").COLORS)),
+    panes = {type = "array", items = id, maxItems = 64}, terminals = {type = "array", items = id, maxItems = 64},
+    request_id = id},
+  {"action", "request_id"}, false)
 tool("agent_send", "Send a message to a Pi conversation (terminal) or to an External Agent (agent, its name). Steers active work or starts a turn when idle. Omit instance to use the Terminal's current conversation. A request_id makes retries safe. An External Agent sets from_agent to its registered name in this Project, so a Pi's reply reaches its thread. Returns a task ID, not a completed answer.",
   {terminal = id, agent = string_schema(64), instance = id, text = string_schema(32768), request_id = id,
     from_agent = string_schema(64)},
@@ -112,10 +119,10 @@ tool("code_open", "Open a Code Tour of editable file ranges, with optional notes
       end_line = {type = "integer"}, text = string_schema(4000)}, {"path", "line"})}},
   {"entries", "request_id"}, false)
 tool("terminal_start", "Open a Terminal Session, optionally running an executable with literal arguments. Structured program launch uses PowerShell on Windows. Returns an operation ID; query operation_read for readiness.",
-  placement {cwd = string_schema(32768), executable = string_schema(4096), args = {type = "array", items = string_schema(4096), maxItems = 64}},
+  placement {tab_group = id, cwd = string_schema(32768), executable = string_schema(4096), args = {type = "array", items = string_schema(4096), maxItems = 64}},
   {"cwd", "request_id"}, false)
-tool("pi_start", "Start an independent interactive Pi in a new Terminal Pane. Specify provider, model and thinking explicitly. Optional task reaches Pi after its control connection is ready. No parent conversation is copied.",
-  placement {cwd = string_schema(32768), provider = string_schema(), model = string_schema(),
+tool("pi_start", "Start an independent interactive Pi in a new Terminal Pane. Specify provider, model and thinking explicitly. Optional task reaches Pi after its control connection is ready. No parent conversation is copied. tab_group puts it in a Tab Group.",
+  placement {tab_group = id, cwd = string_schema(32768), provider = string_schema(), model = string_schema(),
     thinking = choice("off", "minimal", "low", "medium", "high", "xhigh", "max"), task = string_schema(32768)},
   {"cwd", "provider", "model", "thinking", "request_id"}, false)
 tool("operation_read", "Read the progress or failure of a started Terminal, Pi, diff or Code Tour. A ready Pi result includes its conversation instance and initial task ID.",
@@ -164,11 +171,16 @@ end
 function M:workspace_state(_, caller)
   local state = { project = self.project_key, panes = {}, terminals = {},
     active_pane = panes.active() and panes.active().id, caller_terminal = caller }
+  for _, group in ipairs(tab_groups.list()) do
+    state.tab_groups = state.tab_groups or {}
+    state.tab_groups[#state.tab_groups + 1] = self:tab_group_state(group)
+  end
   for _, pane in ipairs(panes.ordered()) do
     local view = pane.current_view
     state.panes[pane.id] = { id = pane.id, group = pane.group.id, title = view:get_name(),
       file = view.buffer and view.buffer.abs_filename, terminal = view.session_id,
-      terminal_state = view.state, agent_model = view.agent_model, snoozed = panes.is_snoozed(pane) }
+      terminal_state = view.state, agent_model = view.agent_model, snoozed = panes.is_snoozed(pane),
+      tab_group = pane.group.tab_group }
     local peer = view.session_id and self.peers[view.session_id]
     if peer or view.agent_app then state.panes[pane.id].agent_name = agent_name.for_terminal(view.session_id) end
     if peer then
@@ -192,6 +204,54 @@ function M:workspace_state(_, caller)
     end
   end
   return state
+end
+
+function M:tab_group_state(group)
+  local members = protocol_json.array()
+  for index, pane in ipairs(tab_groups.members(group.id)) do members[index] = pane.id end
+  return {group = group.id, name = group.name, color = group.color, panes = members}
+end
+
+-- The Panes that `args` names by their own ID or by a Terminal Session in them.
+local function named_panes(args)
+  local result = {}
+  for _, target in ipairs(args.panes or {}) do result[#result + 1] = assert(panes.find(target), "Pane not found: " .. target) end
+  for _, terminal in ipairs(args.terminals or {}) do
+    local found
+    for _, pane in ipairs(panes.ordered()) do
+      for _, view in ipairs(panes.views(pane)) do found = found or view.session_id == terminal and pane end
+    end
+    result[#result + 1] = assert(found, "Terminal has no Pane in this Project: " .. terminal)
+  end
+  return result
+end
+
+function M:tab_group(args)
+  local members, group = named_panes(args), nil
+  if args.action == "ungroup" then
+    assert(#members > 0 and not args.group, "ungroup takes Panes or Terminals, and no group")
+    assert(panes.set_tab_group(members, nil))
+    return {status = "completed"}
+  end
+  local fields = {name = args.name, color = args.color ~= "none" and args.color or args.color and false}
+  if args.action == "create" then
+    assert(args.name and not args.group, "create needs a name, and no group")
+    fields.color = fields.color or nil
+    group = assert(tab_groups.create(fields, members))
+  else
+    group = assert(tab_groups.find(args.group or ""), "Tab Group not found")
+    if args.action == "delete" then
+      assert(tab_groups.remove(group.id))
+      return {status = "completed"}
+    end
+    assert(args.action ~= "add" or #members > 0, "add needs Panes or Terminals")
+    if next(fields) then group = assert(tab_groups.update(group.id, fields)) end
+  end
+  if args.action ~= "create" and #members > 0 then assert(panes.set_tab_group(members, group.id)) end
+  core.log_quiet("Control: Tab Group %s %s", group.id, args.action)
+  local result = self:tab_group_state(group)
+  result.status = "completed"
+  return result
 end
 
 function M:snooze(args, caller)
@@ -342,9 +402,11 @@ function M:launch(args, caller, pi)
   else assert(#argv == 0, "Arguments need an executable") end
   local options = place_options(args)
   options.cwd, options.pi = args.cwd, plain_pi
+  assert(not args.tab_group or tab_groups.find(args.tab_group), "Tab Group not found")
   local view, err = require("plugins.terminal").open(options)
   assert(view, err)
   view.input_used = true
+  if args.tab_group then assert(panes.set_tab_group({panes.pane_for_view(view)}, args.tab_group)) end
   if pi then view:begin_pi_launch(nil, args.model) end
   local result = watch_terminal(self, view, {command = command, pi = pi, task = args.task,
     caller = caller, provider = args.provider, model = args.model, thinking = args.thinking})
