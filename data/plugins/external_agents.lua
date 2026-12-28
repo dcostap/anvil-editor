@@ -367,12 +367,12 @@ function MessageText:update() TextView.update(self) end
 function MessageText:measure(width)
   local key = self.measured
   local font = self:get_font()
-  if key and key.width == width and key.font == font then return key.height end
+  if key and key.width == width and key.font == font and key.size == font:get_size() then return key.height end
   self.size.x = width
   self:update_wrap_cache()
   local bottom = self:get_visual_row_y_offset(self:get_scrollable_line_count() + 1)
   local height = math.max(self:get_line_height(), bottom - self:get_visual_row_y_offset(1))
-  self.measured = { width = width, font = font, height = height }
+  self.measured = { width = width, font = font, size = font:get_size(), height = height }
   return height
 end
 

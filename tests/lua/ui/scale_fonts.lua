@@ -152,6 +152,92 @@ test.describe("font scaling", function()
     test.near(scale.get(), 0.75, 0.000001)
   end)
 
+  test.it("scales sizes that a theme or the Title Bar set at startup", function(context)
+    local tab = require "core.tab"
+    context.interface_scale, context.code_scale = scale.get(), scale.get_code()
+    context.default_scale, context.autodetect = DEFAULT_SCALE, config.plugins.scale.autodetect
+    config.plugins.scale.autodetect = true
+    local function sizes()
+      return {
+        sticky_shadow = style.sticky_scroll_shadow_height, preview_shadow = style.poi_preview_shadow_size,
+        tab_min = config.integrated_titlebar_tab_min_width, tab_max = config.integrated_titlebar_tab_max_width,
+        tab_top = tab.top_inset(), tab_side = tab.side_inset(),
+      }
+    end
+    display_changed(1)
+    local before = sizes()
+    display_changed(2)
+    for name, size in pairs(sizes()) do test.near(size, before[name] * 2, 1, name .. " kept its old scale") end
+    display_changed(1)
+    for name, size in pairs(sizes()) do test.near(size, before[name], 0.001, name .. " did not return") end
+  end)
+
+  for _, wrapped in ipairs { false, true } do
+    test.it("keeps the top line of each Editor after a display change, wrapped=" .. tostring(wrapped), function(context)
+      local panes, Buffer, Editor = require "core.panes", require "core.buffer", require "core.editor"
+      local wrapping = require "core.linewrapping"
+      context.interface_scale, context.code_scale = scale.get(), scale.get_code()
+      context.default_scale, context.autodetect = DEFAULT_SCALE, config.plugins.scale.autodetect
+      config.plugins.scale.autodetect = true
+      local old_active, old_width, old_height = core.active_view, core.root_panel.size.x, core.root_panel.size.y
+      panes.reset_for_tests()
+      core.root_panel.size.x, core.root_panel.size.y = 1000, 600
+      display_changed(1)
+      local lines = {}
+      for i = 1, 2000 do lines[i] = "line " .. i .. (i % 5 == 0 and string.rep(" words to wrap", 30) or "") end
+      local views = {}
+      local function open(name, opts)
+        local buffer = Buffer(nil, nil, true)
+        buffer:insert(1, 1, table.concat(lines, "\n"))
+        local view = Editor(buffer)
+        view:set_wrapping_enabled(wrapped)
+        views[name] = view
+        return panes.place(function() return view end, opts)
+      end
+      local function settle()
+        for _ = 1, 5 do core.root_panel:update(); coroutine.yield(0.02) end
+        for _, view in pairs(views) do wrapping.complete_async_reconstruction(view) end
+        core.root_panel:update()
+      end
+      local function top_line(view)
+        local row = view:get_visual_row_at_y(math.max(0, view.scroll.y - style.padding.y))
+        return (view:get_visual_row_line_col(row))
+      end
+      local function scroll(view)
+        settle()
+        view.scroll.y = style.padding.y + view:get_visual_row_y_offset(view:get_visual_row(1001, 1))
+        view.scroll.to.y = view.scroll.y
+        settle()
+        test.equal(top_line(view), 1001)
+      end
+      local ok, err = pcall(function()
+        open("hidden", { placement = "new", focus = true })
+        local hidden = panes.pane_for_view(views.hidden)
+        scroll(views.hidden)
+        open("split", { placement = "new", focus = true })
+        scroll(views.split)
+        open("active", { placement = "split", direction = "right", focus = true })
+        settle()
+        test.equal(top_line(views.split), 1001, "The split moved when its width changed")
+        for _, value in ipairs { 2.25, 1 } do
+          display_changed(value)
+          settle()
+          test.near(top_line(views.split), 1001, 1, "The other split moved at scale " .. value)
+        end
+        display_changed(2.25)
+        settle()
+        panes.focus(hidden)
+        settle()
+        test.near(top_line(views.hidden), 1001, 1, "The hidden Pane moved")
+      end)
+      core.active_view = old_active
+      panes.reset_for_tests()
+      for _, view in pairs(views) do view:on_close() end
+      core.root_panel.size.x, core.root_panel.size.y = old_width, old_height
+      if not ok then error(err, 0) end
+    end)
+  end
+
   test.it("scales shared interface fallbacks once", function(context)
     context.interface_scale = scale.get()
     local factor = 1.1

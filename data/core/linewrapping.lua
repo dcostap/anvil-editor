@@ -1252,15 +1252,17 @@ function LineWrapping.reconstruct_breaks_async(textview, default_font, width, op
       end
     end
     local viewport_anchor = textview:capture_viewport_anchor()
-    textview.wrapped_lines = wrapped_lines
-    textview.wrapped_line_to_idx = wrapped_line_to_idx
-    textview.wrapped_line_offsets = token.wrapped_line_offsets
-    textview.wrapped_presentations = token.measurement.presentations
-    textview.wrapped_settings = token.settings
-    textview.wrapped_buffer_line_count = token.line_count
-    textview.wrapped_text_revision = token.revision
-    textview.__wrap_layout_generation = (textview.__wrap_layout_generation or 0) + 1
-    textview:clear_composed_visual_row_cache()
+    textview:keep_wrapped_top(function()
+      textview.wrapped_lines = wrapped_lines
+      textview.wrapped_line_to_idx = wrapped_line_to_idx
+      textview.wrapped_line_offsets = token.wrapped_line_offsets
+      textview.wrapped_presentations = token.measurement.presentations
+      textview.wrapped_settings = token.settings
+      textview.wrapped_buffer_line_count = token.line_count
+      textview.wrapped_text_revision = token.revision
+      textview.__wrap_layout_generation = (textview.__wrap_layout_generation or 0) + 1
+      textview:clear_composed_visual_row_cache()
+    end)
     textview.__line_render_wrap_change = nil
     textview.__async_wrap_reconstruction = nil
     textview:restore_viewport_anchor(viewport_anchor)

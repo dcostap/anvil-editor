@@ -8,7 +8,6 @@ local line_packets = require "core.textview_line_packets"
 
 local indent_guides = {
   enabled = true,
-  line_width = math.max(1, common.round(SCALE)),
   highlight_active = false,
   blank_line_search_limit = 25,
 }
@@ -235,7 +234,7 @@ local indent_contributor = {
   signature = function(view)
     local _, indent_size = view.buffer:get_indent_info()
     return table.concat({
-      tostring(indent_guides.line_width),
+      tostring(indent_guides.line_width or SCALE),
       tostring(indent_guides.blank_line_search_limit),
       tostring(indent_size or config.indent_size or 2),
       tostring(style.indent_guide),

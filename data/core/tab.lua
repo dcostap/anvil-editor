@@ -271,18 +271,12 @@ local function number_gap() return math.max(3 * SCALE, style.padding.x / 3) end
 -- An unloaded Terminal has a faint icon with two rising z letters at its top right corner, and a softer name.
 tab.UNLOADED_ICON = "\u{F04B2}"
 local UNLOADED_ICON_OPACITY, UNLOADED_NAME_OPACITY = 0.4, 0.62
-local z_fonts = setmetatable({}, {__mode = "k"})
 local function draw_z(x, y, h, icon)
-  local base = style.font
-  local fonts = z_fonts[base]
-  if not fonts then
-    local size = base:get_size()
-    fonts = {base:copy(size * 0.78, {bold = true}), base:copy(size * 0.6, {bold = true})}
-    z_fonts[base] = fonts
-  end
+  local base, size = style.font, style.font:get_size()
+  local large, small = style.get_scaled_font(base, size * 0.78, "bold"), style.get_scaled_font(base, size * 0.6, "bold")
   local top = y + math.floor((h - icon) / 2)
-  renderer.draw_text(fonts[1], "z", x + icon - 5 * SCALE, top - 5 * SCALE, style.accent)
-  renderer.draw_text(fonts[2], "z", x + icon + SCALE, top - 8 * SCALE, style.accent)
+  renderer.draw_text(large, "z", x + icon - 5 * SCALE, top - 5 * SCALE, style.accent)
+  renderer.draw_text(small, "z", x + icon + SCALE, top - 8 * SCALE, style.accent)
 end
 local soft_name = {}
 local function unloaded_name_color(color)
@@ -456,14 +450,13 @@ end
 
 -- A Tab in a bar, such as the Title Bar, sits on a tile: a rounded card whose top corners show. The tile runs
 -- past the bottom of `h`, so the bar's clip cuts its lower corners.
-tab.SIDE_INSET = math.floor(3 * SCALE)
-tab.TOP_INSET = math.floor(4 * SCALE)
-local TILE_RADIUS = math.floor(8 * SCALE)
+function tab.side_inset() return math.floor(3 * SCALE) end
+function tab.top_inset() return math.floor(4 * SCALE) end
 function tab.draw_tile(x, y, w, h, color)
-  local side_inset = math.min(tab.SIDE_INSET, math.max(0, w / 2 - 1))
-  local top_inset = math.min(tab.TOP_INSET, math.max(0, h - 1))
+  local side_inset = math.min(tab.side_inset(), math.max(0, w / 2 - 1))
+  local top_inset = math.min(tab.top_inset(), math.max(0, h - 1))
   local tile_width = math.max(1, w - side_inset * 2)
-  local radius = math.min(TILE_RADIUS, tile_width / 2)
+  local radius = math.min(math.floor(8 * SCALE), tile_width / 2)
   renderer.draw_rounded_rect(x + side_inset, y + top_inset, tile_width,
     math.max(1, h - top_inset + radius), radius, color)
 end
