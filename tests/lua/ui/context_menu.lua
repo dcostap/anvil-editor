@@ -118,6 +118,22 @@ test.describe("Context Menu", function()
     test.is_nil(context_menu.target())
   end)
 
+  test.it("draws an item's detail in the place of its shortcut", function()
+    open_editor("alpha")
+    context_menu.open(100, 100, {{label = "Snooze", detail = "Tomorrow 13:00", command = "core:select_all"}})
+    local window = renwindow.create("context-menu-detail", 800, 600)
+    local old_clip, draw_text, texts = core.clip_rect_stack[1], renderer.draw_text, {}
+    renderer.draw_text = function(font, text, ...) texts[#texts + 1] = text; return draw_text(font, text, ...) end
+    renderer.begin_frame(window)
+    core.clip_rect_stack[1] = {0, 0, 800, 600}
+    renderer.set_clip_rect(0, 0, 800, 600)
+    local ok, err = pcall(context_menu.draw)
+    renderer.end_frame()
+    core.clip_rect_stack[1], renderer.draw_text = old_clip, draw_text
+    if not ok then error(err, 0) end
+    test.same(texts, {"Snooze", "Tomorrow 13:00"})
+  end)
+
   test.it("draws a custom icon beside a menu item", function()
     open_editor("alpha")
     local bounds

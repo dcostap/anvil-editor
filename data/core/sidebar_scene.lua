@@ -134,7 +134,7 @@ function Scene:new(mode)
     {},
     {c = os.time() + 3 * 60 * 60, ["snoozed-1"] = os.time() + 5 * 60 * 60, ["snoozed-2"] = os.time() + 5 * 60 * 60}, {deepseek = {from = os.time() - 3 * DAY - 25 * MINUTE, to = os.time() - 25 * MINUTE}},
     mode == "groups" and {deepseek = {error = "Pi is not connected to Anvil"}} or nil)
-  if mode == "groups" then add_tab_groups(model) end
+  if mode == "groups" or mode == "menu" then add_tab_groups(model) end
   self.sidebar:set_model(model, 1)
   if mode == "search" then
     self.sidebar:on_focus(true)
@@ -204,10 +204,10 @@ function Scene:draw()
     self:start_reorder(width, height)
   end
   if self.menu then
-    -- The Context Menu of a Tab that is not selected.
+    -- The Context Menu of a Tab that is not selected, in a Tab Group with a Wakeup.
     self.menu = false
     self.sidebar:set_size(width, height)
-    self.sidebar:on_mouse_pressed("right", 150 * SCALE, tab_y(self.sidebar, "pane-4", 0.6))
+    self.sidebar:on_mouse_pressed("right", 150 * SCALE, tab_y(self.sidebar, "pane-3", 0.6))
     for _ = 1, 90 do self.sidebar:step(1 / 30) end
   end
   if self.pills then

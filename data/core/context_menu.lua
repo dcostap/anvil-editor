@@ -18,6 +18,7 @@ local LineInput = require "core.line_input"
 ---  `icon`    a glyph or draw function from `context_menu.icons`; functions receive (x, y, height, color)
 ---  `command` a command name, or a list of names; the first valid one runs
 ---  `args`    arguments for the command and its predicate
+---  `detail`  dim text at the right edge instead of the shortcut, such as the time that the item stands for
 ---  `items`   a submenu instead of a command
 ---  `heading` text that identifies the target; the user cannot select it
 ---  `show_disabled` shows the item dim when no command can run, instead of leaving it out
@@ -130,7 +131,7 @@ local function resolve(items)
       local shown = name or item.show_disabled and (type(item.command) == "table" and item.command[1] or item.command)
       if shown then
         rows[#rows + 1] = { label = item.label, icon = item.icon, command = shown, args = item.args or {},
-          shortcut = binding_for(item, shown), disabled = not name or nil }
+          shortcut = item.detail or binding_for(item, shown), disabled = not name or nil }
       end
     end
   end

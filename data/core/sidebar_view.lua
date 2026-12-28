@@ -364,10 +364,11 @@ function SidebarView:context_menu(row)
       end
       if wake then
         local now = os.time()
-        items[#items + 1] = {label = "Snooze until " .. wakeup.when_text(wakeup.next(wake, now), now),
+        items[#items + 1] = {label = "Snooze until group's scheduled wake up",
+          detail = wakeup.when_text(wakeup.next(wake, now), now),
           command = "sidebar:snooze_until_wakeup", args = {self, target, wake}}
       end
-      items[#items + 1] = {label = wake and "Snooze for" or "Snooze", items = times}
+      items[#items + 1] = {label = "Snooze", items = times}
       if self.snoozes[target.session] then
         items[#items + 1] = {label = "Remove Snooze", command = "sidebar:remove_snooze", args = {self, target}}
       end

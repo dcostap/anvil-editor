@@ -1619,7 +1619,12 @@ test.describe("Sidebar Snoozes", function()
       view:set_model(projects, 1)
       local first = wakeup.next(wake, start)
       test.ok(not menu_labels(open_menu(view, actions, "asks")):find("Snooze until", 1, true))
-      choose(open_menu(view, actions, "done"), "Snooze until " .. wakeup.when_text(first, start))
+      local items = open_menu(view, actions, "done")
+      local label = "Snooze until group's scheduled wake up"
+      for _, item in ipairs(items) do
+        if item.label == label then test.equal(item.detail, wakeup.when_text(first, start)) end
+      end
+      choose(items, label)
       test.equal(snoozes.done, first)
       test.same(actions[#actions], {"request", "direct", "C:/P", {action = "snooze", pane = "done"}})
       -- An own timer of another member does not follow the Wakeup.

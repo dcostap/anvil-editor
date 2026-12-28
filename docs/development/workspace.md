@@ -88,7 +88,7 @@ After each Pane change, `arrange_tabs` moves the Pane Groups of a Tab Group besi
 
 A new Pane beside a Tab joins that Tab's group: a split, a drop on a line, or Duplicate. Other new Panes go to the end, outside groups. A Pane request's target can name a `tab_group`, or false for none. A Snoozed Pane stays in its group and wakes in place.
 
-A group can have a Wakeup (`core.wakeup`): a minute of the day and optional weekdays, in local time. It does not run by itself. **Snooze until** in a Tab's menu, and `until_group_wakes` in the `snooze` tool, save the next Wakeup as a normal Snooze time, so a lost Wakeup cannot hide a Pane and a missed one ends the Snooze when Anvil next runs. A new Wakeup sends `move_snoozes` to the Sidebar, which moves only the Snoozes that end at the old time. Without a Wakeup, or outside the group, a saved time stays as it is.
+A group can have a Wakeup (`core.wakeup`): a minute of the day and optional weekdays, in local time. It does not run by itself. **Snooze until group's scheduled wake up** in a Tab's menu, and `until_group_wakes` in the `snooze` tool, save the next Wakeup as a normal Snooze time, so a lost Wakeup cannot hide a Pane and a missed one ends the Snooze when Anvil next runs. A new Wakeup sends `move_snoozes` to the Sidebar, which moves only the Snoozes that end at the old time. Without a Wakeup, or outside the group, a saved time stays as it is.
 
 A group's prompt goes to each of its Pis at the Wakeup, also to one that is busy, not snoozed or unloaded. `core.wakeup_prompts` runs in the Machine server, because no Project process has to be open. It reads the saved Workspaces, so a group on another Machine's Project has no prompt, and a Pi that runs on another Machine fails with a message. The rules:
 
