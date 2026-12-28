@@ -238,6 +238,7 @@ function prompts:deliver(now, clock)
             starting, try.started, try.next = starting + 1, clock, clock + RETRY
             self.io.start(terminal.project, entry.terminal, function(ok, start_error, waiting)
               if ok then return end
+              self.io.log("Wakeup prompt %s: Pi not started: %s", key, tostring(start_error))
               try.error, try.started = start_error, nil
               -- No Window can load the Project yet. That is not a failure of this Pi.
               if waiting then try.since = clock end

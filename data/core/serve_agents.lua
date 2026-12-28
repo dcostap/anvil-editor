@@ -301,7 +301,12 @@ function M.new(server, live_record, open_ids, saved_session, wakeup_terminal)
         hub:discover({}, function(found) endpoints = found end)
         while not endpoints do coroutine.yield(.05) end
         if not endpoints[1] then return done(false, "Open Anvil on the desktop first", "no_window") end
-        local loading, err = editor(endpoints[1].project, "project", {action = "open", path = root, request_id = net.random_token()})
+        -- One that hangs, or an Anvil without the shell, cannot load a Project. Another one can.
+        local loading, err
+        for _, endpoint in ipairs(endpoints) do
+          loading, err = editor(endpoint.project, "project", {action = "open", path = root, request_id = net.random_token()})
+          if loading or dead() then break end
+        end
         if dead() then return end
         if not loading then return done(false, tostring(err), "not_loaded") end
         local deadline = system.get_time() + 20

@@ -98,7 +98,7 @@ A group's prompt goes to each of its Pis at the Wakeup, also to one that is busy
 - At most two Pis start at the same time. An entry without a Pi that takes it fails after five minutes. A busy Pi and an Anvil without a Window do not count as failures.
 - A failed entry stays until the user chooses **Retry Prompt** or **Discard Prompt** in the Tab's menu, its Tab closes, or the group's next Wakeup replaces it. The Sidebar writes the choice to `storage/wakeups/requests`.
 
-In Pi, `pi-control.cjs` handles the `wakeup` command. It adds the prompt as an `anvil-wakeup` message with the entry's ID, steers a busy Pi, and sends again when an idle Pi lost it. Run `runtime/wakeup_prompts.lua`, `ui/control_pi.lua` and `node --test tests/pi-control.test.cjs` after changes.
+In Pi, `pi-control.cjs` handles the `wakeup` command. It adds the prompt as an `anvil-wakeup` message with the entry's ID, steers a busy Pi, and sends again when an idle Pi lost it. Run `runtime/wakeup_prompts.lua`, `ui/control_pi.lua`, `node --test tests/pi-control.test.cjs` and the `wakeup` shell probe after changes. The probe takes a few minutes: it waits for a real Wakeup in a closed Project.
 
 The Sidebar draws a group as a header row with its Tabs below. A click folds it; the fold is saved for each Window, as for Projects. Like a collapsed Project, a folded group still shows the Tabs that need the user. A drag of the header moves the block between the Project's other Tabs. It cannot move to another Project. The gap below a group is outside it.
 
