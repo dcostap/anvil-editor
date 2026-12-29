@@ -112,16 +112,18 @@ function machine_project.use(key)
   return path
 end
 
--- This PC's Machine ID when the Project `key` is on a guest's PC, or nil. A guest's PC has no Pi of the user, so New Pi
--- runs Pi here. Pi keeps this PC's tools and works on the guest's PC through Remote Tools.
+-- Guest PCs and paired Linux Projects use this PC's Pi. The server verifies the Linux peer again before relaying.
 function machine_project.pi_host(key)
-  local machine = machine_project.parse(key)
+  local machine, path = machine_project.parse(key)
   if not machine then return end
-  local file = io.open(USERDIR .. PATHSEP .. "machine" .. PATHSEP .. "reverse" .. PATHSEP .. machine .. ".json", "rb")
+  local file = io.open(machine_project.machine_file(machine), "rb")
   if not file then return end
   local ok, found = pcall(require("core.json").decode, file:read("*a") or "")
   file:close()
-  local own = ok and type(found) == "table" and found.guest == true and machine_project.own_id()
+  if not ok or type(found) ~= "table" or found.machine ~= machine then return end
+  local linux = path:sub(1, 1) == "/" and path:sub(1, 2) ~= "//"
+  if found.guest ~= true and not (linux and found.host and found.level == "full" and found.pin) then return end
+  local own = machine_project.own_id()
   return machine_project.valid_id(own) and own or nil
 end
 

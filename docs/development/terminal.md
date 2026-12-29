@@ -202,7 +202,7 @@ Run `ui/pane_transfer.lua`, `ui/sidebar_view.lua` and the `launch-terminal-move`
 
 A Terminal View has an optional `host`: the Machine ID where its session runs. Without it, the session runs on the Project's Machine. Such a View runs Pi, which works on the Project's Machine with Remote Tools. See [Pi from another Machine](../pi-from-another-machine.md#sessions-and-panes). Two hosts are possible:
 
-- **New Pi** (`terminal:open_pi`) sets the host to this PC in a Project on a Guest, because a Guest has no Pi of the user (`machine_project.pi_host`). The Guest's Reverse Dial file has `guest`. On the user's own Machines, New Pi runs Pi there and sets no host. The rules below apply to this PC as the host.
+- **New Pi** (`terminal:open_pi`) sets the host to this PC for a Guest or a pinned Full control Linux Project (`machine_project.pi_host`). The Guest's Reverse Dial file has `guest`. A Linux Project uses the ordinary pairing. Other paired Projects run Pi there and set no host. The rules below apply to this PC as the host.
 - **New Pi on <Machine>** (`terminal:open_pi_on_machine`) sets the host to another Machine in a Project on this PC. The Sidebar shows one item for each Machine in `machine_project.work_machines()`: this PC gave it a Work Permission and has a Full record for it. The Sidebar passes the selected Machine as an argument. Without an argument, the command opens the **Pi Machine** picker. The View connects with one shared Client for the host's paired record and starts with `pi.start`, with this PC's key for the Project. A lost session on the host does not start again. Its name ends with **Runs on <Machine>**.
 
 For a View whose host is this PC:

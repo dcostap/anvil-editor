@@ -8,9 +8,11 @@ local core = require "core"
 local fs = require "core.fs"
 local machine_project = require "core.machine_project"
 local Project = require "core.project"
+local servers = dofile("tests/fixtures/machine_server.lua")
 
 test.describe("Windows to WSL Machine", function()
   test.after_each(function(ctx)
+    servers.stop(ctx.local_server)
     if ctx.shell then ctx.shell:close() end
     for _, buffer in ipairs(ctx.buffers or {}) do
       core.buffer_registry:release(buffer, ctx)
@@ -37,7 +39,7 @@ test.describe("Windows to WSL Machine", function()
 
   test.it("pairs, reads a Linux Project and controls a Pi without a Window", function(ctx)
     ctx.host = assert(process.start({"wsl.exe", "-d", "Ubuntu", "--exec", "env", "PATH=" .. tools .. ":/usr/bin:/bin",
-      "python3", "tests/fixtures/linux_machine.py", exe, "--windows"}))
+      "python3", "tests/fixtures/linux_machine.py", exe, "--windows", os.getenv("ANVIL_TEST_WSL_ADDRESS") or "127.0.0.1"}))
     local line, deadline = "", system.get_time() + 30
     repeat
       line = line .. (ctx.host:read_stdout(4096) or "")
@@ -57,7 +59,7 @@ test.describe("Windows to WSL Machine", function()
     local err, path
     deadline = system.get_time() + 20
     repeat
-      err, path = await(function(done) MachineClient.pair("127.0.0.1", host.port, host.code, "Windows", done) end)
+      err, path = await(function(done) MachineClient.pair(host.address, host.port, host.code, "Windows", done) end)
       if not err or err.code ~= "offline" then break end
       coroutine.yield(.1)
     until not ctx.host:running() or system.get_time() >= deadline
@@ -75,6 +77,17 @@ test.describe("Windows to WSL Machine", function()
     test.equal(text, "Hello Linux")
     ctx.projects, ctx.buffers = core.projects, {}
     local key = machine_project.key(ctx.client.machine, root)
+    local own
+    ctx.local_server, own = servers.start(USERDIR, {})
+    test.equal(machine_project.pi_host(key), own.machine)
+    -- Load the real Pi extension on Windows. Only Linux has A.txt and the Bash working folder.
+    local runner = assert(process.start({os.getenv("ANVIL_TEST_NODE") or "node", "tests/fixtures/paired_pi.cjs",
+      DATADIR .. "\\tools\\agent-sessions\\pi-device.cjs"}, {env = {
+      ANVIL_TERMINAL_PROJECT = key, ANVIL_TERMINAL_AGENT_REPORT = USERDIR .. "\\terminal-sessions\\test.agent"}}))
+    local limit = system.get_time() + 30
+    while runner:running() and system.get_time() < limit do coroutine.yield(.05) end
+    if runner:running() then runner:kill(); test.fail("Paired Remote Tools did not finish") end
+    test.equal(runner:returncode(), 0, runner:read_stderr(4096))
     core.projects = {Project(machine_project.use(key))}
     test.equal(core.root_project().path, root)
     test.equal(core.root_project().name, "Test Project")

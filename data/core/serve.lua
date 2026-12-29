@@ -956,6 +956,10 @@ local function handle(client, id, body, bytes)
       log("Machine server refused a Client: credentials not valid")
       return fail(client, id, "unauthorized", "The credentials are not valid")
     end
+    if params.paired ~= nil then
+      client.decoder:limits(MAX_REQUEST_JSON, MAX_FILE)
+      return reverse.connect_paired(client, id, params.paired, level, device)
+    end
     if params.relay ~= nil then
       local result, code, message = reverse.relay(client, params, level, device)
       if not result then
@@ -1030,6 +1034,7 @@ local function poll_client(client)
     while not client.closing and not client.dead and not stalled(client) do
       -- After `reverse.offer`, the connection carries replies from the other Machine. After a relay `hello`, the
       -- requests of a local Client pass to its link.
+      if client.connecting then return reverse.poll_paired(client) end
       if client.link then return reverse.poll_link(client) end
       if client.partner then return reverse.poll_relay(client) end
       local kind, id, body, bytes = client.decoder:next()
@@ -1158,7 +1163,7 @@ local function start(listed)
   end
   reverse = require("core.serve_reverse").new({server = server, reply = reply, fail = fail, log = log,
     find_device = find_device, save_devices = save_devices, add_client = add_reverse_client,
-    write_file = write_file, stalled = stalled, protocol = PROTOCOL,
+    write_file = write_file, stalled = stalled, protocol = PROTOCOL, max_clients = MAX_CLIENTS,
     remove_guest = function(device) guest.remove(device) end})
   for name, method in pairs(reverse.methods) do services[name] = method end
   guest = require("core.serve_guest").new({server = server, reply = reply, fail = fail, log = log,

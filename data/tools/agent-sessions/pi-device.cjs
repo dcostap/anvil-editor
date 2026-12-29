@@ -1,6 +1,6 @@
 // Remote Tools for a Pi from another Machine. See docs/pi-from-another-machine.md.
 // A Terminal whose Project is on another Machine, `anvil-machine://<id>/<folder>`, gives Pi these tools. They read,
-// write, edit, search and run commands on that Machine, through the Reverse Dial that it opened to this PC. Pi's other
+// write, edit, search and run commands through a Reverse Dial or this PC's Linux pairing. Pi's other
 // tools keep acting on this PC. In other Terminals the extension adds nothing.
 "use strict";
 const fs = require("fs");
@@ -120,7 +120,8 @@ function open(record, machine, onEnd) {
     socket.on("close", () => connection.end(failure("disconnected",
       `The connection to ${record.name} ended before its answer. ${record.name} can have done the request.`)));
     socket.on("connect", () => {
-      connection.send("hello", { protocol: PROTOCOL, token: record.token, relay: machine }).then(({ result }) => {
+      const route = record.paired ? { paired: machine } : { relay: machine };
+      connection.send("hello", { protocol: PROTOCOL, token: record.token, ...route }).then(({ result }) => {
         // The relay must reach the Project's Machine. Any other answer can be this PC.
         if (result.machine !== machine) return connection.end(new Error("another Machine answered"));
         clearTimeout(timer);
@@ -135,11 +136,21 @@ function open(record, machine, onEnd) {
 }
 
 // The connection to the Project's Machine. It connects again after a drop, but `close` is permanent.
-function link(file, machine) {
+function link(userdir, machine, folder) {
   let current, closed = false;
+  const file = path.join(userdir, "machine", "reverse", `${machine}.json`);
   function record() {
     let value;
-    try { value = JSON.parse(fs.readFileSync(file, "utf8")); } catch {}
+    if (folder.startsWith("/") && !folder.startsWith("//")) {
+      try {
+        const paired = JSON.parse(fs.readFileSync(path.join(userdir, "machines", `${machine}.json`), "utf8"));
+        if (paired.machine === machine && paired.level === "full" && paired.pin) {
+          const owner = JSON.parse(fs.readFileSync(path.join(userdir, "machine", "server.json"), "utf8"));
+          value = { machine, paired: true, name: paired.host, token: owner.token, port: owner.port };
+        }
+      } catch {}
+    }
+    if (!value) try { value = JSON.parse(fs.readFileSync(file, "utf8")); } catch {}
     if (!value || value.machine !== machine || !Number.isInteger(value.port) || value.port < 1 || value.port > 65535
         || typeof value.token !== "string") return undefined;
     value.name = typeof value.name === "string" && value.name ? value.name : "The Project's Machine";
@@ -203,8 +214,7 @@ module.exports = function (pi) {
   try { own = fs.readFileSync(path.join(userdir, "machine", "id"), "utf8").trim(); } catch {}
   const [, machine, folder] = parsed;
   if (machine === own) return;
-  const recordFile = path.join(userdir, "machine", "reverse", `${machine}.json`);
-  const device = link(recordFile, machine);
+  const device = link(userdir, machine, folder);
   const transfers = new Set();
 
   // Paths keep the form of the Project's Machine. A relative path starts at the Project's folder. The Machine
@@ -394,7 +404,7 @@ module.exports = function (pi) {
       direction: { type: "string", enum: ["send", "receive"] }, pi_path: { type: "string" }, project_path: { type: "string" } } },
     async execute(_id, { direction, pi_path, project_path }, signal) {
       if (!["send", "receive"].includes(direction) || !path.isAbsolute(pi_path)) throw new Error("Give a direction and an absolute Pi Machine path");
-      const upload = direction === "send", transfer = link(recordFile, machine);
+      const upload = direction === "send", transfer = link(userdir, machine, folder);
       transfers.add(transfer);
       let file, temp, offset = 0;
       const digest = crypto.createHash("sha256");

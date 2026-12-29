@@ -405,6 +405,40 @@ function M.new(ctx)
     pass(client, "request")
   end
 
+  -- Local Pi uses its owner's existing TLS pairing for Linux. Only this process unwraps the device token.
+  -- Give each tool connection a separate link, just like Reverse Dial, without publishing a reverse record.
+  function R.connect_paired(client, id, target, level, device)
+    if device or level ~= "full" or not valid_id(target) or target == server.machine then
+      client.closing = true
+      return fail(client, id, "forbidden", "Only the local owner can relay to a paired Machine")
+    end
+    local path = records_directory() .. PATHSEP .. target .. ".json"
+    local record = read_record(path)
+    if not record or record.machine ~= target or record.level ~= "full" or not valid_pin(record.pin) then
+      client.closing = true
+      return fail(client, id, "forbidden", "Pair this Machine with Full control first")
+    end
+    client.connecting = require("core.machine_client").new(path, nil, {machine = target, pinned = record.pin})
+    client.connect_id = id
+  end
+
+  function R.poll_paired(client)
+    local peer = client.connecting
+    if peer.state == "connecting" then return end
+    client.connecting = nil
+    if peer.state ~= "ready" or peer.level ~= "full" or peer.os ~= "Linux" or #server.clients >= ctx.max_clients - 4 then
+      peer:close()
+      client.closing = true
+      return fail(client, client.connect_id, "offline", peer.error or "Cannot relay to the paired Linux Machine")
+    end
+    local socket, decoder = peer:detach()
+    local link = {socket = socket, decoder = decoder, link = {}, authorized = true, partner = client}
+    server.clients[#server.clients + 1] = link
+    client.authorized, client.partner = true, link
+    reply(client, client.connect_id, {result = {protocol = ctx.protocol, machine = peer.machine, epoch = peer.epoch,
+      os = peer.os, shell = peer.shell, features = peer.features, level = peer.level}})
+  end
+
   -- The `hello` result for a local process that connects through a Reverse Dial file, or nil, an error code and a
   -- message. Only the owner can use a link. The process gets an idle link of its own.
   function R.relay(client, params, level, device)
@@ -427,6 +461,7 @@ function M.new(ctx)
   end
 
   function R.closed(client)
+    if client.connecting then client.connecting:close() end
     if client.partner then client.partner.dead = true end
     local link = client.link
     local entry = link and link.machine and machines[link.machine]

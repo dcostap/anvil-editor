@@ -23,7 +23,7 @@ A vanilla Pi gets the same Remote Tools. The owner's extensions need no change. 
 
 ### Commands
 
-- **New Pi** runs Pi on the Project's Machine. On a Guest it runs Pi on this PC. See [Guests](development/machines.md#guests).
+- **New Pi** runs Pi on the Project's Machine except for a Guest or a Full control Linux pairing, where it runs on this PC. See [Guests](development/machines.md#guests) and [Linux desktop](development/machines.md#linux-desktop-on-tailscale).
 - **New Pi on X** runs Pi on the selected Machine with Remote Tools for this Project. See [Commands](#commands-1) for availability.
 - Without such a Machine, the menu and the Command Palette show no **New Pi on** command.
 - Anvil remembers no default and detects no Pi or login. If Pi on X fails to start, the Pane shows Pi's own error.
@@ -127,7 +127,7 @@ These Panes stay local to each PC. The laptop owns the layout of **notes @ Lapto
 
 ### Remote Tools and the laptop
 
-- Remote Tools use the Reverse Dial route, the file in `USERDIR/machine/reverse`, also when the main PC also has a paired record for the laptop. So removing the Work Permission stops them.
+- For Windows Projects and Guests, Remote Tools use the Reverse Dial route, the file in `USERDIR/machine/reverse`. Removing the Work Permission stops them. For paired Linux Projects, the local server relays to the pinned Linux device directly. Closing sharing or revoking the pairing stops those connections.
 - The laptop gets a new `exec` operation with Full control. It runs a command in a folder of one of its Projects and streams its output. The server lists it in its features. A Remote Tool fails with a clear error when the feature or the permission is missing.
 
 ### Agent operations
@@ -151,10 +151,10 @@ The main PC serves the Terminals of its own Projects (`project_root`) and its se
 
 | Project | Command | Shown when | Start |
 |---|---|---|---|
-| **notes @ Laptop**, on the main PC | **New Pi** (step 3) | The laptop is a Guest | A local start with the key. The View's host is this PC. |
+| **notes @ Laptop**, on the main PC | **New Pi** (step 3) | The laptop is a Guest or a Linux Machine paired with Full control | A local start with the key. The View's host is this PC. |
 | Local, on the laptop | **New Pi on Main PC** (step 4), one Sidebar item for each such Machine, with its name | The laptop has a Full record for the main PC and gave it a Work Permission | `pi.start` on the main PC. The View's host is the main PC. |
 
-For the user's own Machines, **New Pi** runs Pi on the Project's Machine. A Guest is the one exception to the rule that a Project on a Machine runs its Terminals there. A Project on one Machine with Pi on a third Machine is out of scope.
+Ordinary Terminals still run on the Project's Machine. A Project on one Machine with Pi on a third Machine is out of scope.
 
 ### Badge, close and end
 
