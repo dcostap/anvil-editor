@@ -1590,6 +1590,15 @@ test.describe("plugins.git.model", function()
     test.equal(request.relpath, "src/app.lua")
   end)
 
+  test.test("keeps an explicit merge base on refresh of a worktree range", function()
+    local model = Model.new({path = "C:/repo"}, {backend = fake_backend("", log_output())})
+    model:refresh_log()
+    local tab = model:open_commit_diff {kind = "commit_range", left = "merge-base", right = real_backend.WORKING_TREE, subject = "feature"}
+    model:refresh_log()
+    test.equal(tab.left, "merge-base")
+    test.equal(tab.right, real_backend.WORKING_TREE)
+  end)
+
   test.test("opens working tree diff independently from the commit log", function()
     local status = table.concat({ " M src/app.lua", "" }, "\0")
     local model = Model.new({ path = "C:/repo" }, { backend = fake_backend(status, log_output()) })

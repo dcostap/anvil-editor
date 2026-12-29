@@ -440,7 +440,7 @@ _Avoid_: mouse-friendly UI, basic mouse support
 
 **Pane**:
 A work area that shows one Current View and owns one Navigation History. Each Pane belongs to one Pane Group.
-Automatic focus replacement skips Panes with attention marks and Snoozed Panes. If none qualify, the Project shows its Project Launcher. Explicit navigation keeps its requested target.
+Automatic focus replacement skips Panes with attention marks and Snoozed Panes. If none qualify, the Project shows its Project Board or Project Launcher. Explicit navigation keeps its requested target.
 _Avoid_: Left Pane, Right Pane, panel, split
 
 **Pane History**:
@@ -830,8 +830,12 @@ A named set of colors for Anvil's interface and language text. The chosen Color 
 _Avoid_: Color scheme
 
 **Project Launcher**:
-What a Project shows in place of its Panes while no Pane Group shows: its badge and name, and buttons for File Tree, Terminal, Pi and Open in OS File Explorer. In Simple Mode, a New File button replaces the Terminal and Pi buttons. Each button opens its View in a new Pane, or the Project's folder in File Explorer. A new Project starts with it. A click on the Project's Sidebar row shows it too.
+The Project's badge, name and buttons for opening Views and its folder, shown when no Pane Group or Project Board shows. A new Project starts here, and Simple Mode replaces Terminal and Pi with New File.
 _Avoid_: start page, welcome screen, empty state
+
+**Project Board**:
+The overview of a Project's agent sessions, arranged by Tab Group, with unmerged work or an open Conversation beside them. It replaces the Project Launcher when a Pane has an agent, except in Simple Mode.
+_Avoid_: dashboard, kanban
 
 **Wallpaper**:
 An optional image behind the content of an Anvil Window. None shows the window without an image.

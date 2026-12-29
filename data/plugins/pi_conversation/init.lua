@@ -30,11 +30,12 @@ local function new_conversation(view)
     add_box = function(box) panes.register_focus_target(view, box) end,
     remove_box = function(box) panes.unregister_focus_target(box) end,
     shown = function()
+      if view.conversation_beside then return system.window_should_render(core.window) end
       local pane = view.conversation_shown and panes.pane_for_view(view)
       return pane and pane.current_view == view and panes.is_visible(pane) and system.window_should_render(core.window) or false
     end,
     open_terminal = function(text)
-      M.show(view, false)
+      M.show_terminal(view)
       if not text then return end
       core.add_thread(function()
         -- Pi's editor reads Enter in the same write as part of a paste.
@@ -65,6 +66,26 @@ function M.show(view, on)
   if on then panes.register_focus_target(view, view.conversation) end
   if focused then core.set_active_view(on and view.conversation.focused or view) end
   core.redraw = true
+end
+
+---Shows Pi's Terminal in its Pane, also from a Conversation that shows beside the Project Board.
+function M.show_terminal(view)
+  M.show(view, false)
+  if view.conversation_beside then panes.focus(panes.pane_for_view(view)) end
+end
+
+---Gives the Conversation of `view` to a place other than its Pane, such as the Project Board. That place updates and
+---draws it until `M.release(view)`, while the Pane does not show.
+function M.borrow(view)
+  view.conversation = view.conversation or new_conversation(view)
+  view.conversation_beside, view.conversation.hurry = true, true
+  panes.register_focus_target(view, view.conversation)
+  return view.conversation
+end
+
+function M.release(view)
+  view.conversation_beside = nil
+  if view.conversation then view.conversation.hurry = true end
 end
 
 -- The Terminal View gives its place, its input and its focus to the Conversation while it shows one.
@@ -163,7 +184,9 @@ command.add(function()
   local view = panes.owner_for_view(core.active_view)
   return view and view.terminal_view == true and (shown(view) ~= nil or runs_pi(view)), view
 end, {
-  ["terminal:toggle_conversation"] = command.palette(function(view) M.show(view, not shown(view)) end,
+  ["terminal:toggle_conversation"] = command.palette(function(view)
+    if view.conversation_beside then M.show_terminal(view) else M.show(view, not shown(view)) end
+  end,
     {keywords = {"pi", "agent", "chat", "messages", "view", "terminal", "switch"}}),
 })
 

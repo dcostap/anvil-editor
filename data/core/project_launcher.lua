@@ -11,7 +11,16 @@ local ui = require "core.ui"
 -- or only the name for Scratch, and a row of buttons. Each button opens one of the Project's main Views in a new
 -- Pane, or its folder in File Explorer. The Root Panel draws it over the wallpaper and sends it pointer and keyboard input. Keys use the
 -- bindings of Dialogs, activation, prompt submission and caret moves.
+--
+-- `launcher.board` takes its place while the Project has something to show there: an object with the same functions,
+-- such as the Project Board of `plugins.project_board`.
 local launcher = {}
+
+---What the Project area shows while no Pane Group shows: the board, or this Launcher.
+function launcher.current()
+  local board = launcher.board
+  return board and board.shown() and board or launcher
+end
 
 local function open_folder()
   local path = core.root_project().path
@@ -76,8 +85,8 @@ local function metrics()
   }
 end
 
--- The Project as the Project Sidebar shows it, for its badge and name.
-local function project_record()
+---The Project as the Project Sidebar shows it, for its badge and name.
+function launcher.project_record()
   local path = core.root_project().path
   return { path = require("core.machine_project").root_key(path), scratch = core.is_scratch_project(path), state = "ready", exists = true }
 end
@@ -115,6 +124,9 @@ local function layout(m)
   return items, rows[1] and #rows[1] or 1, top
 end
 
+---The buttons that this Project shows, in order, for a board that places them itself.
+launcher.actions = project_items
+
 ---The buttons that this Project shows, in order. Each has its `label` and its rect `x`, `y`, `w`, `h`.
 function launcher.items()
   return (layout(metrics()))
@@ -137,25 +149,28 @@ local function activate(item)
   return true
 end
 
+launcher.activate = activate
+
 ---The Launcher has the keyboard when this Project has it and no other View takes it.
-local function has_keyboard()
+function launcher.has_keyboard()
   local root = core.root_panel
   return core.active_window == core.window and system.window_has_focus(core.window)
     and not root:modal_input_owner() and root:keyboard_target() == nil
 end
 
 function launcher.draw()
+  if launcher.board then launcher.board.hide() end
   local m = metrics()
   local items, _, top = layout(m)
   local rect = core.root_panel.content_rect
-  local project = project_record()
+  local project = launcher.project_record()
   local badge_w = project.scratch and 0 or m.badge + m.title_gap
   local name = ui.fit_text(m.title_font, look.name(project), math.max(0, rect.w - badge_w))
   local heading_w = badge_w + m.title_font:get_width(name)
   local hx = math.floor(rect.x + (rect.w - heading_w) / 2)
   if not project.scratch then look.draw_badge(project, hx, top, m.badge, m.badge_font, style.background) end
   common.draw_text(m.title_font, style.text, name, "left", hx + badge_w, top, 0, m.badge)
-  local focused = has_keyboard()
+  local focused = launcher.has_keyboard()
   for index, item in ipairs(items) do
     local x, y, w, h, r = item.x, item.y, item.w, item.h, m.radius
     local hover = ui.approach(item, "hover_amount", item == state.hovered and 1 or 0, 30)
@@ -237,6 +252,7 @@ end
 
 ---Forgets the selection, hover and press while the Launcher does not show, so it shows again with none.
 function launcher.hide()
+  if launcher.board then launcher.board.hide() end
   state.selected, state.hovered, state.pressed = nil, nil, nil
 end
 

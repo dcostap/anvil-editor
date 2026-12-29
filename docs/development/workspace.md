@@ -26,7 +26,7 @@ Automatic Pane focus replacement stays in the old Pane Group: the nearest remain
 
 If the group has no other Pane, focus goes to the most recently focused eligible Pane in the same Project, then to the nearest one. These skip Snoozed Panes and attention marks. It does not switch Projects. Closing a background Pane keeps the current focus.
 
-It checks all marks, not only numbered Panes. When the Current View closes and its history reveals a marked Terminal, that Pane does not take focus. With none, the Project shows its Project Launcher.
+It checks all marks, not only numbered Panes. When the Current View closes and its history reveals a marked Terminal, that Pane does not take focus. With none, the Project shows its Project Board or Project Launcher.
 
 Close, Snooze, Terminal exit and completed cross-Project Pane transfers use this rule. Closing a Current View also uses it when its history reveals a marked Terminal. Workspace restore uses it when the saved selection cannot restore.
 
@@ -36,7 +36,7 @@ Run `ui/panes.lua`, `ui/recent_panes.lua`, `ui/snoozed_panes.lua`, `ui/pane_requ
 
 ## Project Launcher
 
-The Project Launcher (`core.project_launcher`) shows while no Pane Group shows. A new Project starts empty, with the Launcher. A click on a Project row in the Sidebar also shows it; the Panes stay, and a Pane focus shows its group again. The Root Panel draws it over the wallpaper: the Project's badge and name (only the name for Scratch), and a row of buttons: File Tree, Terminal, Pi and Open in OS File Explorer.
+While no Pane Group shows, `core.project_launcher.current()` chooses the Project Board or the Project Launcher. A new Project starts empty, with the Launcher. A click on a loaded Project row in the Sidebar returns here; the Panes stay, and a Pane focus shows its group again. The Root Panel draws the Launcher over the wallpaper: the Project's badge and name (only the name for Scratch), and a row of buttons: File Tree, Terminal, Pi and Open in OS File Explorer.
 
 Each button runs its command in a new Pane. Open in OS File Explorer opens the Project's folder. The Scratch Project has no folder buttons, and a Project on a Machine has no Open in OS File Explorer button.
 
@@ -45,6 +45,18 @@ With no View to take keys, the Root Panel sends unused keys to the Launcher. It 
 The first move key selects the first button, and confirmation does nothing until then. Keyboard activation of a Sidebar Project row keeps the active Pane. If the Launcher shows, it selects the first button immediately. A forwarded Sidebar key also selects it if the key gives the Project the keyboard and leaves its Launcher showing.
 
 Mouse entry does not select a button. Run `ui/project_launcher.lua` after changes. Check the `project-launcher` render scenario after visual changes.
+
+## Project Board
+
+Outside Simple Mode, a Project with an agent in a Pane shows `plugins.project_board` instead of the Launcher. `project_board:show` also returns here. Tab Groups are columns, with ungrouped sessions first and Snoozed sessions below the cards in each column. Drag a card to move it, drag a group name to reorder columns, click the name to customize it, or use the plus to start Pi in that group. A card's context menu includes Snooze and group actions. Click a status count to go to the next matching card.
+
+Arrows select a card, Shift+arrows move it, S opens its Snooze menu, and Enter, Space or R opens it. A Pi card borrows the Terminal View's [Conversation](conversation.md) and its draft without selecting the Pane. Escape returns to the cards once the Conversation has nothing to dismiss. Open Pane keeps the user's choice of Terminal or Conversation. Other agents open in their own Panes. The Sidebar still owns read times and Snoozes.
+
+While the board shows, `core.workers.agent_replies` checks local Pi session files once a second. It follows the active branch back through up to 2 MiB of the file. A missing file, a remote Pi or a reply outside the tail can leave a card without an excerpt.
+
+For a local repository with `main` or `master`, `plugins.git.unmerged` checks local branches and worktrees every 30 seconds. Not merged includes commits missing from that branch and uncommitted changes in other worktrees. Older branches without a worktree fold after 30 days. A click opens a Git View from the merge base to the branch tip or working tree; a worktree with only local changes opens Local Changes. The context menu can open a Terminal or Pi in that worktree. The main branch button opens the Git Log.
+
+Run `ui/project_board.lua`, `runtime/project_board_cards.lua`, `runtime/agent_replies.lua`, `runtime/git_unmerged.lua`, `runtime/git_view_model.lua`, `ui/sidebar_view.lua` and `ui/pi_conversation.lua`. Check the `project-board` and `project-board-open` render scenes, also with `-light`.
 
 ## Sidebar rows and menus
 
@@ -330,7 +342,7 @@ A Sidebar that focus shows floats: it slides opaque over the Project, and the Pr
 
 Sidebar width and the Project list remain shared. Each Window saves its own Project and group folds. A click on a Project row acts when the button is released on the same row.
 
-Clicking a Project row selects that Project. A loaded Project in this Window then shows its Project Launcher and takes the keyboard, and the Project row keeps the highlight. When the pointer is on a loaded Project row in this Window, its badge becomes a fold button. Clicking it expands or collapses the Project without selecting it. Clicking the Scratch header expands or collapses it. Clicking a Tab selects its Project.
+Clicking a Project row selects that Project. A loaded Project in this Window then shows its Project Board or Project Launcher and takes the keyboard, and the Project row keeps the highlight. When the pointer is on a loaded Project row in this Window, its badge becomes a fold button. Clicking it expands or collapses the Project without selecting it. Clicking the Scratch header expands or collapses it. Clicking a Tab selects its Project.
 
 A drag of a loaded Project row in the main list moves that Project. The other Projects slide out of its way, and the dragged Project lifts on a card. The drop sends `reorder` with the row, its new neighbour, and before or after.
 

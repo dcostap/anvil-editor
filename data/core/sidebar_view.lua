@@ -545,7 +545,7 @@ function SidebarView:set_snooze_until(target, time)
   return true
 end
 
--- A request from a Project process: a Snooze, or a fold of a Project's row. A device folds a row through it.
+-- A request from a Project process: a Snooze, a Terminal that the user read there, or a fold of a Project's row. A device folds a row through it.
 function SidebarView:on_request(text)
   local ok, request = pcall(require("core.json").decode, text)
   if ok and type(request) == "table" and request.action == "fold" then
@@ -562,6 +562,7 @@ function SidebarView:on_request(text)
     return true
   end
   if ok and type(request) == "table" and request.action == "move_snoozes" then return self:move_snoozes(request) end
+  if ok and type(request) == "table" and request.action == "read" then return self:read_session(request.session) end
   return self:on_snooze_request(text)
 end
 
@@ -960,8 +961,9 @@ function SidebarView:look(item, session, now, shown)
   local snooze = self.snoozes[session]
   if shown and snooze and snooze <= now
       and (now - system.get_idle_time() < snooze or not system.app_has_focus(core.window)) then return end
-  local attention = tab.attention(item, self.seen[session], snooze)
-  if attention and attention ~= "blocked" then
+  -- The Project Board already checked its own Tab's attention and sends just the session.
+  local attention = item and tab.attention(item, self.seen[session], snooze)
+  if not item or attention and attention ~= "blocked" then
     self.seen[session] = now
     self.action("seen", session)
   end
@@ -970,6 +972,17 @@ function SidebarView:look(item, session, now, shown)
     self.snoozes[session] = nil
     self.action("snooze", session)
   end
+end
+
+-- The user read `session` in the Project Board, which shows it without its Pane.
+function SidebarView:read_session(session)
+  if type(session) ~= "string" or session == "" then
+    core.log_quiet("Sidebar read request rejected")
+    return false
+  end
+  self:look(nil, session, os.time(), true)
+  self:rebuild_rows()
+  return true
 end
 
 function SidebarView:rebuild_rows()

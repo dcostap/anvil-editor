@@ -1383,6 +1383,83 @@ local function scenario_is_ready()
     for _, pane in ipairs(panes.ordered()) do panes.close(pane, { force = true }) end
     return false
   end
+  if benchmark.scenario:find("^project%-board") then
+    -- The Project Board with fixed sessions, replies and unmerged work. "-open" shows a Conversation beside the columns.
+    -- The sessions are Views without a Terminal.
+    if benchmark.board_open then return true end
+    benchmark.board_open = true
+    config.transitions = false
+    local panes, View = require "core.panes", require "core.view"
+    local board, now = require "plugins.project_board", os.time()
+    for _, pane in ipairs(panes.ordered()) do panes.close(pane, { force = true }) end
+    local Session = View:extend()
+    function Session:get_name() return "\u{03C0} - " .. self.title .. " - garden" end
+    function Session:get_cwd() return self.cwd or "D:\\Projects\\garden" end
+    Session.reported_local_directory = Session.get_cwd
+    function Session:get_activity() return now - 400 end
+    function Session:record_project_path() return "D:\\Projects\\garden" end
+    function Session:shell_machine() return nil end
+    function Session:resume_deferred_session() end
+    local opus, gpt = "Claude Opus 5.6", "GPT 6.3"
+    local reply = "**Fixed.** The parser used `one_flag` for both quotes, so `it's` opened a string that never closed. "
+      .. "Each quote now has its own state, and all 24 tests pass."
+    local sessions = {
+      {"Parser hangs on quotes", opus, "done", 2820, reply},
+      {"Watering schedule", opus, "working", 415, nil, {"bash: make test FILTER=schedule", "edit: src/schedule.c", "read: docs/zones.md"}},
+      {"Release the sensor firmware", opus, "blocked", 98, "Publish now, or wait for the next release?"},
+      {"Greenhouse report export", gpt, "done", 79200, "Agreed. We leave the **moisture** column as an estimate for now, and revisit the editor later.", nil, true},
+      {"Irrigation app: improve the zone list and its filters", opus, "working", 41, nil, {"bash: ./gradlew testDebugUnitTest"}, false, "android"},
+      {"Offline mode", gpt, "done", 2419200, "I read the sync code and checked `ZoneStore`. **Two writes** can cross, so the last one wins.", nil, true, "android"},
+      {"Pump outage recovery", gpt, "error", 518400, "The bridge did not answer after three tries.", nil, false, "pumps"},
+      {"Missing readings in the export", gpt, "done", 691200, "## Result\nNo change as of today. **48 readings** are still open: 37 in the greenhouse and 11 outside.", nil, true, "pumps"},
+      {"Supplier feedback", opus, "done", 86400, "Merged into `master` (`1c0e1029`), local, not pushed.", nil, true, "waiting"},
+      {"Survey reminder", opus, "done", 86400, "Later.", nil, true, "waiting", 5400},
+      {"Certificate renewal", gpt, "done", 86400, "Later.", nil, true, "waiting", 90000},
+    }
+    panes.tab_groups = {{id = "android", name = "Android", color = "green"}, {id = "pumps", name = "Pumps", color = "orange"},
+      {id = "waiting", name = "Waiting on others", color = "purple", wake = {minute = 540, days = {2, 3, 4, 5, 6}}}}
+    local records, times, real_time = {}, {seen = {}, snoozes = {}}, os.time
+    require("core.pending_panes").times = function() return times end
+    -- The seconds of a working session must not differ between two screenshots.
+    os.time = function(value) return value and real_time(value) or now end
+    for index, item in ipairs(sessions) do
+      local view, id = Session(), "scene" .. index
+      view.title, view.terminal_view, view.session_id, view.state = item[1], true, id, "running"
+      view.agent_app, view.agent_model, view.agent_state = "pi", item[2], item[3]
+      if index == 5 then view.cwd = "D:\\Projects\\garden-zones" end
+      local pane = panes.place(function() return view end, {placement = "new", focus = false, reason = "benchmark"})
+      pane = panes.pane_for_view(view) or pane
+      pane.group.tab_group = item[8] or nil
+      if item[9] then pane.group.snoozed, times.snoozes[id] = true, now + item[9] end
+      if item[7] then times.seen[id] = now end
+      records[index] = {id = id, state = "running", agent_state = item[3], agent_app = "pi", agent_model = item[2], agent_since = now - item[4],
+        agent_message = item[3] == "blocked" and item[5] or item[1], agent_step = item[6] and item[6][1] or nil}
+      board.replies[id] = {stamp = "scene", text = item[5], steps = item[6] or {}}
+    end
+    -- A new Pane goes before the older ones, so the first session goes first again.
+    local groups = {}
+    for i = #panes.groups, 1, -1 do groups[#groups + 1] = panes.groups[i] end
+    if panes.ordered()[1].current_view.session_id ~= "scene1" then for i, group in ipairs(groups) do panes.groups[i] = group end end
+    core.project_sidebar = {{path = require("core.machine_project").root_key(core.root_project().path), terminals = records}}
+    board.read_git = function() end
+    board.git = {main = "master", ahead = 10, behind = 0, items = {
+      {name = "feature/zones", head = "a", ahead = 3, changes = 2, time = now - 7200, subject = "Filter zones by name", path = "D:/Projects/garden-zones"},
+      {name = "perf/long-tables", head = "b", ahead = 12, changes = 0, time = now - 400000, subject = "Settle the scroll state before completion", path = "D:/Projects/garden-perf"},
+      {name = "garden-try", detached = true, head = "c", ahead = 0, changes = 5, time = now - 900000, subject = "", path = "D:/Projects/garden-try"},
+      {name = "fix/reconnect", head = "d", ahead = 1, changes = 0, time = now - 1200000, subject = "Finish a pending resume"},
+      {name = "old-plan", head = "e", ahead = 4, changes = 0, time = now - 9000000, subject = "Plan", old = true}}}
+    panes.show_launcher()
+    if benchmark.scenario:find("open") then
+      board.collect()
+      board.open(board.cards[1])
+      local conversation = board.panel.conversation
+      conversation:receive({instance = "scene", active_turn = false, context = {tokens = 86000, window = 400000, percent = 21.5, auto = true},
+        messages = {{id = "u1", role = "user", text = "Why does the parser hang on this file?"}, {id = "a1", role = "assistant", text = reply}}})
+      conversation.loaded, conversation.model, conversation.thinking = true, {provider = "local", id = "claude-opus-5-6"}, "high"
+      conversation.closed = true
+    end
+    return false
+  end
   if benchmark.scenario == "keyboard-map" then
     -- The Keyboard Map on the Alt layer, where Alt Navigation chords show the keys that they type.
     local KeyboardMap = require "plugins.keyboard_map"

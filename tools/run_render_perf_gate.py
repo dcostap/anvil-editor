@@ -178,6 +178,9 @@ for _name in ("pi-conversation", "pi-conversation-working", "pi-conversation-com
     SCENARIOS[_name] = dict(SCENARIOS["image-viewer"])
     SCENARIOS[_name + "-light"] = dict(SCENARIOS["image-viewer"], theme="light")
 SCENARIOS["project-launcher"] = dict(SCENARIOS["image-viewer"])
+for _name in ("project-board", "project-board-open"):
+    SCENARIOS[_name] = dict(SCENARIOS["image-viewer"], window_width=1700, window_height=950)
+    SCENARIOS[_name + "-light"] = dict(SCENARIOS[_name], theme="light")
 SCENARIOS["terminal-images"] = dict(SCENARIOS["image-viewer"])
 SCENARIOS["glyph-cache-growth"] = {
     "start_line": 1,

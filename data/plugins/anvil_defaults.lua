@@ -37,6 +37,7 @@ local core_plugins = {
   keyboard_map = true,
   external_agents = true,
   pi_conversation = true,
+  project_board = true,
   anvil_language_json = true,
   anvil_language_rust = true,
   selection_surround = true,

@@ -915,6 +915,11 @@ function TerminalTextCaptureView:duplicate()
   return duplicate
 end
 
+---A local directory for display or comparison only. Do not stat a Terminal's path during drawing.
+function TerminalView:reported_local_directory()
+  if not self:shell_machine() then return terminal_pwd(self.snapshot, true) or self.launch_options.cwd end
+end
+
 function TerminalView:get_cwd()
   -- This PC's folders can have the spelling of the other Machine's folders, which this process guards.
   if self.host then return self.launch_options.cwd end

@@ -1797,8 +1797,10 @@ function Model:sync_working_tree_diff_tabs()
     if tab.kind == "commit_diff"
         and (tab.right == self.backend.WORKING_TREE or tab.right == self.backend.INDEX) then
       tab.reload_after_refresh = nil
-      local new_left = tab.left == self.backend.INDEX and self.backend.INDEX or self:working_tree_left_revision()
-      tab.left = new_left
+      -- Local Changes follows HEAD. An explicit range (for example a worktree since its merge base) keeps its start.
+      if tab.left ~= self.backend.INDEX and not (tab.commit and tab.commit.kind == "commit_range") then
+        tab.left = self:working_tree_left_revision()
+      end
       tab.id = diff_tab_id(self.repo, tab.left, tab.right)
       tab.title = diff_tab_title(tab.commit, tab.left, tab.right)
       self:load_changed_files(tab)
