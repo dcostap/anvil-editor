@@ -272,6 +272,9 @@ function RootPanel:dispatch_modal_input(event, ...)
     handler = entry.owner["on_modal_" .. event] or entry.owner["on_" .. event]
     if handler then result = handler(entry.owner, ...) end
   end
+  -- A press can open this owner, such as a click on an image. The View that took the press still gets its release,
+  -- or it would keep the mouse after the owner closes.
+  if event == "mouse_released" and self.grab and self.grab.button == (...) then self:on_mouse_released(...) end
   if event == "key_pressed" then
     core.log_quiet("Modal input: key owner=%s route=%s",
       entry.label, tostring(result or "consumed"))

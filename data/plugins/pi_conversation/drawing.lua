@@ -64,10 +64,21 @@ local function draw_spinner(color, x, y, w, h)
   end
 end
 
-local function draw_meter(x, y, w, h, percent, color)
-  renderer.draw_rounded_rect(x, y, w, h, h / 2, ui.tint(color, 0.22))
-  local fill = math.min(w, w * percent / 100)
-  if fill >= h then renderer.draw_rounded_rect(x, y, fill, h, h / 2, color) end
+-- `pace` is where an even use would be now, in percent. The bar has a mark there: the part before it that is still free
+-- is lighter, and the part after it that is already used has the failure color.
+local function draw_meter(x, y, w, h, percent, color, pace)
+  local function bar(part, tone)
+    local fill = math.min(w, w * part / 100)
+    if fill >= h then renderer.draw_rounded_rect(x, y, fill, h, h / 2, tone) end
+  end
+  bar(100, ui.tint(color, 0.22))
+  if pace and percent < pace then bar(pace, ui.tint(color, 0.3)) end
+  bar(percent, pace and percent > pace and ui.tone_color("danger") or color)
+  if not pace then return end
+  if percent > pace then bar(pace, color) end
+  local mark, over = math.max(1, common.round(2 * SCALE)), common.round(3 * SCALE)
+  renderer.draw_rounded_rect(common.clamp(common.round(x + w * pace / 100 - mark / 2), x, x + w - mark), y - over, mark,
+    h + 2 * over, mark / 2, style.dialog_text_strong)
 end
 
 return function(Conversation)
@@ -366,8 +377,8 @@ return function(Conversation)
         if right then renderer.draw_text(meta, right, x + w - meta:get_width(right), y + left_font:get_height() - meta:get_height(), style.dialog_text_muted) end
       end)
     end
-    local function meter(percent, color)
-      line(math.floor(5 * SCALE) + m.gap, function(x, y, w) draw_meter(x, y, w, math.floor(5 * SCALE), percent, color) end)
+    local function meter(percent, color, pace)
+      line(math.floor(5 * SCALE) + m.gap, function(x, y, w) draw_meter(x, y, w, math.floor(5 * SCALE), percent, color, pace) end)
     end
     local function gap() line(m.gap, function() end) end
 
@@ -405,7 +416,7 @@ return function(Conversation)
           text(item[2] .. (current and (" %d%%"):format(used) or ""), reset > 0 and (not current and "Reset" or "Resets "
             .. (left < 86400 and "in " .. transcript.span(left) or os.date("%a %H:%M", reset))) or nil,
             font, limit_tone and ui.tone_color(limit_tone) or style.dialog_text)
-          meter(current and used or 0, ui.tone_color(limit_tone or "info"))
+          meter(current and used or 0, ui.tone_color(limit_tone or "info"), transcript.pace(limits, item[1], now))
         end
       end
     end
@@ -420,7 +431,8 @@ return function(Conversation)
     local lines, h = usage_lines(self), 0
     for _, line in ipairs(lines) do h = h + line.h end
     popover.button = popover.button or Button {label = "Compact", size = "small"}
-    local _, button_h = popover.button:measure()
+    popover.model_button = popover.model_button or Button {label = "Compact with model", size = "small"}
+    local model_w, button_h = popover.model_button:measure()
     local box = popover.box or {}
     popover.box = box
     box.w, box.h = w, h + button_h + m.gap + 2 * pad
@@ -433,14 +445,22 @@ return function(Conversation)
       line.draw(box.x + pad, y, w - 2 * pad)
       y = y + line.h
     end
-    local button = popover.button
-    button.enabled = not self.working and not (self.pi_context and self.pi_context.compacting) and self.instance ~= nil
-    button:set_rect(box.x + pad, y + m.gap, w - 2 * pad, button_h)
-    button.hovered = self:zone("compact", button.x, button.y, button.w, button.h, button.enabled and function()
-      self.popover = nil
-      self:compact()
-    end or nil)
-    button:draw(false)
+    local enabled = not self.working and not (self.pi_context and self.pi_context.compacting) and self.instance ~= nil
+    local function draw_button(button, id, left, button_w, action)
+      button.enabled = enabled
+      button:set_rect(left, y + m.gap, button_w, button_h)
+      button.hovered = self:zone(id, left, y + m.gap, button_w, button_h, enabled and function()
+        self.popover = nil
+        action()
+      end or nil)
+      button:draw(false)
+    end
+    local room = w - 2 * pad
+    if self:compacts_with_model() then
+      room = room - model_w - m.gap
+      draw_button(popover.model_button, "compact_model", box.x + pad + room + m.gap, model_w, function() self:pick_compact_model() end)
+    end
+    draw_button(popover.button, "compact", box.x + pad, room, function() self:compact() end)
     ui.pop_look(pushed)
   end
 

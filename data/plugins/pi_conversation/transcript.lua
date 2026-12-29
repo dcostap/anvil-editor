@@ -331,6 +331,15 @@ function M.span(seconds)
   return days .. "d" .. (hours % 24 > 0 and " " .. hours % 24 .. "h" or "")
 end
 
+---How much of a usage limit's time has gone, in percent: the use that spends the limit evenly. `key` is "session" or
+---"weekly". Nil without a reset time, or after the reset.
+function M.pace(limits, key, now)
+  local reset, minutes = limits[key .. "ResetAt"], limits[key .. "WindowMinutes"]
+  if type(reset) ~= "number" or reset / 1000 <= now then return nil end
+  local window = (type(minutes) == "number" and minutes > 0 and minutes or key == "session" and 300 or 10080) * 60
+  return math.max(0, math.min(100, (1 - (reset / 1000 - now) / window) * 100))
+end
+
 ---The local time of an entry, "14:32", with its date when that is not today. Nil without a valid time.
 function M.clock(timestamp, now)
   local year, month, day, hour, min, sec = tostring(timestamp or ""):match("^(%d+)%-(%d+)%-(%d+)T(%d+):(%d+):(%d+)")

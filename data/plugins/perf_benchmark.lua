@@ -1412,7 +1412,7 @@ local function scenario_is_ready()
     view:receive({instance = "scene", active_turn = working, next_before = nil,
       context = {tokens = working and 86000 or 373000, window = 400000, percent = working and 21.5 or 93.2, auto = true,
         usage = {input = 1200, output = 48000, cache_read = 9400000, cache_write = 310000, cost = 0, cache_hit = 96.4},
-        limits = {name = "Claude", session = 86, sessionResetAt = (os.time() + 11400) * 1000, weekly = 41, weeklyResetAt = 0}},
+        limits = {name = "Claude", session = 86, sessionResetAt = (os.time() + 11400) * 1000, weekly = 41, weeklyResetAt = (os.time() + 300000) * 1000}},
       background = working and {{id = "bg-1", title = "Full test run", elapsed_ms = 56000}} or nil,
       messages = {
         {id = "u1", role = "user", text = "Why does the parser hang on this file? Check `quotes.txt` too."},
@@ -1441,6 +1441,7 @@ local function scenario_is_ready()
     if benchmark.scenario:find("commands") then
       view:on_text_input("/")
     elseif benchmark.scenario:find("usage") then
+      view.setup = {models = {{provider = "local", id = "fast", name = "Fast"}}, compact_with_model = true}
       view:show_usage()
     elseif benchmark.scenario:find("edit") then
       view:edit_message("a3:0", function() return 1, 25 end)

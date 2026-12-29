@@ -63,7 +63,7 @@ local function fake_pi()
           prompt = self.question and {title = self.question}}}
     elseif method == "pi.models" then
       return nil, {models = {{provider = "local", id = "deep", name = "Deep", levels = {"low", "high"}, level = "high"},
-        {provider = "local", id = "fast", name = "Fast", levels = {"off"}}}}
+        {provider = "local", id = "fast", name = "Fast", levels = {"off"}}}, compact_with_model = self.compact_with_model}
     elseif method == "files.put_temp" then
       return nil, {path = "C:/temp/anvil-pastes/1/" .. params.name}
     end
@@ -664,6 +664,56 @@ test.describe("Pi Conversation", function()
     click(view, zone(conversation, "compact"))
     wait_until(function() return context.pi.sent[1] end, "Pi did not compact")
     test.same({context.pi.sent[1].method, conversation.popover}, {"pi.compact"})
+  end)
+
+  test.it("compacts with a chosen model when a Pi extension can do that", function(context)
+    context.pi.compact_with_model = true
+    local conversation, view = open(context)
+    core.on_event("textinput", "/compact-with-model keep the names")
+    press("return")
+    test.equal(conversation.picker.title, "Compact with model")
+    core.on_event("textinput", "fas")
+    press("return")
+    wait_until(function() return context.pi.sent[1] end, "Pi did not compact")
+    local sent = context.pi.sent[1]
+    test.same({sent.method, sent.params.provider, sent.params.model, sent.params.instructions},
+      {"pi.compact", "local", "fast", "keep the names"})
+    click(view, zone(conversation, "usage"))
+    click(view, zone(conversation, "compact_model"))
+    test.same({conversation.popover, conversation.picker.title}, {nil, "Compact with model"})
+    test.equal(#context.session.writes, 0, "The Terminal must not take the command")
+  end)
+
+  test.it("does not offer to compact with a model when Pi cannot", function(context)
+    local conversation, view = open(context)
+    click(view, zone(conversation, "usage"))
+    zone(conversation, "compact")
+    for i = 1, conversation.zones.count do test.not_equal(conversation.zones[i].id, "compact_model") end
+  end)
+
+  test.it("takes the preview of a path away when its image opens", function(context)
+    local overlay = require "core.image_overlay"
+    local path = USERDIR .. PATHSEP .. "conversation-preview.png"
+    test.ok(canvas.new(8, 8):save_image(path))
+    local conversation = open(context, {{id = "u1", role = "user", text = path}, {id = "a1", role = "assistant", text = "I see it."}})
+    wait_until(function() return #conversation.items == 2 end, "The messages did not show")
+    local x, y
+    wait_until(function()
+      local text = conversation:place_text(conversation.items[1])
+      x, y = text.position.x + 12 * SCALE, text.position.y + text:get_line_height() / 2
+      core.on_event("mousemoved", x, y, 0, 0)
+      return conversation.hovered_path == path
+    end, "The path is not a link")
+    core.on_event("mousepressed", "left", x, y, 1)
+    test.ok(overlay.is_open())
+    test.is_nil(conversation.hovered_path)
+    core.on_event("mousereleased", "left", x, y)
+    overlay.close()
+    core.on_event("mousemoved", x, y, 0, 0)
+    test.equal(conversation.hovered_path, path)
+    core.on_event("mousemoved", x, y + 200 * SCALE, 0, 200 * SCALE)
+    test.is_nil(conversation.hovered_path, "The preview must not follow the pointer")
+    test.ok(os.remove(path))
   end)
 
   test.it("shows the shell again when Pi ends", function(context)

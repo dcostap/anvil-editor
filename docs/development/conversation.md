@@ -46,7 +46,7 @@ A failed `pi.rewind` leaves the box open with its text.
 
 ## Commands
 
-The Conversation runs `/model`, `/thinking`, `/undo`, `/tree`, `/copy`, `/copy-all`, `/compact` and `/usage` itself. Pi runs its prompts and skills. Built-in and extension commands need Pi's own screen, so the View switches to the Terminal and types them there.
+The Conversation runs `/model`, `/thinking`, `/undo`, `/tree`, `/copy`, `/copy-all`, `/compact` and `/usage` itself. It also runs `/compact-with-model` when a Pi extension compacts with a chosen model (`compact_with_model` in `pi.models`); its usage popup then has a button for it. Pi runs its prompts and skills. Built-in and extension commands need Pi's own screen, so the View switches to the Terminal and types them there.
 
 A saved prompt of one line completes while the user types its start, anywhere in the message. Tab accepts it. In an empty box, Tab accepts the next prompt that an optional extension predicts. Without that extension, nothing shows.
 

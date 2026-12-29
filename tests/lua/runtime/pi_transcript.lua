@@ -24,6 +24,16 @@ test.describe("Pi transcript", function()
     test.same({text, failures}, {"2 bash · 1 read", 1})
   end)
 
+  test.it("tells how much of a usage limit's time has gone", function()
+    local now = 1000000
+    local limits = {sessionResetAt = (now + 2 * 3600) * 1000, weeklyResetAt = (now + 86400) * 1000, weeklyWindowMinutes = 2880}
+    test.equal(transcript.pace(limits, "session", now), 60)
+    test.equal(transcript.pace(limits, "weekly", now), 50, "Pi can report another window")
+    test.is_nil(transcript.pace(limits, "session", now + 7200), "The limit has reset")
+    test.is_nil(transcript.pace({}, "weekly", now))
+    test.equal(transcript.pace({sessionResetAt = (now + 90000) * 1000}, "session", now), 0)
+  end)
+
   test.it("keeps calls of later messages in one run until Pi writes text", function()
     local blocks = transcript.blocks {
       {id = "1", role = "assistant", text = call("bash", {command = "a"}), tool_call_ids = {"a"}},

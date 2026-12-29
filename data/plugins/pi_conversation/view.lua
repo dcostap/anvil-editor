@@ -651,6 +651,12 @@ function Conversation:run_command(name, args)
     end
     return true
   end
+  -- A Pi extension brings this command. An older one compacts only in Pi's Terminal.
+  if name == "compact-with-model" and self:compacts_with_model() then
+    self.box:set_text("")
+    self:pick_compact_model(args ~= "" and args or nil)
+    return true
+  end
   for _, command in ipairs(self.commands) do
     if command.name == name and (command.source == "extension" or command.source == "builtin") then
       self.box:set_text("")
@@ -702,6 +708,17 @@ function Conversation:rewind(message)
 end
 
 function Conversation:compact(instructions) self:act("pi.compact", {instructions = instructions}) end
+
+---Whether an extension of this Pi compacts with a chosen model.
+function Conversation:compacts_with_model()
+  return self.setup ~= nil and self.setup.compact_with_model == true and #(self.setup.models or EMPTY) > 0
+end
+
+function Conversation:pick_compact_model(instructions)
+  self:open_picker {kind = "compact_model", title = "Compact with model", rows = self:model_rows(), choose = function(row)
+    self:act("pi.compact", {provider = row.model.provider, model = row.model.id, instructions = instructions})
+  end}
+end
 
 function Conversation:undo(count)
   local list = self:user_messages()
@@ -1083,12 +1100,17 @@ function Conversation:choose(row, complete_only)
   picker.choose(row, complete_only)
 end
 
-function Conversation:pick_model(query)
+function Conversation:model_rows()
   local rows, current = {}, self.model or EMPTY
   for _, model in ipairs(self.setup and self.setup.models or EMPTY) do
     rows[#rows + 1] = {text = model.name, info = model.provider, model = model,
       current = model.id == current.id and model.provider == current.provider}
   end
+  return rows
+end
+
+function Conversation:pick_model(query)
+  local rows = self:model_rows()
   if #rows == 0 then return self:set_error("Pi has no models to choose from here") end
   self:open_picker {kind = "model", title = "Model", rows = rows, start = query, choose = function(row)
     self:act("pi.configure", {provider = row.model.provider, model = row.model.id}, function() self.model = row.model end)
@@ -1505,6 +1527,8 @@ end
 
 function Conversation:on_mouse_pressed(button, x, y, clicks)
   clicks = clicks or 1
+  -- The path's preview goes, so it does not show below the image or the menu that a click opens.
+  self.hovered_path = nil
   local popup = self:over_popup(x, y)
   if popup and popup.input and popup.input:contains(x, y) then return press_box(self, popup.input, button, x, y, clicks) end
   if not popup and button == "left" then
