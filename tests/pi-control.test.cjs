@@ -607,8 +607,8 @@ test("Pi lists its models, switches model and thinking for Anvil, and shares ima
     await handlers.get("session_start")({reason: "startup"}, ctx);
     await until(() => bodies.length >= 3);
     // The model list goes once. A model without reasoning only thinks "off"; a map can add or remove levels.
-    assert.deepEqual(bodies[0].models, [{provider: "local", id: "fast", name: "Fast", levels: ["off"]},
-      {provider: "local", id: "deep", name: "Deep", levels: ["off", "low", "medium", "high", "xhigh"]}]);
+    assert.deepEqual(bodies[0].models, [{provider: "local", id: "fast", name: "Fast", levels: ["off"], level: "off"},
+      {provider: "local", id: "deep", name: "Deep", levels: ["off", "low", "medium", "high", "xhigh"], level: "medium"}]);
     assert.equal(bodies[2].models, undefined, "An unchanged model list is not sent again");
 
     commands = [{id: "set-a", action: "configure", instance: latest.instance, provider: "local", model: "fast", thinking: "off"},
@@ -1051,9 +1051,9 @@ test("Pi gives Anvil's Conversation its commands, usage and live text, and goes 
   const handlers = new Map(), registered = new Map(), replies = new Map(), steps = [];
   let commands = [], requests = [], latest, idle = true, editor = "half a draft";
   const usage = (input, output, cacheRead, cacheWrite, cost) => ({input, output, cacheRead, cacheWrite, cost: {total: cost}});
-  const message = (id, message) => ({id, type: "message", timestamp: "2026-01-01T00:00:00.000Z", message});
-  const branch = [message("ask", {role: "user", content: "Fix it"}),
-    message("answer", {role: "assistant", content: [{type: "text", text: "Done"}], usage: usage(10, 5, 900, 90, 0.25)})];
+  const message = (id, message, parentId = null) => ({id, parentId, type: "message", timestamp: "2026-01-01T00:00:00.000Z", message});
+  const branch = [message("ask", {role: "user", content: [{type: "text", text: "Fix it"}, {type: "image", data: "aW1n", mimeType: "image/png"}]}),
+    message("answer", {role: "assistant", content: [{type: "text", text: "Done"}], usage: usage(10, 5, 900, 90, 0.25)}, "ask")];
   // Pi's footer counts every branch, and the work of tools and cache warmings.
   const entries = [message("left", {role: "assistant", content: [], usage: usage(1, 1, 0, 0, 0.5)}),
     message("tool", {role: "toolResult", content: [], usage: usage(2, 2, 0, 0, 0)}),
@@ -1068,7 +1068,9 @@ test("Pi gives Anvil's Conversation its commands, usage and live text, and goes 
     ui: {getEditorText: () => editor, setEditorText(text) { editor = text; },
       setWidget(_key, content) { content?.({children: [{}, {children: [field]}]}); }},
     sessionManager: {getSessionFile: () => "talk.jsonl", getBranch: () => branch, getEntries: () => entries, getLeafId: () => "answer",
-      getEntry: id => entries.find(entry => entry.id === id)}};
+      getEntry: id => entries.find(entry => entry.id === id),
+      branch(id) { steps.push("branch " + id); },
+      appendMessage(added) { entries.push({id: "changed", message: added}); return "changed"; }}};
   const pi = {on(name, fn) {
       const previous = handlers.get(name);
       handlers.set(name, async (...args) => { await previous?.(...args); return fn(...args); });
@@ -1145,6 +1147,9 @@ test("Pi gives Anvil's Conversation its commands, usage and live text, and goes 
     editor = "a whole draft, and more";
     assert.equal(await drafted("draft-2", "a whole draft", "A draft"), "accepted");
     assert.equal(editor, "A draft, and more", "What the user typed in Pi stays");
+    editor = "From the queue\n\nA draft, and more";
+    assert.equal(await drafted("draft-4", "A draft, and more", "B"), "accepted");
+    assert.equal(editor, "From the queue\n\nB");
     assert.equal(await drafted("draft-3", "something else", "lost"), "failed");
     editor = "half a draft";
 
@@ -1176,11 +1181,21 @@ test("Pi gives Anvil's Conversation its commands, usage and live text, and goes 
     assert.equal((await receipt("back")).status, "accepted");
     assert.deepEqual(steps, ["abort", "wait", "ask"]);
     await until(() => editor === "half a draft");
+    commands = [{id: "instead", action: "rewind", instance: latest.instance, entry: "ask", text: "Fix the tests"}];
+    assert.equal((await receipt("instead")).status, "accepted");
+    await until(() => queue.length === 1);
+    assert.deepEqual(queue.pop(), [{type: "text", text: "Fix the tests"}, {type: "image", data: "aW1n", mimeType: "image/png"}]);
+    commands = [{id: "answer", action: "rewind", instance: latest.instance, entry: "answer", part: 0, text: "Not done"}];
+    assert.equal((await receipt("answer")).status, "accepted");
+    await until(() => queue.length === 1);
+    assert.equal(queue.pop(), "Continue");
+    assert.deepEqual(entries.pop().message.content, [{type: "text", text: "Not done"}]);
+    assert.deepEqual(steps.splice(5), ["wait", "branch ask", "branch answer", "changed"]);
     commands = [{id: "gone", action: "rewind", instance: latest.instance, entry: "missing"},
       {id: "reply", action: "rewind", instance: latest.instance, entry: "answer"},
       {id: "stale", action: "rewind", instance: "other", entry: "ask"}];
     for (const id of ["gone", "reply", "stale"]) assert.equal((await receipt(id)).status, "failed");
-    assert.equal(steps.length, 3);
+    assert.deepEqual(steps.slice(3), ["wait", "ask"]);
   } finally {
     await handlers.get("session_shutdown")?.({reason: "quit"}, ctx);
     await new Promise(resolve => server.close(resolve));

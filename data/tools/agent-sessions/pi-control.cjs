@@ -259,6 +259,14 @@ module.exports = function (pi) {
   const reports = new Map();
   // The models that /model offers: the scoped models, or else every model with credentials.
   const choices = () => ctx.scopedModels?.length ? ctx.scopedModels.map(scoped => scoped.model) : ctx.modelRegistry?.getAvailable?.() || [];
+  // The thinking level that `model` starts with, in the order that Pi uses: its scope, its own setting, the default.
+  function startLevel(model) {
+    const settings = pi.getSettings?.() || {}, levels = levelsOf(model);
+    const scoped = ctx.scopedModels?.find(item => item.model.provider === model.provider && item.model.id === model.id);
+    const wanted = LEVELS.indexOf(scoped?.thinkingLevel ?? settings.modelThinkingLevels?.[`${model.provider}/${model.id}`]
+      ?? settings.defaultThinkingLevel ?? "medium");
+    return levels.findLast(level => LEVELS.indexOf(level) <= wanted) ?? levels[0];
+  }
   // The models and the commands that the phone offers, as JSON text. They go to the Machine when they change.
   let lists, listsTime = 0;
   function phoneLists() {
@@ -267,7 +275,7 @@ module.exports = function (pi) {
       const commands = [{name: "compact", description: "Compact the session context"},
         ...(pi.getCommands?.() || []).filter(command => REMOTE_SOURCES.has(command.source))];
       lists = {models: JSON.stringify(choices().slice(0, 256).map(model => ({provider: model.provider, id: model.id,
-        name: model.name || model.id, levels: levelsOf(model)}))),
+        name: model.name || model.id, levels: levelsOf(model), level: startLevel(model)}))),
         commands: JSON.stringify(commands.slice(0, 256).map(({name, description}) =>
           ({name, ...(description ? {description: String(description).slice(0, 1024)} : {})})))};
     }
@@ -516,13 +524,15 @@ module.exports = function (pi) {
   }
 
   // Anvil's Conversation and Pi's editor share one draft. `base` is the draft that both had before the user changed it
-  // in Anvil. What the user typed in Pi's editor since then stays, after the new text.
+  // in Anvil. What Pi's editor got since then stays: messages from the queue go before the draft, and typed text after it.
   let lastDraft;
   function setDraft({text, base}) {
     const current = ctx.ui.getEditorText();
     if (current !== base) {
-      if (!current.startsWith(base)) throw new Error("The draft changed in Pi's Terminal");
-      text += current.slice(base.length);
+      if (!base) text = [current, text].filter(part => part.trim()).join("\n\n");
+      else if (current.startsWith(base)) text += current.slice(base.length);
+      else if (current.endsWith(base)) text = current.slice(0, -base.length) + text;
+      else throw new Error("The draft changed in Pi's Terminal");
     }
     if (text !== current) ctx.ui.setEditorText(text);
   }
@@ -571,7 +581,9 @@ module.exports = function (pi) {
         const context = command.answer_time ? `In reply to your answer at ${new Date(command.answer_time * 1000).toISOString()}:\n\n` : "";
         const steering = !ctx.isIdle();
         if (!steering) starting = Date.now();
-        pi.sendUserMessage(withPastedImages(context + command.text, ctx.model, pastes), {deliverAs: command.queue ? "followUp" : "steer"});
+        // Anvil's Conversation shows the path of a pasted image in its text, as Pi's editor does. Its messages keep it.
+        const content = command.literal ? command.text : withPastedImages(context + command.text, ctx.model, pastes);
+        pi.sendUserMessage(content, {deliverAs: command.queue ? "followUp" : "steer"});
         request = command.id; // Project Chat posted this message itself.
         // A typed steer ends a tool's wait through Pi's input event. This message does not fire it.
         if (steering && !command.queue) pi.events.emit("anvil:agent-steer", undefined);
@@ -609,9 +621,15 @@ module.exports = function (pi) {
       } else if (command.action === "rewind") {
         if (command.instance !== instance || endpoint !== hostDiscovery) throw new Error("Conversation changed");
         const entry = typeof command.entry === "string" && ctx.sessionManager.getEntry(command.entry);
-        if (entry?.message?.role !== "user") throw new Error("This message is no longer in the conversation");
+        const role = entry?.message?.role;
+        if (role !== "user" && !(role === "assistant" && command.text !== undefined)) {
+          throw new Error("This message is no longer in the conversation");
+        }
+        if (role === "assistant" && !ctx.sessionManager.appendMessage) throw new Error("This Pi cannot change its answers");
         if (compacting()) throw new Error("Wait for the compaction to finish");
+        if (command.text !== undefined && (typeof command.text !== "string" || !command.text.trim())) throw new Error("Invalid message");
         saveReceipt(receipt);
+        instead = command.text === undefined ? undefined : {text: command.text, part: command.part};
         if (!ctx.isIdle()) ctx.abort();
         pi.sendUserMessage(`/${REWIND} ${command.entry}`, {expandPromptTemplates: true});
       } else if (command.action === "send" || command.action === "reply") {
@@ -657,13 +675,44 @@ module.exports = function (pi) {
     }
   }
 
+  // The text that takes the place of the message on the next rewind, or undefined to only go back.
+  let instead;
+  // Adds a copy of Pi's `answer` with another `text`, on a branch of its own. `part` counts the texts of the answer, which
+  // its tool calls divide. The calls go, because their results stay on the old branch, and so does the thinking that led
+  // to the old text. Returns the ID of the new entry.
+  function changeAnswer(answer, {text, part}) {
+    const texts = [""];
+    for (const block of answer.message.content) {
+      if (block.type === "toolCall") texts.push("");
+      else if (block.type === "text") texts[texts.length - 1] += (texts.at(-1) && "\n") + block.text;
+    }
+    const before = texts.filter(value => value.trim()).slice(0, part || 0);
+    const session = ctx.sessionManager, leaf = session.getLeafId();
+    const usage = answer.message.usage;
+    session.branch(answer.parentId);
+    const id = session.appendMessage({...answer.message, content: [...before, text].map(value => ({type: "text", text: value})),
+      stopReason: "stop", errorMessage: undefined, timestamp: Date.now(),
+      ...(usage ? {usage: {...usage, cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0}}} : {})});
+    // Pi's own navigation then moves to the new entry, so that its model gets the changed history.
+    session.branch(leaf);
+    return id;
+  }
   pi.registerCommand?.(REWIND, {description: "Go back to before a message, by its entry ID",
     async handler(entry, command) {
+      const change = instead;
+      instead = undefined;
       await command.waitForIdle();
+      const old = ctx.sessionManager.getEntry(entry.trim()), {role, content} = old.message;
+      const answer = change && role === "assistant";
       // Pi puts the message in its own editor. The user edits it in Anvil, so the editor keeps its text.
       const draft = command.ui.getEditorText();
-      await command.navigateTree(entry.trim(), {summarize: false});
+      const moved = await command.navigateTree(answer ? changeAnswer(old, change) : entry.trim(), {summarize: false});
       if (command.ui.getEditorText() !== draft) command.ui.setEditorText(draft);
+      if (!change || moved?.cancelled) return;
+      const text = answer ? "Continue" : change.text;
+      // The new message keeps the images of the old one.
+      const images = !answer && Array.isArray(content) ? content.filter(block => block.type === "image") : [];
+      pi.sendUserMessage(images.length ? [{type: "text", text}, ...images] : text, {deliverAs: "steer"});
     }});
 
   pi.registerTool({name: "anvil_reply", label: "Reply to Anvil request",

@@ -93,13 +93,13 @@ function M.new(server, live_record, open_ids, saved_session, wakeup_terminal)
       end
     end
   end
-  server.chat_deliver = function(project, target, request, text, answer_time, queue, finish)
+  server.chat_deliver = function(project, target, request, text, answer_time, options, finish)
     local record, item = live_record(target.terminal), registered[target.terminal]
     assert(record and item and common.path_equals(record.project_path, project)
       and common.path_equals(item.control.project, project), "The original Pi conversation is not connected")
     local control = item.control
     control:queue_agent_command(target, {action = "human", id = request, instance = target.instance,
-      text = text, answer_time = answer_time, queue = queue or nil})
+      text = text, answer_time = answer_time, queue = options.queue, literal = options.literal})
     pending[request] = {terminal = target.terminal, instance = target.instance, finish = finish,
       control = control, deadline = system.get_time() + 10}
   end
@@ -475,13 +475,16 @@ function M.new(server, live_record, open_ids, saved_session, wakeup_terminal)
         if accepted then server.reply(client, id, {result = {}}) else server.fail(client, id, "failed", why) end
       end}
   end
-  -- `pi.rewind {project, terminal, instance, entry}` goes back to before the user's message `entry`. It stops a running
-  -- turn. Pi's session tree keeps the left branch.
+  -- `pi.rewind {project, terminal, instance, entry, text}` goes back to before the user's message `entry`. It stops a
+  -- running turn. Pi's session tree keeps the left branch. With `text`, that message goes to Pi in place of the old one.
+  -- `entry` can then also name an answer of Pi, and `part` one of its texts. Pi goes on from the changed answer.
   methods["pi.rewind"] = function(client, id, params)
-    if type(params.instance) ~= "string" or type(params.entry) ~= "string" or #params.entry > 128 then
+    if type(params.instance) ~= "string" or type(params.entry) ~= "string" or #params.entry > 128
+        or params.text ~= nil and (type(params.text) ~= "string" or #params.text > 32768) then
       return server.fail(client, id, "invalid_request", "Name the conversation and a message")
     end
-    pi_command(client, id, params, {action = "rewind", entry = params.entry}, "Pi did not go back")
+    pi_command(client, id, params, {action = "rewind", entry = params.entry, text = params.text,
+      part = type(params.part) == "number" and params.part or nil}, "Pi did not go back")
   end
   -- `pi.dequeue {project, terminal, instance}` takes the messages that wait for Pi back into its editor, as Pi's own
   -- key does. It fails when no message waits.
