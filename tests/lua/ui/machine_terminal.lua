@@ -520,7 +520,7 @@ test.describe("Terminal on a Machine", function()
 
     test.ok(view:write_input("hello\r"))
     wait_text(view, "ECHO:hello")
-    test.ok(view:move_refusal())
+    test.is_nil(view:move_refusal())
 
     local report = require "core.pane_report"
     local function listed()
@@ -534,6 +534,99 @@ test.describe("Terminal on a Machine", function()
     wait_until(view, function()
       return not require("terminal_link").host_alive(record.host_pid, record.host_creation_time)
     end, "The Machine kept the closed shell")
+  end)
+
+  test.it("lets a Pi without a host Window open a Machine Project and move its live Pane there", function(context)
+    local projects, json = require "core.machine_project", require "core.lsp.json"
+    local runtime = require "core.control_runtime"
+    local target = context.root .. PATHSEP .. "target"
+    test.ok(common.mkdirp(target))
+    fs.use_local()
+    machine_server.stop(context.server)
+    local state_file = assert(io.open(context.user .. "/appstate.lua", "wb"))
+    state_file:write("return " .. common.serialize({recents = {context.project}}, {escape = true}))
+    state_file:close()
+    context.server = machine_server.start(context.user, {})
+    fs.use_machine(machine_server.discovery_path(context.user), {context.project})
+    wait_until({}, function() return fs.machine.state == "ready" end, "Machine not ready")
+    local machine = fs.machine.machine
+    local before, after = projects.key(machine, context.project), projects.key(machine, target)
+    local saved, hosted, load_project, send = projects.current, system.is_hosted_surface, system.load_project, system.pane_request
+    local loaded, sent = nil, {}
+    system.is_hosted_surface = function() return true end
+    system.load_project = function(path) loaded = path; return true end
+    system.pane_request = function(route, path, text)
+      sent[#sent + 1] = {path = path, request = assert(load("return " .. text, "request", "t", {}))()}
+      return true
+    end
+    projects.current = before
+    runtime.start()
+    local discovery = USERDIR .. "/control/000000000.json"
+    local ok, err = pcall(function()
+      local view = open(context, {})
+      local pane = panes.create {factory = function() return view end}
+      wait_text(view, "ANVIL_ECHO_READY:project")
+      local id = view.session_id
+      local pid = machine_record(context, id).host_pid
+      local file = assert(io.open(context.user .. "/machine/agents/" .. id .. ".json", "rb"))
+      local ep = json.decode(file:read("*a")); file:close()
+      local function tool(name, args, fails)
+        local response
+        require("core.http").post(ep.url .. "/mcp", "application/json", nil, {
+          body = json.encode {jsonrpc="2.0", id=1, method="tools/call", params={name=name, arguments=args}},
+          decode_json = false, headers = {Authorization = "Bearer " .. ep.token, ["Content-Type"] = "application/json"},
+          on_done = function(success, _, body) response = success and json.decode(body).result or {} end,
+        })
+        wait_until({}, function() return response end, "No reply to " .. name)
+        test.equal(response.isError, fails or false, response.content and response.content[1].text)
+        return response.structuredContent
+      end
+      local state = tool("workspace_state", {})
+      test.equal(state.caller_pane, pane.id)
+      test.equal(state.project, context.project)
+      test.is_nil(state.projects[target])
+      tool("project", {action="open", path=target .. PATHSEP .. "missing", request_id="missing"}, true)
+      test.is_nil(loaded)
+      tool("project", {action="open", path=target, request_id="open"})
+      test.equal(loaded, after)
+      local listed = layout_request(context, "projects.list", {})
+      local registered
+      for _, entry in ipairs(listed.projects) do registered = registered or common.path_equals(entry.path, target) end
+      test.ok(registered, "The Machine didn't register the new Project")
+      test.ok(common.path_equals(machine_record(context, id).project_path, context.project))
+      -- Stand in for the second Project process and the shell's delivery of the two Pane messages.
+      file = assert(io.open(discovery, "wb"))
+      file:write(json.encode {version=1, pid=system.get_process_id(), created=system.get_process_creation_time(),
+        executable=EXEFILE, url="http://127.0.0.1:12345", token=string.rep("a",64), project=after}); file:close()
+      test.ok(tool("workspace_state", {}).projects[target])
+      tool("pane", {action="move", pane="other", target_project=target, request_id="wrong"}, true)
+      tool("pane", {action="move", pane=pane.id, target_project=context.root, request_id="unloaded"}, true)
+      test.equal(#sent, 0)
+      tool("pane", {action="move", pane=pane.id, target_project=target, request_id="move"})
+      test.equal(sent[1].path, after)
+      projects.current, core.projects = after, {Project(target)}
+      local perform = require("core.pane_transfer").perform
+      test.ok(perform(sent[1].request))
+      local moved = panes.active().current_view
+      context.views[#context.views+1] = moved
+      wait_until(moved, function() return sent[2] end, "No move confirmation")
+      test.equal(sent[2].path, before)
+      test.ok(perform(sent[2].request))
+      test.not_ok(panes.find(pane.id))
+      wait_until(moved, function() return moved.state == "running" end, "The moved Terminal did not attach")
+      test.equal(moved.session_id, id)
+      test.equal(machine_record(context, id).host_pid, pid)
+      test.ok(common.path_equals(machine_record(context, id).project_path, target))
+      file = assert(io.open(context.user .. "/machine/agents/" .. id .. ".json", "rb"))
+      ep = json.decode(file:read("*a")); file:close()
+      test.equal(tool("workspace_state", {}).caller_pane, panes.pane_for_view(moved).id)
+      test.ok(moved:write_input("still here\r"))
+      wait_text(moved, "ECHO:still here")
+    end)
+    runtime.stop()
+    os.remove(discovery)
+    projects.current, system.is_hosted_surface, system.load_project, system.pane_request = saved, hosted, load_project, send
+    test.ok(ok, err)
   end)
 
   test.it("adopts host IDs without replacing a dirty editor from an older Workspace", function(context)

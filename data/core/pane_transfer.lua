@@ -125,6 +125,22 @@ local function export(request)
   return true
 end
 
+local function finish_import(request, pane, ok, err)
+  if not ok and pane then
+    -- The source attaches its Terminals again. Closing them here would end their shells.
+    detach_restored_terminals(panes.views(pane))
+    panes.close(pane, { force = true })
+  end
+  core.log_quiet("Pane transfer %s import: %s", request.transfer, ok and "restored" or tostring(err))
+  local reply = { action = "transferred", transfer = request.transfer, ok = ok,
+    error = not ok and tostring(err) or nil }
+  if request.snapshot.verify_contents == true then reply.contents_verified = ok end
+  local sent, send_error = send("direct", request.source, reply)
+  if not sent then return refuse(send_error) end
+  if not ok then return refuse(err) end
+  return true
+end
+
 local function import(request)
   local pane
   local ok, err = pcall(function()
@@ -146,18 +162,22 @@ local function import(request)
     placed, reason = require("core.pane_requests").place(pane, request.target)
     assert(placed, reason)
   end)
-  if not ok and pane then
-    -- The source attaches its Terminals again. Closing them here would end their shells.
-    detach_restored_terminals(panes.views(pane))
-    panes.close(pane, { force = true })
-  end
-  core.log_quiet("Pane transfer %s import: %s", request.transfer, ok and "restored" or tostring(err))
-  local reply = { action = "transferred", transfer = request.transfer, ok = ok,
-    error = not ok and tostring(err) or nil }
-  if request.snapshot.verify_contents == true then reply.contents_verified = ok end
-  local sent, send_error = send("direct", request.source, reply)
-  if not sent then return refuse(send_error) end
-  if not ok then return refuse(err) end
+  local _, source = machine_project.parse(request.source)
+  local _, target = machine_project.parse(machine_project.current)
+  local terminals = ok and source and target and live_terminals(panes.views(pane))
+  if not terminals or #terminals == 0 then return finish_import(request, pane, ok, err) end
+  -- Restoring a remote View only starts its attach. Keep the source until the Machine confirms ownership.
+  core.add_background_thread(function()
+    local move = require("core.machine_terminal").move
+    for i, view in ipairs(terminals) do
+      local moved, reason = move(view.remote, target)
+      if not moved then
+        for j = 1, i - 1 do move(terminals[j].remote, source) end
+        return finish_import(request, pane, false, reason)
+      end
+    end
+    finish_import(request, pane, true)
+  end)
   return true
 end
 

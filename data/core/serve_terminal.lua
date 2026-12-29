@@ -8,6 +8,7 @@ local terminal_native = linux or require "terminal_native"
 local terminal_link = linux or require "terminal_link"
 local agent_name = require "core.agent_name"
 local storage = require "core.storage"
+local json = require "core.lsp.json"
 
 local terminal = {}
 
@@ -101,6 +102,47 @@ function terminal.new(server)
     return {project = record.project_path, live = live_record(id) ~= nil,
       pi = record.agent_app == "pi" or (record.recovery_agent or "") ~= ""}
   end
+  -- The desktop reading this Terminal can answer a Pi editor call when no Project process runs here.
+  -- Carry requests in the next read, not a second connection or a polling loop. A move can detach the
+  -- original link before the answer, so bind the reply to its authenticated connection and request ID.
+  local pending = {}
+  local function deliver(state)
+    if not state.waiter or not state.calls then return end
+    while #state.calls > 0 do
+      local call = table.remove(state.calls, 1)
+      if pending[call.id] then
+        server.reply(state.client, state.waiter, {result = {editor = call}})
+        state.waiter = nil
+        return
+      end
+    end
+    state.calls = nil
+  end
+  function server.terminal_editor(terminal_id, name, args, done)
+    local state
+    for _, link in pairs(links) do
+      if link.editor and link.session_id == terminal_id and not link.client.dead and terminal.belongs_to(terminal_id, link.project) then
+        if state then done(false, "More than one desktop shows this Terminal"); return true end
+        state = link
+      end
+    end
+    if not state then return false end
+    if name == "project" and not server.project_root(args.path) then
+      local path, _, reason = server.add_project(args.path)
+      if not path then done(false, reason); return true end
+      args.path = path
+    end
+    local id = require("net").random_token()
+    pending[id] = {client = state.client, done = done}
+    state.calls = state.calls or {}
+    table.insert(state.calls, {id = id, name = name, args = args})
+    deliver(state)
+    core.add_thread(function()
+      coroutine.yield(25)
+      if pending[id] then pending[id] = nil; done(false, "The attached desktop did not answer") end
+    end)
+    return true
+  end
   local agents, observe, agent_status = require("core.serve_agents").new(server, live_record, open_ids, saved_session,
     wakeup_terminal)
 
@@ -140,9 +182,14 @@ function terminal.new(server)
           return remove(state)
         end
         info.link = state.id
+        state.session_id = info.session_id
         local record = live_record(info.session_id)
         if record and served(state.client, record.project_path) then
           info.pane_identity = record.pane_identity
+          if state.client.level == "full" and server.project_root(record.project_path) then
+            state.project, info.editor = record.project_path, true
+            info.movable = linux ~= nil or record.movable == true
+          end
           observe(record)
         end
         server.reply(state.client, waiter, {result = info})
@@ -388,7 +435,54 @@ function terminal.new(server)
   -- `terminal.read {link}` waits for records. Its reply carries them in the bytes. `done = true` ends the link.
   local function read(client, id, params)
     local state = find(client, id, params)
-    if state then state.waiter, state.read = id, true end
+    if state then
+      state.waiter, state.read = id, true
+      state.editor = params.editor == true and state.project ~= nil
+      deliver(state)
+    end
+  end
+
+  agents["terminal.editor_reply"] = function(client, id, params, bytes)
+    local call = pending[params.id]
+    if not call or call.client ~= client then return server.fail(client, id, "not_found", "No such editor request") end
+    pending[params.id] = nil
+    local ok, value = pcall(json.decode, bytes)
+    call.done(ok and params.ok == true, ok and value or "Invalid editor reply")
+    server.reply(client, id, {result = {}})
+  end
+
+  -- A transfer changes ownership only after the destination has attached the same live shell. Never accept
+  -- a raw PROJECT record from a device: both ends must be served folders on this Machine.
+  agents["terminal.move"] = function(client, id, params)
+    if client.level ~= "full" then return server.fail(client, id, "forbidden", "Full control required") end
+    local state = find(client, id, params)
+    if not state then return end
+    local root = server.project_root(params.project)
+    local record = live_record(state.session_id)
+    if not root or not record or not server.project_root(record.project_path) then
+      return server.fail(client, id, "not_found", "Both Projects must be on this Machine")
+    end
+    local function confirm(current)
+      if not current or not common.path_equals(current.project_path, root) then return false end
+      state.project = current.project_path
+      observe(current)
+      server.reply(client, id, {result = {project = root}})
+      return true
+    end
+    if confirm(record) then return end
+    if linux then
+      if linux.move(record, root) and confirm(record) then return end
+    elseif record.movable and state.link:set_project(root) then
+      return core.add_thread(function()
+        local deadline = system.get_time() + 10
+        repeat
+          coroutine.yield(.05)
+          if client.dead or confirm(live_record(state.session_id)) then return end
+        until system.get_time() >= deadline
+        server.fail(client, id, "failed", "The Terminal host did not confirm the move")
+      end)
+    end
+    server.fail(client, id, "failed", "The Terminal host refused the move")
   end
 
   -- `terminal.write {link}` sends the records in the bytes to the host. A View device can only detach. A DETACH,
@@ -411,6 +505,9 @@ function terminal.new(server)
   end
 
   server.on_close(function(client)
+    for id, call in pairs(pending) do
+      if call.client == client then pending[id] = nil; call.done(false, "The attached desktop disconnected") end
+    end
     for _, state in pairs(links) do
       if state.client == client then remove(state) end
     end

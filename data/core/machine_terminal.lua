@@ -5,6 +5,7 @@
 -- its output.
 local core = require "core"
 local common = require "core.common"
+local projects = require "core.machine_project"
 
 local machine_terminal = {}
 local listed, watched
@@ -50,15 +51,25 @@ local function carry(remote, link, link_id)
   local client, ended, closed = remote.client, false, false
   core.add_background_thread(function()
     while not ended and not closed do
-      local err, result, bytes = call(client, "terminal.read", {link = link_id})
+      local err, result, bytes = call(client, "terminal.read", {link = link_id, editor = remote.editor})
       if ended or closed then return end
       if err or result.done then
         core.log_quiet("Remote Terminal Session %s link ended: %s", remote.id, err and err.code or "done")
         ended = true
         return
       end
+      if remote.editor and type(result.editor) == "table" then
+        local request = result.editor
+        local function answer(ok, value)
+          if client.state ~= "ready" then return end
+          client:request("terminal.editor_reply", {id = request.id, ok = ok},
+            require("core.lsp.json").encode(value), function() end)
+        end
+        local ok, reason = pcall(require("core.control_runtime").terminal_editor, remote, request, answer)
+        if not ok then answer(false, tostring(reason)) end
+      end
       -- The session's reader empties the pipe quickly. A full link waits for it.
-      while not ended do
+      while not ended and bytes and bytes ~= "" do
         local ok, why = link:write(bytes)
         if ok then break end
         -- The session closed. Its last records still wait in the link for the loop below.
@@ -150,10 +161,14 @@ function machine_terminal.connect(client, session, id, start, workspace_restore,
           if link then
             remote.pane_identity = result.pane_identity
             remote.id, attached = result.session_id, true
+            remote.movable = result.movable == true and client.level == "full"
+            remote.editor = result.editor == true and client.level == "full" and client == require("core.fs").machine
+              and projects.parse(projects.current) == client.machine
+              and os.getenv("ANVIL_CONTROL") ~= "0" or nil
             core.log_quiet("Remote Terminal Session %s attached: link=%s", remote.id, tostring(result.link))
-            remote.carrying = true
+            remote.carrying, remote.link = true, result.link
             carry(remote, link, result.link)
-            remote.carrying = false
+            remote.carrying, remote.link = false, nil
             if closing[remote.id] == remote then
               closing[remote.id], revision = nil, revision + 1
             end
@@ -172,6 +187,18 @@ function machine_terminal.connect(client, session, id, start, workspace_restore,
     if not ok then error(err, 0) end
   end)
   return remote
+end
+
+-- Run in a background thread after restoring the Pane. No shell is started if the original disappeared.
+function machine_terminal.move(remote, project)
+  local deadline = system.get_time() + 20
+  while not remote.link and not remote.error and remote.session:wanted_size() and system.get_time() < deadline do
+    coroutine.yield(.02)
+  end
+  if not remote.link or not remote.movable then return nil, remote.error or "Cannot attach the Terminal to move it" end
+  local err = call(remote.client, "terminal.move", {link = remote.link, project = project})
+  if err then return nil, err.message or err.code end
+  return true
 end
 
 -- Text fields of a listed session, with their byte limits.

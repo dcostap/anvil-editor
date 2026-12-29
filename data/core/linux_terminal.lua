@@ -35,6 +35,18 @@ function M.connect(o)
     o.host_pid, o.close_only, o.preserve_grid)
 end
 
+-- Unlike a Windows host, the Linux host leaves its record to the server.
+function M.move(record, project)
+  local path = directory .. "/" .. record.session_id
+  record.project_path = project
+  local file = record.host_creation_time and io.open(path .. ".tmp", "wb")
+  local ok = file and file:write(json.encode(record))
+  if file then ok = file:close() and ok end
+  if ok and os.rename(path .. ".tmp", path .. ".json") then return true end
+  os.remove(path .. ".tmp")
+  return false
+end
+
 function M.launch(o)
   local id = net.random_token():sub(1, 32)
   local shell = o.pi and "pi" or o.shell ~= "" and o.shell or os.getenv("SHELL") or "/bin/bash"
@@ -48,15 +60,10 @@ function M.launch(o)
     local state, info = link:status()
     if state == "connecting" and system.get_time() > deadline then link:close(true); return "closed", {} end
     if state == "open" and not started then
-      local r = {session_id = id, project_path = o.project, host_pid = info.host_pid,
+      local r = {session_id = id, host_pid = info.host_pid,
         host_creation_time = native.identity(info.host_pid), shell = shell, cwd = o.cwd, status = "running",
         agent_app = o.pi and "pi" or nil, title = o.pi and "Pi" or common.basename(shell), activity = os.time()}
-      local file = r.host_creation_time and io.open(path .. ".tmp", "wb")
-      local ok = file and file:write(json.encode(r))
-      if file then ok = file:close() and ok end
-      if not ok or not os.rename(path .. ".tmp", path .. ".json") then
-        os.remove(path .. ".tmp"); link:close(true); return "closed", {}
-      end
+      if not M.move(r, o.project) then link:close(true); return "closed", {} end
       started = true
     end
     return state, info

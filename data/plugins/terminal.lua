@@ -1027,7 +1027,7 @@ function TerminalView.from_state(state, snooze_until, source, shared_id)
   if type(state) ~= "table" then return nil end
   if state.kind == "text_capture" then return TerminalTextCaptureView(nil, state.capture) end
   local view = TerminalView { cwd = state.cwd, shell = state.shell, session_id = state.session_id, host = state.host,
-    restore = source or true,
+    restore = type(snooze_until) == "table" and snooze_until.transfer and "transfer" or source or true,
     shared_id = shared_id, snooze_until = type(snooze_until) == "number" and snooze_until or nil }
   view.input_used = true
   return view
@@ -1078,7 +1078,7 @@ end
 -- A Project on a Machine runs its shells there (`core.machine_terminal`). Its sessions have no record on this PC.
 -- A nil `id` starts a new shell in `options.cwd`. With `restore`, an `id` that the Machine no longer has does too.
 function TerminalView:new_remote_session(options, id, restore)
-  local start = (not id or restore) and {project = options.project_path, cwd = options.cwd,
+  local start = (not id or restore and restore ~= "transfer") and {project = options.project_path, cwd = options.cwd,
     shell = options.shell or "", scrollback_lines = options.scrollback_lines} or nil
   -- A host on another Machine starts Pi's shell in its work folder. A lost session does not start again there,
   -- because the new shell would have no Pi.
@@ -3442,11 +3442,14 @@ end
 
 -- Why the View cannot move to another Project, or nil when it can. Its host must accept a new Project.
 function TerminalView:move_refusal()
-  if self.machine then return "A Terminal Session on a Machine cannot move to another Project" end
   -- Pi reads its Project once, at its start.
   if self.host then return "This Terminal works on the Project's Machine. It cannot move to another Project" end
   if self.state ~= "running" or not self.session or not self.session_id then
     return "Only a running Terminal Session can move to another Project"
+  end
+  if self.machine then
+    if not self.remote.carrying or not self.remote.movable then return "The Machine cannot move this Terminal Session" end
+    return nil
   end
   local record = session_record(self.session_id)
   if not record or not record.movable then
@@ -3463,6 +3466,10 @@ end
 -- Attaches the View again to its session after a move to another Project failed.
 function TerminalView:reattach_session()
   if self.session or not self.session_id then return false end
+  if self.machine then
+    self:start_session {session_id = self.session_id, restore = "transfer"}
+    return self.session ~= nil
+  end
   local record, record_error = session_record(self.session_id)
   local native = record and terminal_native()
   local session, start_error

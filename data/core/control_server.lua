@@ -521,6 +521,15 @@ function M:hub_tool(client, request, args, name, tool_result, control, external_
   -- The Project process owns its Panes, so it answers editor operations. A Terminal can hold one like `agent_wait`.
   if name == "terminal" then client.deadline = system.get_time() + 48 end
   return self:endpoint(client, project, function(found, err)
+    -- A Machine can run Pi without a Window. Only its own attached desktop may answer for that Terminal.
+    if not found and hub.terminal_editor and caller_project and common.path_equals(project, caller_project)
+        and (name == "workspace_state" or name == "project" and args.action == "open"
+          or name == "pane" and args.action == "move" and args.target_project) then
+      args.project = nil
+      local valid, reason = pcall(Control.check, name, args)
+      if not valid then return tool_result(false, reason) end
+      if hub.terminal_editor(client.caller, name, args, tool_result) then return end
+    end
     if not found then return tool_result(false, err) end
     args.project = nil -- The destination already identifies the Project. Never forward twice.
     request.params._meta = {anvil_caller = client.caller ~= "local" and client.caller or nil}

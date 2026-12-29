@@ -453,6 +453,36 @@ static int f_link_read(lua_State *L) {
 
 /* Queues whole records for the pipe. Returns true, or false and "invalid", "full" or "closed". The link
    refuses the whole write when one record has a type that this link does not allow. */
+static int queue_bytes(lua_State *L, AnvilTerminalLink *link, const uint8_t *bytes, size_t length, const char *refused) {
+  if (!refused) {
+    EnterCriticalSection(&link->lock);
+    if (link->closing || link->state == LINK_CLOSED) refused = "closed";
+    else if (pending(&link->in) + length > LINK_IN_LIMIT) refused = "full";
+    else if (!append(&link->in, bytes, length)) refused = "full";
+    else WakeAllConditionVariable(&link->changed);
+    LeaveCriticalSection(&link->lock);
+  }
+  lua_pushboolean(L, refused == NULL);
+  if (!refused) return 1;
+  lua_pushstring(L, refused);
+  return 2;
+}
+
+/* Only the Machine server may name a validated Project. Never accept PROJECT in terminal.write. */
+static int f_link_set_project(lua_State *L) {
+  AnvilTerminalLink *link = check_link(L);
+  size_t length;
+  const char *path = luaL_checklstring(L, 2, &length);
+  if (!length || length >= 32768 || memchr(path, 0, length) || (link->info.flags & ANVIL_TERMINAL_VIEW_ONLY))
+    return queue_bytes(L, link, NULL, 0, "invalid");
+  AnvilIPCHeader header = { (uint32_t)length, ANVIL_TERMINAL_PROJECT, ANVIL_TERMINAL_PROTOCOL_VERSION };
+  lua_pushlstring(L, (const char *)&header, sizeof(header));
+  lua_pushvalue(L, 2);
+  lua_concat(L, 2);
+  const uint8_t *bytes = (const uint8_t *)lua_tolstring(L, -1, &length);
+  return queue_bytes(L, link, bytes, length, NULL);
+}
+
 static int f_link_write(lua_State *L) {
   AnvilTerminalLink *link = check_link(L);
   size_t length = 0;
@@ -467,19 +497,7 @@ static int f_link_write(lua_State *L) {
         (!link->pair && (header.type >= 64 || !(link->allowed & ((uint64_t)1 << header.type))))) break;
     used += sizeof(header) + header.size;
   }
-  const char *refused = used != length ? "invalid" : NULL;
-  if (!refused) {
-    EnterCriticalSection(&link->lock);
-    if (link->closing || link->state == LINK_CLOSED) refused = "closed";
-    else if (pending(&link->in) + length > LINK_IN_LIMIT) refused = "full";
-    else if (!append(&link->in, bytes, length)) refused = "full";
-    else WakeAllConditionVariable(&link->changed);
-    LeaveCriticalSection(&link->lock);
-  }
-  lua_pushboolean(L, refused == NULL);
-  if (!refused) return 1;
-  lua_pushstring(L, refused);
-  return 2;
+  return queue_bytes(L, link, bytes, length, used != length ? "invalid" : NULL);
 }
 
 /* `link:close(end_shell)` sends the records that Lua wrote, then ends the connection. It does not wait.
@@ -510,6 +528,7 @@ static const luaL_Reg link_methods[] = {
   { "status", f_link_status },
   { "read", f_link_read },
   { "write", f_link_write },
+  { "set_project", f_link_set_project },
   { "close", f_link_close },
   { "__gc", f_link_close },
   { NULL, NULL },

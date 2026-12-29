@@ -47,6 +47,7 @@ function M.new(server, live_record, open_ids, saved_session, wakeup_terminal)
   local hub
   local function open_hub()
     local ok, opened = pcall(require("core.control_server").open, nil, {
+      terminal_editor = server.terminal_editor,
       -- A Project of a running Terminal, or a Project that this Machine serves.
       control = function(project)
         local root = controls[common.path_compare_key(project)] and project or server.project_root(project)

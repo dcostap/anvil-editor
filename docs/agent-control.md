@@ -27,7 +27,15 @@ Use `agent_read` with the copied `project` and `terminal`. Use the returned `ins
 
 A Machine address names the host by ID. Anvil routes reads, transcripts, sends, waits and interrupts through that Machine's authenticated connection. The destination must grant Full control. Pairing in one direction does not grant control in the reverse direction. No editor Pane needs to remain open on the host. The Terminal Session and Pi must still be running. Machine addresses never fall back to a same-named local Project.
 
-A Pi hosted on another Machine can inspect its Project's Workspace, split a Pane, or open a Project file. Omit `project` to target the loaded Project on the Project's Machine. These calls use the Reverse Dial, not the Pi Machine's desktop. `workspace_state` lists only that Project. Use the returned Pane IDs with `pane`. Cross-Project moves are not supported on this route.
+When Pi and its Project are on the same Machine, changing Pi's working directory does not open a Project or move its Pane. To organize the Terminal explicitly:
+
+1. Call `workspace_state` without `project` to find `caller_pane`.
+2. Call `project` with `action: "open"` and the absolute folder path on the Machine. Wait until `workspace_state` lists it. Opening a Project does not move the Pane.
+3. Call `pane` with `action: "move"`, `pane: <caller_pane>` and `target_project: <listed path>`. The Terminal Session, shell, Pi conversation and working directory stay the same. The Machine confirms the new owner before the source Pane closes.
+
+If the Machine has no loaded editor for the caller's Project, a single attached Anvil desktop with Full control can answer these three operations over the Terminal connection. Its answer exposes only the caller's Pane and loaded Projects on that Machine. Opening an existing folder also adds it to the Machine's recent Projects. A fixed Project list still applies. The desktop never accepts a local path, a different Machine, an unrelated Pane or arbitrary editor commands through this route. Update both ends to use it. A View device cannot answer or move a session.
+
+When Pi runs on a different Machine from its Project, it can inspect the Project's Workspace, split a Pane, or open a Project file. Omit `project` to target the loaded Project on the Project's Machine. These calls use the Reverse Dial, not the Pi Machine's desktop. `workspace_state` lists only that Project. Use the returned Pane IDs with `pane`. Cross-Project moves are not supported on this route.
 
 The default target is the caller's Project. Operations preserve focus unless `focus: true` requests a change. A focus request, also `pane` with `action: "focus"`, selects the Project in its Window, as a Sidebar row click does. Otherwise a background Project changes focus that no Window shows. A confirmation can take focus. Snooze hides its Pane through the normal Snooze behavior.
 

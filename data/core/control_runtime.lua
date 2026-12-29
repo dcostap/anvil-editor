@@ -44,6 +44,53 @@ function M.peer(id)
   return peer and system.get_time() - peer.seen < 10 and peer or nil
 end
 
+-- A remote Terminal is not a local MCP client. It may discover its own Pane, open folders of its Machine
+-- and move that Pane between them. Never pass through a local path, caller ID, or arbitrary editor tool.
+function M.terminal_editor(remote, call, done)
+  local projects = require "core.machine_project"
+  local machine, root = projects.parse(projects.current)
+  local name, args = call.name, call.args
+  assert(server and machine and remote.client.machine == machine and remote.client.level == "full",
+    "No desktop control for this Machine")
+  local function own_pane()
+    for _, view in ipairs(require("plugins.terminal").open_views()) do
+      if view.remote == remote and view.session then return require("core.panes").pane_for_view(view) end
+    end
+  end
+  local pane = assert(own_pane(), "This Terminal has no Pane")
+  require("core.control").check(name, args)
+  assert(not args.project, "The Terminal must address its own Project")
+  local function key(path)
+    assert(type(path) == "string" and require("core.common").is_absolute_path(path), "Expected a Machine folder")
+    return projects.key(machine, path)
+  end
+  if name == "project" and args.action == "open" then
+    args.path = key(args.path)
+  elseif name == "pane" and args.action == "move" and args.pane == pane.id and not args.target and not args.direction then
+    args.target_project = key(args.target_project)
+  else
+    assert(name == "workspace_state", "Only the calling Terminal's Pane can move")
+  end
+  local client = {caller = remote.id}
+  server:project_call(client, {name = name}, args, function(ok, value)
+    if not ok then return done(false, value) end
+    if name == "workspace_state" then
+      local loaded = {}
+      for project in pairs(value.projects) do
+        local id, path = projects.parse(project)
+        if id == machine then loaded[path] = {project = path} end
+      end
+      value = {project = root, projects = loaded, caller_terminal = remote.id, caller_pane = pane.id,
+        panes = {[pane.id] = {id = pane.id, terminal = remote.id}}, terminals = {[remote.id] = value.terminals[remote.id]}}
+    elseif name == "project" then
+      value.path = select(2, projects.parse(args.path))
+    else
+      value.project = select(2, projects.parse(args.target_project))
+    end
+    done(true, value)
+  end)
+end
+
 function M.observe(view)
   if not server or view.machine or not view.session_id or sessions[view.session_id] then return end
   local id = view.session_id
