@@ -27,6 +27,7 @@ typedef enum {
 typedef struct {
   char state[8], kind[16], app[32];
   char model[ANVIL_SIDEBAR_AGENT_TEXT_MAX + 1];
+  bool messaged;
   char message[ANVIL_SIDEBAR_AGENT_TEXT_MAX + 1], step[ANVIL_SIDEBAR_AGENT_TEXT_MAX + 1];
   int64_t since, step_since;
 } AnvilSidebarAgent;

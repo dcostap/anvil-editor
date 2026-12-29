@@ -382,6 +382,7 @@ static void terminal_records(AnvilSidebarScan *job, lua_State *L) {
     if (terminal.state == ANVIL_SIDEBAR_TERMINAL_RUNNING) {
       AnvilSidebarAgent *agent = &terminal.agent;
       text_field(L, "agent_model", agent->model, sizeof(agent->model));
+      boolean_field(L, "agent_messaged", &agent->messaged);
       text_field(L, "agent_state", agent->state, sizeof(agent->state));
       if (agent->state[0]) {
         text_field(L, "agent_kind", agent->kind, sizeof(agent->kind));

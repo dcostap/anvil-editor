@@ -621,6 +621,22 @@ function SidebarView:close_hours(accept)
   if hours.return_focus then self.action("return_focus") end
 end
 
+local function git_line(item)
+  if not item then return end
+  local line = {branch = item.branch, subject = item.subject, linked = item.linked}
+  line.short = item.branch:match("/([^/]+)$")
+  if item.failed then line.note = "Unavailable"
+  elseif not item.changed then line.note, line.clean = "Clean", true
+  else
+    if item.added and item.added > 0 then line.plus = "+" .. item.added end
+    if item.removed and item.removed > 0 then line.minus = "−" .. item.removed end
+    local other = item.changed - (item.untracked or 0)
+    if not line.plus and not line.minus and other > 0 then line.note = other .. " changed" end
+    if item.untracked then line.new = item.untracked .. " new" end
+  end
+  return line
+end
+
 local function in_other_window(project, window_id)
   local owner = project and project.window_id
   return window_id and owner and owner ~= 0 and owner ~= window_id
@@ -1034,6 +1050,11 @@ function SidebarView:rebuild_rows()
     row.agent = agent
     local session = row.tab.terminal and row.tab.terminal.session
     if session then
+      if agent and agent.messaged and agent.app == "pi" then
+        row.handle = "@" .. require("core.agent_name").for_terminal(session)
+      end
+      local git = row.project.panes and row.project.panes.git
+      if git and agent and agent.app == "pi" then row.git = git_line(git.sessions[session]) end
       local snooze = self.snoozes[session]
       row.attention = self:attention(row.tab, session)
       if self.failed_prompts[session] then row.agent = {failure = "Prompt not sent"} end
@@ -1046,7 +1067,7 @@ function SidebarView:rebuild_rows()
   end
   local function tab_height(row)
     row.lines = #self:name_lines(row, self.width, now)
-    return (row.agent and m.agent or m.terminal) + (row.lines - 1) * m.line
+    return (row.agent and m.agent or m.terminal) + (row.lines - 1) * m.line + (row.git and m.line or 0)
   end
   local function add_tab(row, agent)
     mark(row, agent)
@@ -1075,7 +1096,8 @@ function SidebarView:rebuild_rows()
       -- Its section header counts the Tabs that it hides.
       project_row.label, project_row.count = look.name(project), collapsed and #panes > 0 and #panes or nil
     end
-    add(project_row, m.project)
+    if not project.scratch and panes.git then project_row.git = git_line(panes.git.root) end
+    add(project_row, m.project + (project_row.git and m.line or 0))
     only_attention = collapsed and not searching
     -- Tab Groups. A collapsed Project shows single Tabs, so it has no groups.
     local group_rows, used = {}, {}
@@ -2857,8 +2879,9 @@ end
 -- label in the dim colour. Returns the label's right edge.
 function SidebarView:label_with_note(label, color, note, x, y, row, right, hints, font, note_color)
   font = font or style.font
-  local ty = y + math.floor((row.h - font:get_height()) / 2)
-  local note_ty = y + math.floor((row.h - style.font:get_height()) / 2)
+  local height = row.git and self:metrics().project or row.h
+  local ty = y + math.floor((height - font:get_height()) / 2)
+  local note_ty = y + math.floor((height - style.font:get_height()) / 2)
   right = right - 8 * SCALE
   local note_w = note and style.font:get_width(note) + 8 * SCALE or 0
   if note_w > (right - x) / 2 then note, note_w = nil, 0 end
@@ -2919,6 +2942,30 @@ function SidebarView:draw_section(row, x, y, right)
   end
 end
 
+local function git_part(font, value, x, y, right, color)
+  if not value then return x end
+  local w = font:get_width(value)
+  if x + w > right then return x end
+  text(value, x, y, color, font)
+  return x + w + 6 * SCALE
+end
+
+local function draw_git(line, x, y, right)
+  local font = font_variant("small")
+  y = math.floor(y - font:get_height() / 2)
+  local room = right - x
+  if line.linked and room > 144 * SCALE then x = git_part(font, "WT", x, y, right, style.accent) end
+  local available = math.max(0, (right - x) * 0.44)
+  local name = line.short and font:get_width(line.branch) > available and line.short or line.branch
+  local branch = tab.fit(font, name, available)
+  x = git_part(font, branch, x, y, right, style.text)
+  x = git_part(font, line.plus, x, y, right, style.good)
+  x = git_part(font, line.minus, x, y, right, style.error)
+  x = git_part(font, line.note, x, y, right, line.clean and style.good or style.warn)
+  x = git_part(font, line.new, x, y, right, style.warn)
+  if line.subject and right > x then text(tab.fit(font, line.subject, right - x), x, y, style.dim, font) end
+end
+
 function SidebarView:draw_project(row, y, width, now)
   local m = self:metrics()
   local cy = y + row.h / 2
@@ -2962,6 +3009,7 @@ function SidebarView:draw_project(row, y, width, now)
   local name_color = dormant and not project.exists and style.dim or style.text
   self:label_with_note(look.name(project), name_color, note, bx + size + 8 * SCALE, y, row, right, hints,
     dormant and style.font or font_variant("bold"), note_color)
+  if row.git then draw_git(row.git, bx + size + 8 * SCALE, y + m.project + m.line / 2 - 6 * SCALE, right - 8 * SCALE) end
 end
 
 function SidebarView:draw_row(row, y, width, now)
@@ -3108,6 +3156,14 @@ function SidebarView:draw_tab(row, x, y, width, now)
   if spinning then self.spinning = true end
   local unread = row.attention == "done" or row.attention == "error"
   local step_y = y + m.terminal - 6 * SCALE + ((row.lines or 1) - 1) * m.line
+  if row.git then draw_git(row.git, name_x, y + row.h - m.line / 2 - 3 * SCALE, right) end
+  if row.handle and right - name_x > 72 * SCALE then
+    local font = font_variant("small")
+    local handle = tab.fit(font, row.handle, (right - name_x) * 0.53)
+    right = right - font:get_width(handle)
+    text(handle, right, step_y + math.floor((m.terminal - font:get_height()) / 2), style.accent, font)
+    right = right - 6 * SCALE
+  end
   if row.agent and tab.draw_agent(row.agent, name_x, step_y, right - name_x,
       m.terminal, {now = now, unread = unread, shimmer = shimmer}) then
     self.ticking = true

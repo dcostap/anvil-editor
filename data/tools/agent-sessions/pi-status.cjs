@@ -50,7 +50,12 @@ module.exports = function (pi) {
   };
   const on = (event, handler) => pi.on(event, (...args) => { try { handler(...args); } catch {} });
 
-  let currentModel;
+  let currentModel, messaged;
+  const writeParticipation = () => {
+    if (!process.stdout.isTTY || stopped) return;
+    try { process.stdout.write(`\x1b]7501;state=${messaged ? "idle" : "clear"}:id=messaged\x1b\\`); } catch {}
+  };
+  pi.events?.on?.("anvil:agent-messaged", value => { messaged = value; writeParticipation(); });
   const writeModel = () => {
     if (currentModel === undefined || !process.stdout.isTTY) return;
     try {
@@ -73,6 +78,7 @@ module.exports = function (pi) {
     if (typeof reportSession === "function") reportSession(ctx.sessionManager && ctx.sessionManager.getSessionFile());
     // Pi clears all status records when its TUI stops. Report the unchanged model when input resumes.
     process.stdin.on("resume", writeModel);
+    process.stdin.on("resume", writeParticipation);
     reportModel(ctx.model);
     // Any other step from the session before this one ends here, unless this session already waits.
     const step = globalThis[CARRIED];
@@ -130,6 +136,7 @@ module.exports = function (pi) {
   // Work that continues after the session ends, such as a session move, keeps its step until the next session.
   on("session_shutdown", () => {
     process.stdin.off("resume", writeModel);
+    process.stdin.off("resume", writeParticipation);
     clearTimeout(carried);
     tools.clear(); compacting = false; reportModel(null);
     if (waiting.size) globalThis[CARRIED] = waitingStep(); else report(null);

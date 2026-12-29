@@ -148,6 +148,7 @@ struct TerminalHost {
      The reader thread changes them under lock; the monitor writes them to the registry. */
   AgentRecord agent, step;
   char agent_model[ANVIL_TERMINAL_AGENT_TEXT_MAX + 1];
+  bool agent_messaged;
   volatile LONG agent_revision;
 };
 
@@ -421,6 +422,7 @@ static bool write_registry(TerminalHost *host) {
     AgentRecord agent = host->agent, step = host->step;
     char model[sizeof(host->agent_model)];
     memcpy(model, host->agent_model, sizeof(model));
+    bool messaged = host->agent_messaged;
     registry_string(file, "interrupted_input", host->recovery.saved.input);
     fprintf(file, "  command_started = %lld,\n  command_finished = %lld,\n  command_exit = %d,\n",
       (long long)host->command_started, (long long)host->command_finished, host->command_exit);
@@ -438,6 +440,7 @@ static bool write_registry(TerminalHost *host) {
       fprintf(file, "  agent_step_since = %lld,\n", (long long)step.since);
     }
     if (model[0]) registry_string(file, "agent_model", model);
+    if (messaged) fprintf(file, "  agent_messaged = true,\n");
     fputs("}\n", file);
     /* The rename can reach the disk before the contents. Without this flush, a Windows crash then leaves a
        record of zeros, and the Terminal cannot restore. */
@@ -641,7 +644,8 @@ static int base64_decode(const char *text, size_t length, char *out, size_t capa
 
 /* Agent records end when the program that sent them ends. Caller holds lock. */
 static void clear_agent(TerminalHost *host) {
-  if (!host->agent.state[0] && !host->step.state[0] && !host->agent_model[0]) return;
+  if (!host->agent.state[0] && !host->step.state[0] && !host->agent_model[0] && !host->agent_messaged) return;
+  host->agent_messaged = false;
   host->agent = (AgentRecord){0}; host->step = (AgentRecord){0};
   host->agent_model[0] = 0;
   host->status_pending = true;
@@ -696,9 +700,15 @@ static void apply_status(TerminalHost *host, const char *pairs) {
   bool root = !id[0], step = !strcmp(id, "step"), model = !strcmp(id, "model"), clear = !strcmp(state, "clear");
   if (!clear && strcmp(state, "idle") && strcmp(state, "working") && strcmp(state, "done") &&
       strcmp(state, "blocked") && strcmp(state, "error")) return;
-  if (!root && !step && !model) return;
+  bool messaged = !strcmp(id, "messaged");
+  if (!root && !step && !model && !messaged) return;
   EnterCriticalSection(&host->lock);
-  if (model) {
+  if (messaged) {
+    if (host->agent_messaged != !clear) {
+      host->agent_messaged = !clear;
+      InterlockedIncrement(&host->agent_revision);
+    }
+  } else if (model) {
     const char *name = clear ? "" : message;
     if (strcmp(host->agent_model, name)) {
       snprintf(host->agent_model, sizeof(host->agent_model), "%s", name);
@@ -737,7 +747,8 @@ static void apply_status(TerminalHost *host, const char *pairs) {
 
 /* A trusted prompt mark ends a working or blocked program, but its result stays. Caller holds lock. */
 static void end_running_agent(TerminalHost *host) {
-  if (host->agent_model[0]) {
+  if (host->agent_model[0] || host->agent_messaged) {
+    host->agent_messaged = false;
     host->agent_model[0] = 0;
     host->status_pending = true;
     InterlockedIncrement(&host->agent_revision);

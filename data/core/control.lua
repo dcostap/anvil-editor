@@ -597,6 +597,7 @@ function M:exchange(terminal, report)
     core.log_quiet("Control: Pi connected Terminal=%s instance=%s", terminal, report.instance)
   end
   peer.seen, peer.busy, peer.hold = system.get_time(), report.busy == true, report.hold
+  peer.messaged = report.messaged == true or nil
   peer.outcome = (report.outcome == "done" or report.outcome == "error") and report.outcome or nil
   peer.session, peer.model, peer.thinking = report.session, report.model, report.thinking
   peer.activity, peer.capabilities = report.activity, report.capabilities

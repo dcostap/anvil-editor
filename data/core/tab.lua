@@ -131,6 +131,7 @@ function tab.agent(record)
       message = "", command = true, since = record.command_started, finished = finished }
   end
   return {state = state ~= "" and state or "working", kind = record.agent_kind, app = record.agent_app, model = record.agent_model,
+    messaged = record.agent_messaged,
     message = record.agent_message or "",
     since = record.agent_since, step = step ~= "" and step or nil, step_since = record.agent_step_since}
 end

@@ -89,7 +89,7 @@ local function git_arg_path(path)
   return path and path:gsub("\\", "/") or path
 end
 
-local function from_git_output_path(path)
+function backend.from_git_output_path(path)
   path = tostring(path or "")
   if PLATFORM == "Windows" then
     local drive, rest = path:match("^/([a-zA-Z])/(.*)$")
@@ -1183,7 +1183,7 @@ local function repo_input_for_path(path)
 end
 
 local function repo_from_rev_parse(input, out)
-  local root = common.normalize_path(from_git_output_path(trim(out)))
+  local root = common.normalize_path(backend.from_git_output_path(trim(out)))
   if root == PATHSEP or root == "\\" or not common.path_belongs_to(input.abs, root) then
     root = find_git_marker_root(input.cwd) or root
   end

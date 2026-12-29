@@ -7,6 +7,7 @@ const path = require("node:path");
 const { randomUUID } = require("node:crypto");
 const ENTRY = "anvil-control";
 const MCP_USED = "anvil-mcp-used";
+const MESSAGED = "anvil-agent-messaged";
 // A Tab Group's prompt. The message carries its ID, so the conversation itself proves the delivery.
 const WAKEUP = "anvil-wakeup";
 // How long an idle Pi may take to show a prompt that it got, and how often Anvil sends a prompt that Pi lost.
@@ -254,7 +255,15 @@ module.exports = function (pi) {
   // The messages from devices that wait in Pi's queue: {id, text}. And the rewind that Pi does now: {command, receipt}.
   const queued = [];
   let rewinding;
-  let instance, agentName, usedMcp, footerLabel;
+  let instance, agentName, usedMcp, footerLabel, messaged;
+
+  function participated() {
+    if (messaged) return;
+    messaged = true;
+    pi.events.emit("anvil:agent-messaged", true);
+    const id = ctx.sessionManager.getSessionId?.();
+    if (id) pi.appendEntry(MESSAGED, id);
+  }
   const moveKey = Symbol.for("pi.sessionMove");
   // Keep the branch's retry history separate from the small amount of work in each exchange.
   const receipts = new Map(), awaiting = new Set(), tasks = new Map(), wakeups = new Map();
@@ -672,6 +681,7 @@ module.exports = function (pi) {
           : `Request: ${command.id}`;
         pi.sendMessage({ customType: "anvil-" + kind, content: `Anvil agent ${kind} from ${label}\n${reference}\n\n${command.text}`, display: true,
           details: { requestId: command.id, replyTo: command.reply_to, from: command.from, sender } }, { triggerTurn: true, deliverAs: "steer" });
+        if (sender?.terminal || sender?.external) participated();
         if (!startsTurn) pi.events.emit("anvil:agent-steer", undefined);
       } else throw new Error("Unknown Pi control operation");
     } catch (error) {
@@ -829,7 +839,7 @@ module.exports = function (pi) {
         body: JSON.stringify({ instance,
           wait: file === hostDiscovery && transcripts.size <= 1 || undefined, session: ctx.sessionManager.getSessionFile(), chat: posts?.slice(0, 16),
           model: ctx.model && { provider: ctx.model.provider, id: ctx.model.id },
-          thinking: pi.getThinkingLevel(), busy: busy(), hold: held(), outcome, mcp: Boolean(connection),
+          thinking: pi.getThinkingLevel(), busy: busy(), hold: held(), outcome, mcp: Boolean(connection), messaged: messaged || undefined,
           capabilities: {transcript: true, activity: true}, activity: inspect.activity(ctx),
           transcripts: [...transcripts.values()].slice(0, 1).map(({created, ...reply}) => reply),
           receipts: batch, tasks: [...currentTasks.values()].filter(t => report.tasks.get(t.id) !== t),
@@ -923,8 +933,12 @@ module.exports = function (pi) {
     instance = (move && move.destination === ctx.sessionManager.getSessionFile() && move.state.get("anvil-instance")) || randomUUID();
     move?.state.delete("anvil-instance");
     agentName = undefined;
-    usedMcp = typeof ctx.ui?.setFooterLabel === "function" && ctx.sessionManager.getEntries().some(entry =>
-      entry.type === "custom" && entry.customType === MCP_USED && entry.data === ctx.sessionManager.getSessionId());
+    const id = ctx.sessionManager.getSessionId?.();
+    const history = ctx.sessionManager.getEntries?.() || ctx.sessionManager.getBranch();
+    const marked = type => !!id && history.some(entry => entry.type === "custom" && entry.customType === type && entry.data === id);
+    usedMcp = typeof ctx.ui?.setFooterLabel === "function" && marked(MCP_USED);
+    messaged = marked(MESSAGED);
+    pi.events?.emit?.("anvil:agent-messaged", messaged);
     chat.length = queued.length = 0; request = null; rewinding = undefined;
     receipts.clear(); wakeups.clear(); awaiting.clear(); tasks.clear(); reports.clear(); active = null; lastMessage = null;
     for (const outbox of outboxes.values()) outbox.clear();
@@ -951,8 +965,9 @@ module.exports = function (pi) {
   pi.on("session_before_compact", () => { compactionError = undefined; });
   pi.on("session_compact_failed", event => { if (event.errorMessage) compactionFailed(event.errorMessage); });
   pi.on("tool_execution_end", event => {
-    if (stopped || !connection || usedMcp || event.isError || !event.toolName.startsWith("mcp__anvil__")
-        || typeof ctx.ui?.setFooterLabel !== "function") return;
+    if (stopped || event.isError) return;
+    if (event.toolName === "anvil_reply" || event.toolName === "mcp__anvil__agent_send") participated();
+    if (!connection || usedMcp || !event.toolName.startsWith("mcp__anvil__") || typeof ctx.ui?.setFooterLabel !== "function") return;
     usedMcp = true;
     pi.appendEntry(MCP_USED, ctx.sessionManager.getSessionId());
     updateFooter();

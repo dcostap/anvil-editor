@@ -353,6 +353,7 @@ char *anvil_sidebar_snapshot(const AnvilSidebarModel *model, size_t offset) {
         append(&item, ",cwd=");
         quoted(&item, terminal->cwd);
         const AnvilSidebarAgent *agent = &terminal->agent;
+        if (agent->messaged) append(&item, ",agent_messaged=true");
         if (agent->model[0]) {
           append(&item, ",agent_model=");
           quoted(&item, agent->model);

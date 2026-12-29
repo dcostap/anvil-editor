@@ -566,6 +566,7 @@ function M.new(server, live_record, open_ids, saved_session, wakeup_terminal)
     if not peer or system.get_time() - peer.seen >= 10 then return end
     session.agent_app = "pi"
     session.agent_model = peer.model and peer.model.id
+    session.agent_messaged = peer.messaged
     session.agent_state = peer.busy and "working" or peer.outcome or "idle"
     session.busy = true
     local activity = peer.activity

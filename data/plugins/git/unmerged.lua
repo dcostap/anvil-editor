@@ -18,7 +18,7 @@ function M.parse_worktrees(text)
     block = "\n" .. block
     local path, head = block:match("\nworktree ([^\n]+)"), block:match("\nHEAD (%x+)")
     if path and head and not block:find("\nprunable") then
-      list[#list + 1] = {path = path, head = head, branch = block:match("\nbranch refs/heads/([^\n]+)")}
+      list[#list + 1] = {path = backend.from_git_output_path(path), head = head, branch = block:match("\nbranch refs/heads/([^\n]+)")}
     end
   end
   return list

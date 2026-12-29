@@ -60,6 +60,10 @@ Run `ui/project_board.lua`, `runtime/project_board_cards.lua`, `runtime/agent_re
 
 ## Sidebar rows and menus
 
+Each loaded local Git Project shows its branch and checkout status once. A Pi Pane working in another worktree of that repository has its own line, matched by its reported directory (including subfolders). `WT` marks a linked worktree. Clean checkouts show the last commit subject. `+` and `−` count tracked lines against HEAD across staged and unstaged edits, `new` counts untracked files, and changes with no line count still show as changed. These are checkout totals, not authorship. `plugins.git.session_status` uses the Git workers outside drawing; `core.pane_report` drops these optional details first if the report would overflow. Run `ui/project_board.lua`, `runtime/git_unmerged.lua`, `ui/pane_report.lua` and `ui/sidebar_view.lua` after changes.
+
+A Pi that has exchanged an agent message shows its Agent Name as `@name` on the status line. Reading an agent or inspecting the Workspace is not a message. The name is independent of the Pi footer's tool-use indicator.
+
 When a Pane closes, its Project reports the local Terminal Sessions it kept for Reopen Closed Pane. The Sidebar skips their old scan records, including records for Terminals from the Pane's history. A detached Terminal without a Close marker stays in the list.
 
 A Terminal without that icon shows the Terminal View's icon. Terminal Tabs have no status dot. A Sidebar Tab's name that does not fit wraps onto a second line, which ends with an ellipsis when the name is still too long.

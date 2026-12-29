@@ -67,7 +67,7 @@ end
 -- The session record fields of `terminal.list`.
 local LISTED = {"title", "cwd", "shell", "busy", "attached", "activity", "command_started", "command_finished",
   "command_exit", "agent_state", "agent_kind", "agent_app", "agent_message", "agent_since", "agent_step",
-  "agent_step_since", "agent_model"}
+  "agent_step_since", "agent_model", "agent_messaged"}
 
 local function size_param(params, name, high)
   local value = params[name]

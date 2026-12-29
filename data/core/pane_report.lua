@@ -19,6 +19,36 @@ local SUSPENDED_INTERVAL = 1
 local sent, built_at
 local closed = {}
 local wakes
+local git, watching
+
+-- Collect directories outside drawing. A suspended Project still sends changes to its Sidebar.
+local function watch_git()
+  local project = core.root_project()
+  if not project or fs.machine or core.is_scratch_project(project.path) then return end
+  watching = true
+  core.add_background_thread(function()
+    local status = require "plugins.git.session_status"
+    while core.root_project() == project do
+      local sessions = {}
+      for _, pane in ipairs(panes.ordered()) do
+        local view = pane.current_view
+        if view.terminal_view and view.session_id and view.agent_app == "pi" and view.reported_local_directory then
+          sessions[view.session_id] = view:reported_local_directory()
+        end
+      end
+      local busy = true
+      status.load(project.path, sessions, function(value)
+        busy = false
+        if core.root_project() ~= project then return end
+        git = value
+        pane_report.publish(false)
+      end)
+      while busy do coroutine.yield(0.5) end
+      coroutine.yield(git and 8 or 45)
+    end
+    git, watching = nil, nil
+  end)
+end
 
 -- The registry scan can still list a Terminal after its Project writes the Close marker.
 -- Keep the latest changes, up to the number of sessions the scan can list for one Project.
@@ -71,6 +101,7 @@ function pane_report.build()
   local history = pane_history.entries()
   if #history > 0 then report.history = {table.unpack(history)} end
   if fs.machine then report.terminals = require("core.machine_terminal").sessions(fs.machine, fs.roots[1]) end
+  report.git = git
   return report
 end
 
@@ -78,11 +109,16 @@ end
 function pane_report.publish(suspended, force)
   recent_panes.observe(panes.active())
   if not system.is_hosted_surface() then return end
+  if not watching then watch_git() end
   local now = system.get_time()
   if suspended and built_at and now - built_at < SUSPENDED_INTERVAL then return end
   built_at = now
   local report = pane_report.build()
   local text = common.serialize(report, {sort = true})
+  if #text > TEXT_LIMIT and report.git then
+    report.git = nil
+    text = common.serialize(report, {sort = true})
+  end
   -- Drop old Close markers before they can displace the Project's other data.
   while #text > TEXT_LIMIT and report.closed do
     local tail = {table.unpack(report.closed, math.ceil(#report.closed / 2) + 1)}

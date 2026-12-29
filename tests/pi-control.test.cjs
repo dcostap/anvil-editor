@@ -80,9 +80,12 @@ test("interactive Pi connects, receives each task once, and reports completion o
     assert.equal(footerLabel, undefined, "Other servers and failed calls do not count");
     await finishTool("mcp__anvil__workspace_state", false);
     assert.equal(footerLabel, "brave-otter");
+    await finishTool("mcp__anvil__agent_send", true);
+    assert.ok(!latest.messaged, "Learning a name, inspecting Panes and failed sends are not messages");
     commands = [{ id: "task-a", action: "send", text: "Review this change", from: "other-terminal",
       sender: {terminal: "other-terminal", name: "calm-heron", project: "C:\\Projects\\Alpha"} }];
     await until(() => latest.receipts?.some(r => r.id === "task-a"));
+    assert.equal(latest.messaged, true, "The recipient participated in agent messaging");
     assert.equal(latest.receipts.find(r => r.id === "task-a").status, "accepted");
     assert.equal(sent.length, 1);
     assert.match(sent[0].content, /^Anvil agent task from calm-heron\n/);
@@ -222,6 +225,9 @@ test("interactive Pi connects, receives each task once, and reports completion o
       return prompt.systemPromptOptions.sections.anvil.includes("brave-otter");
     });
     assert.equal(footerLabel, undefined, "A fork must use Anvil before it shows the name");
+    await until(() => !latest.messaged);
+    await finishTool("mcp__anvil__agent_send", false);
+    await until(() => latest.messaged);
     assert.notEqual(latest.instance, oldInstance);
     assert.equal(userMessages.length, 3, "A queued message cannot go to a different conversation");
 
@@ -237,6 +243,7 @@ test("interactive Pi connects, receives each task once, and reports completion o
       {id: "next", action: "send", text: "Continue the same conversation"}];
     await handlers.get("session_start")({reason: "reload"}, ctx);
     await until(() => latest?.receipts.some(r => r.id === "next"));
+    assert.equal(latest.messaged, true, "Reload keeps participation in the same conversation");
     assert.deepEqual(sent.slice(before).map(m => m.details.requestId), ["next"]);
     assert.equal(latest.receipts.find(r => r.id === "past-0")?.status, "accepted");
     assert.equal(latest.tasks.find(t => t.id === "next")?.status, "running");
@@ -1095,6 +1102,8 @@ test("Pi gives Anvil's Conversation its commands, usage and live text, and goes 
     let body = "";
     for await (const chunk of req) body += chunk;
     latest = JSON.parse(body);
+    // Like core.control, stop sending commands once the peer acknowledges them. Draft receipts are transient.
+    commands = commands.filter(command => !latest.receipts?.some(receipt => receipt.id === command.id));
     for (const reply of latest.transcripts || []) {
       replies.set(reply.id, reply);
       requests = requests.filter(request => request.id !== reply.id);

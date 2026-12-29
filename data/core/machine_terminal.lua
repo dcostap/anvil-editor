@@ -221,6 +221,7 @@ local function sidebar_item(session)
     return nil
   end
   local item = {id = session.id, state = "running", attached = session.attached == true,
+    agent_messaged = session.agent_messaged == true or nil,
     busy = session.busy == true and 1 or session.busy == false and 0 or -1,
     command_exit = (tonumber(session.command_exit) or 0) ~= 0 and 1 or 0}
   for field, limit in pairs(TEXT) do

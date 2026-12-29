@@ -63,7 +63,7 @@ end
 
 -- Runs `fn` with the renderer's draw calls replaced. `calls` records the ones that a test reads; the others do
 -- nothing, because tests draw outside a frame.
-local DRAW_CALLS = {"draw_rect", "draw_rounded_rect", "draw_text", "draw_poly", "set_clip_rect", "push_transform",
+local DRAW_CALLS = {"draw_rect", "draw_rounded_rect", "draw_text", "draw_canvas", "draw_poly", "set_clip_rect", "push_transform",
   "pop_transform"}
 local function with_renderer(calls, fn)
   local saved = {}
@@ -1129,6 +1129,26 @@ test.describe("Sidebar agent status", function()
         {id="pane-2",group=2,name="\u{03C0} - GLP4",terminal={session="a",state="running",busy=true}}}},
       windows={{id=1,selected_project=1}}}
   end
+
+  test.it("shows an Agent Name only after messaging and keeps Git details with their checkout", function()
+    local view = SidebarView(function() end)
+    local name = "@" .. require("core.agent_name").for_terminal("a")
+    local data = model({agent_state="idle",agent_app="pi",agent_since=now})
+    view:set_model(data, 1)
+    test.is_nil(find(drawn(view), name))
+    data = model({agent_state="idle",agent_app="pi",agent_since=now,agent_messaged=true})
+    data[1].panes.git = {root={branch="main", subject="Refine the API"},
+      sessions={a={branch="feature", linked=true, added=24, removed=7, changed=2}}}
+    view:set_model(data, 1)
+    local texts = drawn(view, 440, 800)
+    local tag = test.not_nil(find(texts, name))
+    test.ok(find(texts, "Idle").right <= tag.x)
+    test.ok(find(texts, "Refine the API"))
+    test.ok(find(texts, "feature"))
+    test.ok(find(texts, "+24"))
+    test.ok(find(texts, "−7"))
+    for _, item in ipairs(drawn(view, 220, 800)) do test.ok(item.right <= 220, item.text) end
+  end)
 
   test.it("keeps the active working agent at normal opacity", function()
     for _, active in ipairs {1, 2} do
