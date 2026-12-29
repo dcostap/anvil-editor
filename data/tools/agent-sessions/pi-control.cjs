@@ -28,6 +28,8 @@ const TERMINAL_COMMANDS = new Set(["settings", "model", "tree", "thinking", "sco
 // The kinds of Pi commands that other devices can run: they only expand text. An extension command can open a picker
 // in Pi's Terminal, where the sender cannot see it.
 const REMOTE_SOURCES = new Set(["prompt", "skill"]);
+// Goes back to before a message of the user. Pi moves in its session tree only for a command.
+const REWIND = "anvil-rewind";
 // An extension that compacts with a chosen model listens for this on Pi's event bus. See docs/agent-control.md.
 const COMPACT_WITH_MODEL = "compaction:with-model";
 // An extension that tracks the account's usage limits sends them on Pi's event bus. See docs/agent-control.md.
@@ -336,7 +338,7 @@ module.exports = function (pi) {
     const usage = ctx.getContextUsage?.();
     return {tokens: usage?.tokens ?? null, window: usage?.contextWindow ?? ctx.model?.contextWindow ?? 0,
       percent: usage?.percent ?? null, auto: pi.getSettings?.()?.compaction?.enabled !== false,
-      compacting: compacting(), ...(compactionError ? {error: compactionError} : {}), ...(limits ? {limits} : {})};
+      compacting: compacting(), usage: inspect.usage(ctx), ...(compactionError ? {error: compactionError} : {}), ...(limits ? {limits} : {})};
   }
   // Only a live Companion read asks the optional extension. Reading must not consume a completion or run a tool.
   function background(id) {
@@ -356,6 +358,23 @@ module.exports = function (pi) {
       if (jobs.length === 64) break;
     }
     return jobs.length ? jobs : undefined;
+  }
+  // Every command of Pi, for the desktop's Conversation. Its Terminal runs the ones that a device cannot. A prompt
+  // template of one line has its `text`, which completes while the user types it.
+  function allCommands() {
+    const list = [...TERMINAL_COMMANDS].map(name => ({name, source: "builtin"}));
+    for (const command of pi.getCommands?.() || []) {
+      if (command.name === REWIND) continue;
+      const row = {name: command.name, source: command.source};
+      if (command.description) row.description = clean(command.description).slice(0, 200);
+      if (command.source === "prompt") try {
+        const text = fsSync.readFileSync(command.sourceInfo.path, "utf8").replace(/^\uFEFF/, "")
+          .replace(/^---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/, "").trim();
+        if (text && text.length <= 1000 && !/[\r\n]/.test(text)) row.text = text;
+      } catch {}
+      list.push(row);
+    }
+    return list.slice(0, 512);
   }
   // The next prompt that an optional extension predicts for the user, or undefined.
   function promptSuggestion() {
@@ -542,6 +561,14 @@ module.exports = function (pi) {
           pi.setModel(model).then(thinking, () => {});
         }
         saveReceipt(receipt);
+      } else if (command.action === "rewind") {
+        if (command.instance !== instance || endpoint !== hostDiscovery) throw new Error("Conversation changed");
+        const entry = typeof command.entry === "string" && ctx.sessionManager.getEntry(command.entry);
+        if (entry?.message?.role !== "user") throw new Error("This message is no longer in the conversation");
+        if (compacting()) throw new Error("Wait for the compaction to finish");
+        saveReceipt(receipt);
+        if (!ctx.isIdle()) ctx.abort();
+        pi.sendUserMessage(`/${REWIND} ${command.entry}`, {expandPromptTemplates: true});
       } else if (command.action === "send" || command.action === "reply") {
         if (typeof command.text !== "string" || !command.text.trim() || command.text.length > 32768) {
           throw new Error("Invalid task text");
@@ -584,6 +611,15 @@ module.exports = function (pi) {
       }
     }
   }
+
+  pi.registerCommand?.(REWIND, {description: "Go back to before a message, by its entry ID",
+    async handler(entry, command) {
+      await command.waitForIdle();
+      // Pi puts the message in its own editor. The user edits it in Anvil, so the editor keeps its text.
+      const draft = command.ui.getEditorText();
+      await command.navigateTree(entry.trim(), {summarize: false});
+      if (command.ui.getEditorText() !== draft) command.ui.setEditorText(draft);
+    }});
 
   pi.registerTool({name: "anvil_reply", label: "Reply to Anvil request",
     description: "Reply to an incoming Anvil task or steering message by request ID. Anvil sends it back to the original Pi or returns it to a waiting caller.",
@@ -702,6 +738,7 @@ module.exports = function (pi) {
           let result, error;
           try {
             result = inspect.transcript(ctx, request.options, busy());
+            if (request.options?.format === "json" && request.options.overview) result.commands = allCommands();
             if (request.options?.format === "json" && !request.options.overview) {
               result.context = contextStatus();
               if (request.options.include_partial && !busy()) result.prompt_suggestion = promptSuggestion();

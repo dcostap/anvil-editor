@@ -457,6 +457,28 @@ function M.new(server, live_record, open_ids, saved_session, wakeup_terminal)
       models = json.array(peer.models), commands = json.array(peer.slash_commands or {}),
       compact_with_model = peer.compact_with_model == true, name = agent_name.for_terminal(params.terminal)}})
   end
+  -- Sends `command` to the Pi conversation that `params` names, and answers when Pi accepts or refuses it.
+  local function pi_command(client, id, params, command, late)
+    local peer, control, message = conversation(client, params)
+    if not peer then return server.fail(client, id, control, message) end
+    local request = net.random_token()
+    command.id, command.instance = request, params.instance
+    local ok, err = pcall(control.queue_agent_command, control, params, command)
+    if not ok then return server.fail(client, id, "failed", tostring(err)) end
+    pending[request] = {terminal = params.terminal, instance = params.instance, control = control,
+      deadline = system.get_time() + 10, late = late, finish = function(accepted, why)
+        if client.dead then return end
+        if accepted then server.reply(client, id, {result = {}}) else server.fail(client, id, "failed", why) end
+      end}
+  end
+  -- `pi.rewind {project, terminal, instance, entry}` goes back to before the user's message `entry`. It stops a running
+  -- turn. Pi's session tree keeps the left branch.
+  methods["pi.rewind"] = function(client, id, params)
+    if type(params.instance) ~= "string" or type(params.entry) ~= "string" or #params.entry > 128 then
+      return server.fail(client, id, "invalid_request", "Name the conversation and a message")
+    end
+    pi_command(client, id, params, {action = "rewind", entry = params.entry}, "Pi did not go back")
+  end
   -- `pi.compact {project, terminal, instance, provider, model, instructions}` compacts Pi's context while Pi is idle.
   -- With a model, a Pi extension compacts with that model. The reply comes when Pi starts the compaction; the
   -- transcript's `context` reports its progress and its error.
@@ -466,17 +488,8 @@ function M.new(server, live_record, open_ids, saved_session, wakeup_terminal)
         or params.instructions ~= nil and (type(params.instructions) ~= "string" or #params.instructions > 8192) then
       return server.fail(client, id, "invalid_request", "Name the conversation, and optionally a model and instructions")
     end
-    local peer, control, message = conversation(client, params)
-    if not peer then return server.fail(client, id, control, message) end
-    local request = net.random_token()
-    local ok, err = pcall(control.queue_agent_command, control, params, {action = "compact", id = request,
-      instance = params.instance, provider = params.provider, model = params.model, instructions = params.instructions})
-    if not ok then return server.fail(client, id, "failed", tostring(err)) end
-    pending[request] = {terminal = params.terminal, instance = params.instance, control = control,
-      deadline = system.get_time() + 10, late = "Pi did not start the compaction", finish = function(accepted, why)
-        if client.dead then return end
-        if accepted then server.reply(client, id, {result = {}}) else server.fail(client, id, "failed", why) end
-      end}
+    pi_command(client, id, params, {action = "compact", provider = params.provider, model = params.model,
+      instructions = params.instructions}, "Pi did not start the compaction")
   end
   -- `pi.configure {project, terminal, instance, provider, model, thinking}` switches the model, the thinking level, or
   -- both. The reply comes when Pi accepts the change.
@@ -487,17 +500,8 @@ function M.new(server, live_record, open_ids, saved_session, wakeup_terminal)
         or params.model == nil and params.thinking == nil then
       return server.fail(client, id, "invalid_request", "Name the conversation, and a model, a thinking level or both")
     end
-    local peer, control, message = conversation(client, params)
-    if not peer then return server.fail(client, id, control, message) end
-    local request = net.random_token()
-    local ok, err = pcall(control.queue_agent_command, control, params, {action = "configure", id = request,
-      instance = params.instance, provider = params.provider, model = params.model, thinking = params.thinking})
-    if not ok then return server.fail(client, id, "failed", tostring(err)) end
-    pending[request] = {terminal = params.terminal, instance = params.instance, control = control,
-      deadline = system.get_time() + 10, late = "Pi did not confirm the change", finish = function(accepted, why)
-        if client.dead then return end
-        if accepted then server.reply(client, id, {result = {}}) else server.fail(client, id, "failed", why) end
-      end}
+    pi_command(client, id, params, {action = "configure", provider = params.provider, model = params.model,
+      thinking = params.thinking}, "Pi did not confirm the change")
   end
   -- Pi saves the images of a conversation that a device reads (`agent_transcript` with `images`), and names them.
   -- `pi.image {project, terminal, name}` sends one. Images from more than a week ago go when the server starts.

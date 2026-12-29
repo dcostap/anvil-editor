@@ -610,6 +610,24 @@ test.describe("Remote Terminal Session", function()
     test.equal(call(context.owner, "pi.configure", {project = context.project, terminal = context.id, instance = "phone-pi",
       thinking = "loud"}).code, "invalid_request")
 
+    failure, switched = nil, nil
+    report.receipts = json.array()
+    require("core").add_thread(function()
+      failure, switched = call(context.owner, "pi.rewind", {project = context.project, terminal = context.id,
+        instance = "phone-pi", entry = "ask"})
+    end)
+    wait_until(function()
+      command = nil
+      for _, c in ipairs(post(report).commands) do if c.action == "rewind" then command = c end end
+      return command
+    end, "Pi did not receive the message to go back to")
+    test.same({command.instance, command.entry}, {"phone-pi", "ask"})
+    report.receipts = {{id = command.id, status = "failed", error = "This message is no longer in the conversation"}}
+    post(report)
+    wait_until(function() return failure or switched end, "No receipt for the way back")
+    test.equal(failure and failure.message, "This message is no longer in the conversation")
+    report.receipts = json.array()
+
     -- A transcript read for a device asks Pi for image names. The Machine serves the images that Pi saved.
     require("core").add_thread(function()
       call(context.owner, "agent_transcript", {project = context.project, terminal = context.id, format = "json", images = true,

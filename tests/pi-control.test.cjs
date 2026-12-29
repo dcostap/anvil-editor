@@ -1042,3 +1042,105 @@ test("a wakeup prompt counts as delivered only from the conversation, and comes 
     await fs.rm(dir, {recursive: true, force: true});
   }
 });
+
+// Seam: the Machine's exchange with a live Pi, for the desktop's Conversation. No model call is made.
+test("Pi gives Anvil's Conversation its commands, usage and live text, and goes back to a message", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "anvil-pi-conversation-"));
+  const old = process.env.ANVIL_TERMINAL_AGENT_REPORT;
+  process.env.ANVIL_TERMINAL_AGENT_REPORT = path.join(dir, "terminal-sessions", "talk.agent");
+  const handlers = new Map(), registered = new Map(), replies = new Map(), steps = [];
+  let commands = [], requests = [], latest, idle = true, editor = "half a draft";
+  const usage = (input, output, cacheRead, cacheWrite, cost) => ({input, output, cacheRead, cacheWrite, cost: {total: cost}});
+  const message = (id, message) => ({id, type: "message", timestamp: "2026-01-01T00:00:00.000Z", message});
+  const branch = [message("ask", {role: "user", content: "Fix it"}),
+    message("answer", {role: "assistant", content: [{type: "text", text: "Done"}], usage: usage(10, 5, 900, 90, 0.25)})];
+  // Pi's footer counts every branch, and the work of tools and cache warmings.
+  const entries = [message("left", {role: "assistant", content: [], usage: usage(1, 1, 0, 0, 0.5)}),
+    message("tool", {role: "toolResult", content: [], usage: usage(2, 2, 0, 0, 0)}),
+    {id: "warm", type: "usage", kind: "cache_warm", usage: usage(3, 0, 0, 0, 0)}, ...branch];
+  const oneLine = path.join(dir, "mean.md"), long = path.join(dir, "long.md");
+  const ctx = {mode: "tui", isIdle: () => idle, abort() { steps.push("abort"); idle = true; }, model: {provider: "local", id: "deep"},
+    ui: {getEditorText: () => editor, setEditorText(text) { editor = text; }},
+    sessionManager: {getSessionFile: () => "talk.jsonl", getBranch: () => branch, getEntries: () => entries, getLeafId: () => "answer",
+      getEntry: id => entries.find(entry => entry.id === id)}};
+  const pi = {on(name, fn) {
+      const previous = handlers.get(name);
+      handlers.set(name, async (...args) => { await previous?.(...args); return fn(...args); });
+    }, registerTool() {}, registerMcpServer() {}, unregisterMcpServer() {}, events: {emit() {}},
+    registerCommand(name, command) { registered.set(name, command); },
+    getCommands: () => [{name: "mean", description: "Mean?", source: "prompt", sourceInfo: {path: oneLine}},
+      {name: "long", source: "prompt", sourceInfo: {path: long}}, {name: "usage", description: "Show usage", source: "extension"}],
+    getThinkingLevel: () => "high", appendEntry() {}, sendMessage() {},
+    async sendUserMessage(text, options) {
+      const [, name, args] = /^\/(\S+) (.*)$/.exec(text);
+      assert.equal(options.expandPromptTemplates, true);
+      await registered.get(name).handler(args, {...ctx, async waitForIdle() { steps.push("wait"); },
+        async navigateTree(id) { steps.push(id); editor = "Fix it"; return {cancelled: false}; }});
+    }};
+  const server = http.createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    latest = JSON.parse(body);
+    for (const reply of latest.transcripts || []) {
+      replies.set(reply.id, reply);
+      requests = requests.filter(request => request.id !== reply.id);
+    }
+    res.writeHead(200, {"content-type": "application/json"});
+    res.end(JSON.stringify({commands, transcript_requests: requests,
+      transcript_acks: (latest.transcripts || []).map(reply => reply.id)}));
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  let count = 0;
+  const read = async options => {
+    const id = "read-" + ++count;
+    requests = [{id, options}];
+    await until(() => replies.has(id));
+    return replies.get(id).result;
+  };
+  const receipt = async id => {
+    await until(() => latest.receipts?.some(r => r.id === id));
+    return latest.receipts.find(r => r.id === id);
+  };
+  try {
+    await fs.writeFile(oneLine, "---\ndescription: Mean?\n---\nGet what I mean?\n");
+    await fs.writeFile(long, "First line\nSecond line\n");
+    await fs.mkdir(path.join(dir, "machine", "agents"), {recursive: true});
+    await fs.writeFile(path.join(dir, "machine", "agents", "talk.json"), JSON.stringify({
+      version: 1, url: `http://127.0.0.1:${server.address().port}`, token: "test-secret"}));
+    require("../data/tools/agent-sessions/pi-control.cjs")(pi);
+    await handlers.get("session_start")({reason: "startup"}, ctx);
+    await until(() => latest);
+
+    const overview = await read({format: "json", overview: true});
+    const command = name => overview.commands.find(item => item.name === name);
+    assert.deepEqual(command("mean"), {name: "mean", description: "Mean?", source: "prompt", text: "Get what I mean?"});
+    assert.deepEqual(command("long"), {name: "long", source: "prompt"}, "Only a prompt of one line completes inline");
+    assert.equal(command("usage").source, "extension");
+    assert.equal(command("resume").source, "builtin");
+
+    const live = "word ".repeat(1000);
+    await handlers.get("message_update")({message: {role: "assistant", content: [{type: "text", text: live}]},
+      assistantMessageEvent: {type: "text_delta"}}, ctx);
+    const page = await read({format: "json", include_partial: true, max_chars: 32000});
+    assert.deepEqual(page.context.usage, {input: 16, output: 8, cache_read: 900, cache_write: 90, cost: 0.75, cache_hit: 90});
+    assert.equal(page.partial_message.text, live, "A device gets the live text up to its budget");
+    assert.ok((await read({include_partial: true, max_chars: 32000})).text.length < 2000, "A model gets a short excerpt");
+
+    idle = false;
+    commands = [{id: "back", action: "rewind", instance: latest.instance, entry: "ask"}];
+    assert.equal((await receipt("back")).status, "accepted");
+    assert.deepEqual(steps, ["abort", "wait", "ask"]);
+    await until(() => editor === "half a draft");
+    commands = [{id: "gone", action: "rewind", instance: latest.instance, entry: "missing"},
+      {id: "reply", action: "rewind", instance: latest.instance, entry: "answer"},
+      {id: "stale", action: "rewind", instance: "other", entry: "ask"}];
+    for (const id of ["gone", "reply", "stale"]) assert.equal((await receipt(id)).status, "failed");
+    assert.equal(steps.length, 3);
+  } finally {
+    await handlers.get("session_shutdown")?.({reason: "quit"}, ctx);
+    await new Promise(resolve => server.close(resolve));
+    if (old === undefined) delete process.env.ANVIL_TERMINAL_AGENT_REPORT;
+    else process.env.ANVIL_TERMINAL_AGENT_REPORT = old;
+    await fs.rm(dir, {recursive: true, force: true});
+  }
+});

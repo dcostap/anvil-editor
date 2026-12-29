@@ -182,6 +182,25 @@ function overview(branch) {
     first_request: first, last_answer: last};
 }
 
+// The session's tokens and cost as Pi's footer counts them: every branch, with tools, compactions and cache warmings.
+// `cache_hit` is the part of the last prompt that came from the cache, in percent.
+function sessionUsage(entries) {
+  const total = {input: 0, output: 0, cache_read: 0, cache_write: 0, cost: 0};
+  for (const entry of entries) {
+    const role = entry.type === "message" && entry.message?.role;
+    const u = role === "assistant" || role === "toolResult" ? entry.message.usage
+      : ["usage", "compaction", "branch_summary"].includes(entry.type) ? entry.usage : undefined;
+    if (!u) continue;
+    total.input += u.input || 0; total.output += u.output || 0;
+    total.cache_read += u.cacheRead || 0; total.cache_write += u.cacheWrite || 0;
+    total.cost += u.cost?.total || 0;
+    if (role !== "assistant") continue;
+    const prompt = (u.input || 0) + (u.cacheRead || 0) + (u.cacheWrite || 0);
+    total.cache_hit = prompt > 0 ? (u.cacheRead || 0) / prompt * 100 : undefined;
+  }
+  return total;
+}
+
 function tokens(count) {
   return count >= 1e6 ? (count / 1e6).toFixed(1) + "M" : count >= 1e3 ? Math.round(count / 1e3) + "k" : String(count);
 }
@@ -315,13 +334,15 @@ function readTranscript(ctx, options = {}, partial, save, busy) {
     truncated: messages.some(message => message.truncated)};
   if (options.include_partial && partial) {
     const text = contentText(partial.content, {include_thinking: options.include_thinking});
-    if (text) result.partial_message = {role: "assistant", partial: true, ...textChunk(text, 0, 1000)};
+    // A device shows the live text itself. A model gets a short excerpt.
+    if (text) result.partial_message = {role: "assistant", partial: true,
+      ...textChunk(text, 0, options.format === "json" ? Math.max(1000, remaining) : 1000)};
   }
   return finish(result);
 }
 
 module.exports = function inspection(pi, save) {
-  let phase = "idle", since = Date.now(), prompt, partial, compacting = false;
+  let phase = "idle", since = Date.now(), prompt, partial, compacting = false, usage;
   const tools = new Map();
   const setPhase = value => {
     if (phase !== value) { phase = value; since = Date.now(); }
@@ -370,5 +391,13 @@ module.exports = function inspection(pi, save) {
     },
     transcript: (ctx, options, busy) => readTranscript(ctx, options, partial, save, busy),
     compacting: () => compacting,
+    // Devices read this about each second, so the scan runs only after the session changes.
+    usage(ctx) {
+      const entries = ctx.sessionManager.getEntries?.();
+      if (!entries) return undefined;
+      const key = `${ctx.sessionManager.getLeafId?.()}:${entries.length}`;
+      if (usage?.key !== key) usage = {key, value: sessionUsage(entries)};
+      return usage.value;
+    },
   };
 };
