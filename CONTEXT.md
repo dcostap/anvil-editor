@@ -706,6 +706,10 @@ _Avoid_: control server, Project endpoint, MCP hub
 An agent that runs outside Anvil's Terminal Sessions, such as Antigravity's agent, and talks with the user and Anvil Agents through Anvil's MCP server. Anvil assigns each registered conversation a name, unique in its Project, and one thread of messages on the Project's Machine.
 _Avoid_: outside agent, remote agent, agy session
 
+**Conversation**:
+Anvil's own view of the Pi in a Terminal View, with its messages, a message box and Pi's status. It takes the place of the Terminal in the same Pane, and the user switches between the two.
+_Avoid_: chat view, Pi view
+
 **Project Chat**:
 The readable record of what the user and the agents of one Project said to each other, kept on the Project's Machine. It holds User Messages, Agent Output, Answers and Agent Messages, but no tool calls, tool output or thinking.
 _Avoid_: Project feed, chat feed, agent feed

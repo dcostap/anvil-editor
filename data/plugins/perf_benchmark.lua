@@ -1392,6 +1392,59 @@ local function scenario_is_ready()
     core.active_view:show_key({ id = "j" }, 4)
     return false
   end
+  if benchmark.scenario:find("^pi%-conversation") then
+    -- Pi's Conversation with fixed messages. "-working" shows a live answer and an attached file, "-commands" the
+    -- command list, and the other one an open run, a context that is nearly full, and a saved prompt that Tab completes. No scene has a Pi.
+    if benchmark.conversation_open then return true end
+    benchmark.conversation_open = true
+    config.transitions = false
+    local json = require "core.lsp.json"
+    local working = benchmark.scenario:find("working") ~= nil
+    local Conversation = require "plugins.pi_conversation.view"
+    local view = Conversation {terminal = function() end, project = function() return "" end,
+      client = function() return nil, "No Pi in this scene" end, cwd = function() return "D:\\Projects\\garden" end,
+      shown = function() return false end, open_terminal = function() end}
+    view.closed = true
+    require("core.panes").place(function() return view end, {placement = "new", focus = true, reason = "benchmark"})
+    local function call(name, arguments) return "\u{2192} " .. name .. " " .. json.encode(arguments) end
+    view:receive({instance = "scene", active_turn = working, next_before = nil,
+      context = {tokens = working and 86000 or 373000, window = 400000, percent = working and 21.5 or 93.2, auto = true,
+        usage = {input = 1200, output = 48000, cache_read = 9400000, cache_write = 310000, cost = 0, cache_hit = 96.4}},
+      partial_message = working and {text = "The parser keeps **one** state for both quotes, so `it's` never closes. I'll split them:\n\n1. Track the opening quote.\n2. Close only on the same one."} or nil,
+      messages = {
+        {id = "u1", role = "user", text = "Why does the parser hang on this file? Check `quotes.txt` too."},
+        {id = "a1", role = "assistant", text = "I'll reproduce it first.\n" .. call("bash", {command = "make test FILTER=parser"}) .. "\n"
+          .. call("read", {path = "D:\\Projects\\garden\\src\\parser.c"}), tool_call_ids = {"c1", "c2"}},
+        {id = "r1", role = "toolResult", tool_name = "bash", tool_call_id = "c1", is_error = true, duration_ms = 12400,
+          text = "parser: quotes.txt\n  expected 3 words, got 1\nFAIL 1 of 24"},
+        {id = "r2", role = "toolResult", tool_name = "read", tool_call_id = "c2", text = "int parse(void);", duration_ms = 30},
+        {id = "a2", role = "assistant", text = call("edit", {path = "src/parser.c", edits = {{oldText = "if (c == '\"') open = !open;",
+          newText = "if (c == quote) quote = 0;\nelse if (!quote) quote = c;"}}}), tool_call_ids = {"c3"}},
+        {id = "r3", role = "toolResult", tool_name = "edit", tool_call_id = "c3", text = "Edited src/parser.c", duration_ms = 20},
+        {id = "a3", role = "assistant", text = "Fixed. The parser used **one flag** for both quotes, so `it's` opened a string that never closed.\n\n```c\nif (c == quote) quote = 0;\nelse if (!quote) quote = c;\n```\n\nAll 24 tests pass."},
+        {id = "s1", role = "compaction_summary", tokens_before = 350000, text = "## Goal\nMake the parser accept each quote."},
+        {id = "u2", role = "user", text = "Add a test for nested quotes."},
+        {id = "a4", role = "assistant", text = call("bash", {command = "rg -n \"quotes\" tests/"}), tool_call_ids = {"c4"}},
+        {id = "r4", role = "toolResult", tool_name = "bash", tool_call_id = "c4", text = "tests/parser.c:88: quotes", duration_ms = 90},
+        {id = "a5", role = "assistant", text = call("edit", {path = "tests/parser.c"}), tool_call_ids = {"c5"}},
+      }})
+    view.loaded, view.model, view.thinking = true, {provider = "local", id = "claude-opus-5-6"}, "high"
+    view.git, view.git_next, view.commands = {branch = "master", files = 3, added = 48, removed = 12}, math.huge, {
+      {name = "mean", source = "prompt", text = "Get what I mean?"},
+      {name = "review", source = "prompt", description = "Review the changes of this branch"},
+      {name = "usage", source = "extension", description = "Show the usage of the account"}}
+    if benchmark.scenario:find("commands") then
+      view:on_text_input("/")
+    elseif working then
+      view.phase, view.phase_since = "writing", nil
+      view.attachments = {{name = "clipboard-20261229.png", path = "scene"}}
+    else
+      view.open["a1:call:1:run"], view.open["a2:call:1"] = true, true
+      view:on_text_input("Now the docs. Get w")
+      view:changed()
+    end
+    return false
+  end
   if benchmark.scenario == "external-agent-view" or benchmark.scenario == "project-chat" then
     -- An External Agent thread with fixed messages: a question with two lines, a Pi's question and its Markdown
     -- answer with a code block, a list and a long link that wraps, a late answer that quotes its question, a queued message, and a

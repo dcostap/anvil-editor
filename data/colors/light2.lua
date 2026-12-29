@@ -381,6 +381,8 @@ style.syntax["tag"] = p("doc_comment_tag")
 style.syntax["string.escape"] = p("invalid_string_escape")
 style.syntax["punctuation.delimiter"] = p("semicolon")
 style.syntax["punctuation.bracket"] = p("semicolon")
+style.syntax["diff.insert"] = style.diff_header_insert
+style.syntax["diff.delete"] = style.diff_header_delete
 
 -- Project path roles. These are assigned after the light semantic palette so
 -- aliases do not retain the dark theme's color tables during theme changes.

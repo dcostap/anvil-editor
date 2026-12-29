@@ -121,6 +121,7 @@ Read the relevant sections before changing a subsystem; do not load every refere
 | --- | --- |
 | Builds, packaging, releases, updates, icons, dependency patches | [Windows builds](docs/development/build-windows.md) |
 | Terminal startup, ConPTY, sharing, revival, Pi integration, agent control internals | [Terminal Sessions](docs/development/terminal.md) |
+| Pi's Conversation View | [Conversation](docs/development/conversation.md) |
 | Panes, Sidebar, Snooze, focus, launch, Window state, shell rendering | [Panes and Windows](docs/development/workspace.md) |
 | Fuzzy Searcher, cross-Project search, autocomplete, covered Panes | [Search](docs/development/search.md) |
 | Indentation, reload, storage, binary files, Markdown headings and images | [Text editing](docs/development/editing.md) |
