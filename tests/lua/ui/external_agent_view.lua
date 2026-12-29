@@ -458,6 +458,8 @@ test.describe("External Agent View on a Machine", function()
     local wide = font:get_width("one two three four five six seven")
     local first = external_agents.break_lines(font, words, wide)[1]
     test.equal(words:sub(first[1] + 1, first[2]):gsub("%s+$", ""), "one two three four five six seven")
+    local wide_character = "a\u{754c}b"
+    test.equal(external_agents.break_lines(font, wide_character, font:get_width("a\u{754c}") + 1)[1][2], 4)
     local long = string.rep("\u{00e9}", 40)
     for _, line in ipairs(texts(long)) do
       test.ok(utf8.len(line), "A line must hold whole UTF-8 characters")

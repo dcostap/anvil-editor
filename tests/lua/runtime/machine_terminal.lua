@@ -512,7 +512,7 @@ test.describe("Remote Terminal Session", function()
     local report = {instance = "phone-pi", receipts = json.array(), tasks = json.array(), capabilities = {transcript = true},
       model = {provider = "local", id = "fast"}, thinking = "off", models = {
         {provider = "local", id = "fast", name = "Fast", levels = {"off"}},
-        {provider = "local", id = "deep", name = "Deep", levels = {"off", "high"}}},
+        {provider = "local", id = "deep", name = "Deep", levels = {"off", "high"}, level = "high"}},
       commands = {{name = "compact", description = "Compact the session context"}, {name = "hello"}}, compact_with_model = true}
     post(report)
     local target = {project = context.project, terminal = context.id}

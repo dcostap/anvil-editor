@@ -20,7 +20,12 @@ local function fit(font, text, first, stop, width)
   while low < high do
     local mid = math.floor((low + high + 1) / 2)
     while mid > low and continuation(text, mid) do mid = mid - 1 end
-    if mid == low then break end
+    if mid == low then
+      -- The middle was inside the next character, so try the end of that one.
+      mid = low + 1
+      while continuation(text, mid) do mid = mid + 1 end
+      if mid > high then break end
+    end
     if font:get_width(text:sub(first + 1, mid)) <= width then low = mid else high = mid - 1 end
   end
   -- Spaces after the last word that fits stay on its line.

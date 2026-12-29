@@ -251,6 +251,9 @@ module.exports = function (pi) {
   // Project Chat messages that Anvil has not acknowledged. `request` is the message that the current run answers.
   const chat = [];
   let request;
+  // The messages from devices that wait in Pi's queue: {id, text}. And the rewind that Pi does now: {command, receipt}.
+  const queued = [];
+  let rewinding;
   let instance, agentName, usedMcp, footerLabel;
   const moveKey = Symbol.for("pi.sessionMove");
   // Keep the branch's retry history separate from the small amount of work in each exchange.
@@ -259,13 +262,14 @@ module.exports = function (pi) {
   const reports = new Map();
   // The models that /model offers: the scoped models, or else every model with credentials.
   const choices = () => ctx.scopedModels?.length ? ctx.scopedModels.map(scoped => scoped.model) : ctx.modelRegistry?.getAvailable?.() || [];
-  // The thinking level that `model` starts with, in the order that Pi uses: its scope, its own setting, the default.
-  function startLevel(model) {
-    const settings = pi.getSettings?.() || {}, levels = levelsOf(model);
+  // The thinking level that `model` starts with, in the order that Pi uses: its scope, its own setting, the default. A
+  // model without that level gets the next higher one that it has, or else its highest.
+  function startLevel(model, settings) {
+    const levels = levelsOf(model);
     const scoped = ctx.scopedModels?.find(item => item.model.provider === model.provider && item.model.id === model.id);
     const wanted = LEVELS.indexOf(scoped?.thinkingLevel ?? settings.modelThinkingLevels?.[`${model.provider}/${model.id}`]
       ?? settings.defaultThinkingLevel ?? "medium");
-    return levels.findLast(level => LEVELS.indexOf(level) <= wanted) ?? levels[0];
+    return levels.find(level => LEVELS.indexOf(level) >= wanted) ?? levels.at(-1);
   }
   // The models and the commands that the phone offers, as JSON text. They go to the Machine when they change.
   let lists, listsTime = 0;
@@ -274,8 +278,9 @@ module.exports = function (pi) {
       listsTime = Date.now();
       const commands = [{name: "compact", description: "Compact the session context"},
         ...(pi.getCommands?.() || []).filter(command => REMOTE_SOURCES.has(command.source))];
+      const settings = pi.getSettings?.() || {};
       lists = {models: JSON.stringify(choices().slice(0, 256).map(model => ({provider: model.provider, id: model.id,
-        name: model.name || model.id, levels: levelsOf(model), level: startLevel(model)}))),
+        name: model.name || model.id, levels: levelsOf(model), level: startLevel(model, settings)}))),
         commands: JSON.stringify(commands.slice(0, 256).map(({name, description}) =>
           ({name, ...(description ? {description: String(description).slice(0, 1024)} : {})})))};
     }
@@ -417,13 +422,14 @@ module.exports = function (pi) {
     ctx.ui?.setFooterLabel?.(name);
   }
 
-  function reportReceipt({endpoint, canReply, sender, ...value}) {
+  function reportReceipt({endpoint, canReply, sender, brief, ...value}) {
     for (const [file, outbox] of outboxes) {
       if (!endpoint || endpoint === file) outbox.set(value.id, value);
     }
   }
 
   function saveReceipt(receipt) {
+    if (receipt.brief) return reportReceipt(receipt);
     pi.appendEntry(ENTRY, {kind: "receipt", value: {...receipt}});
     if (receipt.status === "awaiting_reply") awaiting.add(receipt);
     else awaiting.delete(receipt);
@@ -458,7 +464,7 @@ module.exports = function (pi) {
   // Pi can still be busy without a live run inside session_compact, or while another extension compacts. A user
   // message that starts a turn first runs Pi's input handlers and auth check, and Pi looks idle meanwhile. Until its
   // run starts, a later message would start a run of its own instead of steering it.
-  const blocked = () => compacting() || (!ctx.isIdle() && "signal" in ctx && !ctx.signal)
+  const blocked = () => Boolean(rewinding) || compacting() || (!ctx.isIdle() && "signal" in ctx && !ctx.signal)
     || ctx.isIdle() && Date.now() - starting < START_WAIT;
 
   // Pi queues typed input during compaction, but rejects extension prompts. A device needs a receipt now, not
@@ -515,9 +521,11 @@ module.exports = function (pi) {
     const editor = find(tui);
     if (!editor) throw new Error("Take the queued messages back in Pi's Terminal");
     const held = deferred.filter(item => item.command.action === "human");
-    const before = ctx.ui.getEditorText();
+    // A queued message can have only images, which Pi drops here. It leaves the text of the editor as it is.
+    const before = ctx.ui.getEditorText(), waited = ctx.hasPendingMessages?.();
     editor.actionHandlers.get(DEQUEUE)();
-    if (!held.length && ctx.ui.getEditorText() === before) throw new Error("No message waits for Pi");
+    queued.length = 0;
+    if (!held.length && !waited && ctx.ui.getEditorText() === before) throw new Error("No message waits for Pi");
     if (!held.length) return;
     for (const item of held) deferred.splice(deferred.indexOf(item), 1);
     ctx.ui.setEditorText([...held.map(item => item.command.text), ctx.ui.getEditorText()].filter(text => text.trim()).join("\n\n"));
@@ -525,13 +533,15 @@ module.exports = function (pi) {
 
   // Anvil's Conversation and Pi's editor share one draft. `base` is the draft that both had before the user changed it
   // in Anvil. What Pi's editor got since then stays: messages from the queue go before the draft, and typed text after it.
-  let lastDraft;
+  // Pi's editor changes these characters in the text that it gets.
+  const inEditor = text => text.replace(/\r\n?/g, "\n").replace(/\t/g, "    ");
   function setDraft({text, base}) {
+    [text, base] = [text, base].map(inEditor);
     const current = ctx.ui.getEditorText();
-    if (current !== base) {
+    if (current !== base && current !== text) {
       if (!base) text = [current, text].filter(part => part.trim()).join("\n\n");
+      else if (current.endsWith("\n\n" + base)) text = current.slice(0, -base.length) + text;
       else if (current.startsWith(base)) text += current.slice(base.length);
-      else if (current.endsWith(base)) text = current.slice(0, -base.length) + text;
       else throw new Error("The draft changed in Pi's Terminal");
     }
     if (text !== current) ctx.ui.setEditorText(text);
@@ -545,17 +555,19 @@ module.exports = function (pi) {
     const previous = receipts.get(command.id);
     const again = command.action === "wakeup" && previous?.status === "failed" && command.attempt > (previous.attempt ?? -1);
     if (previous && !again) {
-      reportReceipt(previous); // A retry after reload needs its answer, not another delivery.
+      // A retry after reload needs its answer, not another delivery. A rewind answers when Pi went back.
+      if (previous !== rewinding?.receipt) reportReceipt(previous);
       return;
     }
-    const receipt = { id: command.id, status: "accepted", endpoint };
+    // A draft changes with each pause in the typing, so its receipt lasts only until the Machine has it.
+    const receipt = { id: command.id, status: "accepted", endpoint, brief: command.action === "draft" || undefined };
     receipts.set(command.id, receipt);
     const from = command.sender;
     if (from && !from.external && from.terminal && from.name) names.set(from.terminal, clean(from.name));
     dispatch(command, receipt);
   }
 
-  function dispatch(command, receipt, queued = false) {
+  function dispatch(command, receipt, deferredBefore = false) {
     const {endpoint} = receipt;
     try {
       if (command.action === "wakeup") {
@@ -571,7 +583,7 @@ module.exports = function (pi) {
         saveReceipt(receipt);
         ctx.abort();
       } else if (command.action === "human") {
-        if (!queued) {
+        if (!deferredBefore) {
           if (command.instance !== instance || endpoint !== hostDiscovery) throw new Error("Conversation changed");
           if (typeof command.text !== "string" || !command.text.trim() || Buffer.byteLength(command.text) > 32768) throw new Error("Invalid reply");
           saveReceipt(receipt);
@@ -584,7 +596,8 @@ module.exports = function (pi) {
         // Anvil's Conversation shows the path of a pasted image in its text, as Pi's editor does. Its messages keep it.
         const content = command.literal ? command.text : withPastedImages(context + command.text, ctx.model, pastes);
         pi.sendUserMessage(content, {deliverAs: command.queue ? "followUp" : "steer"});
-        request = command.id; // Project Chat posted this message itself.
+        // Project Chat posted this message itself. A queued one gets the answers after Pi reads it.
+        if (command.queue && steering) queued.push({id: command.id, text: textOf(content)}); else request = command.id;
         // A typed steer ends a tool's wait through Pi's input event. This message does not fire it.
         if (steering && !command.queue) pi.events.emit("anvil:agent-steer", undefined);
       } else if (command.action === "dequeue") {
@@ -595,10 +608,7 @@ module.exports = function (pi) {
         if (command.instance !== instance || endpoint !== hostDiscovery) throw new Error("Conversation changed");
         if (typeof command.text !== "string" || typeof command.base !== "string") throw new Error("Invalid draft");
         setDraft(command);
-        // A draft changes with each pause in the typing, so the conversation does not keep these receipts.
-        receipts.delete(lastDraft);
-        lastDraft = receipt.id;
-        reportReceipt(receipt);
+        saveReceipt(receipt);
       } else if (command.action === "compact") {
         if (command.instance !== instance || endpoint !== hostDiscovery) throw new Error("Conversation changed");
         if (command.model !== undefined && (typeof command.model !== "string" || typeof command.provider !== "string")) {
@@ -627,16 +637,18 @@ module.exports = function (pi) {
         }
         if (role === "assistant" && !ctx.sessionManager.appendMessage) throw new Error("This Pi cannot change its answers");
         if (compacting()) throw new Error("Wait for the compaction to finish");
+        if (rewinding) throw new Error("Pi already goes back to a message");
         if (command.text !== undefined && (typeof command.text !== "string" || !command.text.trim())) throw new Error("Invalid message");
-        saveReceipt(receipt);
-        instead = command.text === undefined ? undefined : {text: command.text, part: command.part};
+        // Pi accepts it when it went back, so a device keeps the new text until then.
+        receipt.status = "pending";
+        rewinding = {command, receipt};
         if (!ctx.isIdle()) ctx.abort();
         pi.sendUserMessage(`/${REWIND} ${command.entry}`, {expandPromptTemplates: true});
       } else if (command.action === "send" || command.action === "reply") {
         if (typeof command.text !== "string" || !command.text.trim() || command.text.length > 32768) {
           throw new Error("Invalid task text");
         }
-        if (!queued && defer(command, receipt)) return;
+        if (!deferredBefore && defer(command, receipt)) return;
         receipt.status = "accepted";
         const isReply = command.action === "reply", startsTurn = ctx.isIdle();
         if (!isReply && startsTurn) {
@@ -675,8 +687,6 @@ module.exports = function (pi) {
     }
   }
 
-  // The text that takes the place of the message on the next rewind, or undefined to only go back.
-  let instead;
   // Adds a copy of Pi's `answer` with another `text`, on a branch of its own. `part` counts the texts of the answer, which
   // its tool calls divide. The calls go, because their results stay on the old branch, and so does the thinking that led
   // to the old text. Returns the ID of the new entry.
@@ -688,31 +698,47 @@ module.exports = function (pi) {
     }
     const before = texts.filter(value => value.trim()).slice(0, part || 0);
     const session = ctx.sessionManager, leaf = session.getLeafId();
-    const usage = answer.message.usage;
     session.branch(answer.parentId);
-    const id = session.appendMessage({...answer.message, content: [...before, text].map(value => ({type: "text", text: value})),
-      stopReason: "stop", errorMessage: undefined, timestamp: Date.now(),
-      ...(usage ? {usage: {...usage, cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0}}} : {})});
-    // Pi's own navigation then moves to the new entry, so that its model gets the changed history.
-    session.branch(leaf);
-    return id;
+    try {
+      // The old answer keeps its usage, so the session counts it once.
+      return session.appendMessage({...answer.message, content: [...before, text].map(value => ({type: "text", text: value})),
+        stopReason: "stop", errorMessage: undefined, timestamp: Date.now(),
+        usage: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+          cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0}}});
+    } finally {
+      // Pi's own navigation then moves to the new entry, so that its model gets the changed history.
+      session.branch(leaf);
+    }
   }
   pi.registerCommand?.(REWIND, {description: "Go back to before a message, by its entry ID",
     async handler(entry, command) {
-      const change = instead;
-      instead = undefined;
-      await command.waitForIdle();
-      const old = ctx.sessionManager.getEntry(entry.trim()), {role, content} = old.message;
-      const answer = change && role === "assistant";
-      // Pi puts the message in its own editor. The user edits it in Anvil, so the editor keeps its text.
-      const draft = command.ui.getEditorText();
-      const moved = await command.navigateTree(answer ? changeAnswer(old, change) : entry.trim(), {summarize: false});
-      if (command.ui.getEditorText() !== draft) command.ui.setEditorText(draft);
-      if (!change || moved?.cancelled) return;
-      const text = answer ? "Continue" : change.text;
-      // The new message keeps the images of the old one.
-      const images = !answer && Array.isArray(content) ? content.filter(block => block.type === "image") : [];
-      pi.sendUserMessage(images.length ? [{type: "text", text}, ...images] : text, {deliverAs: "steer"});
+      const job = rewinding;
+      if (!job || job.command.entry !== entry.trim()) return;
+      const {command: change, receipt} = job, again = change.text !== undefined;
+      try {
+        await command.waitForIdle();
+        const old = ctx.sessionManager.getEntry(change.entry), {role, content} = old.message;
+        const answer = role === "assistant", empty = !command.ui.getEditorText().trim();
+        const moved = await command.navigateTree(answer ? changeAnswer(old, change) : change.entry, {summarize: false});
+        if (moved?.cancelled) throw new Error("An extension of Pi stopped it");
+        // Pi puts the message in its editor when that is empty. The user edits it in Anvil.
+        const oldText = typeof content === "string" ? content : content.map(block => block.text || "").join("");
+        if (empty && !answer && command.ui.getEditorText() === inEditor(oldText)) command.ui.setEditorText("");
+        receipt.status = "accepted";
+        saveReceipt(receipt);
+        if (!again) return;
+        const text = answer ? "Continue" : change.text;
+        // The new message keeps the images of the old one.
+        const images = !answer && Array.isArray(content) ? content.filter(block => block.type === "image") : [];
+        starting = Date.now();
+        pi.sendUserMessage(images.length ? [{type: "text", text}, ...images] : text, {deliverAs: "steer"});
+      } catch (error) {
+        if (receipt.status === "accepted") throw error;
+        receipt.status = "failed";
+        receipt.error = String(error.message || error).slice(0, 512);
+        // The entry of the receipt also makes the old branch the last one in the file, where Pi opens it again.
+        saveReceipt(receipt);
+      } finally { if (rewinding === job) rewinding = undefined; }
     }});
 
   pi.registerTool({name: "anvil_reply", label: "Reply to Anvil request",
@@ -809,7 +835,7 @@ module.exports = function (pi) {
           receipts: batch, tasks: [...currentTasks.values()].filter(t => report.tasks.get(t.id) !== t),
           models: sent.models ? JSON.parse(phone.models) : undefined,
           commands: sent.commands ? JSON.parse(phone.commands) : undefined,
-          compact_with_model: file === hostDiscovery ? compactsWithModel() : undefined }),
+          shares_draft: true, compact_with_model: file === hostDiscovery ? compactsWithModel() : undefined }),
         signal: controller.signal });
       if (!response.ok) throw new Error("Anvil connection unavailable");
       const data = await response.json();
@@ -818,7 +844,10 @@ module.exports = function (pi) {
       for (const [key, text] of changes) reported.set(key, text);
       report.tasks = currentTasks;
       // An explicit reply can replace the sent snapshot while the server holds this request.
-      for (const r of batch) if (outbox.get(r.id) === r) outbox.delete(r.id);
+      for (const r of batch) {
+        if (outbox.get(r.id) === r) outbox.delete(r.id);
+        if (receipts.get(r.id)?.brief) receipts.delete(r.id);
+      }
       let answered = Infinity;
       if (!stopped) {
         if (typeof data.name === "string") {
@@ -896,7 +925,7 @@ module.exports = function (pi) {
     agentName = undefined;
     usedMcp = typeof ctx.ui?.setFooterLabel === "function" && ctx.sessionManager.getEntries().some(entry =>
       entry.type === "custom" && entry.customType === MCP_USED && entry.data === ctx.sessionManager.getSessionId());
-    chat.length = 0; request = null;
+    chat.length = queued.length = 0; request = null; rewinding = undefined;
     receipts.clear(); wakeups.clear(); awaiting.clear(); tasks.clear(); reports.clear(); active = null; lastMessage = null;
     for (const outbox of outboxes.values()) outbox.clear();
     listsTime = 0; compactionError = undefined;
@@ -949,6 +978,10 @@ module.exports = function (pi) {
       request = event.message.details?.requestId;
       post({kind: "user", text: textOf(event.message.content), request});
     }
+    if (event.message.role === "user") {
+      const at = queued.findIndex(item => item.text === textOf(event.message.content));
+      if (at >= 0) request = queued.splice(at, 1)[0].id;
+    }
     if (event.message.role !== "assistant") return;
     lastMessage = event.message;
     // Text before tool calls is output on the way. The text that ends a turn is an answer.
@@ -957,6 +990,7 @@ module.exports = function (pi) {
   });
   pi.on("agent_settled", event => {
     request = null;
+    queued.length = 0;
     outcome = event.aborted ? undefined : lastMessage?.stopReason === "error" ? "error" : "done";
     for (const r of awaiting) {
       r.status = "accepted";

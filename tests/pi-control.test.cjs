@@ -1049,7 +1049,7 @@ test("Pi gives Anvil's Conversation its commands, usage and live text, and goes 
   const old = process.env.ANVIL_TERMINAL_AGENT_REPORT;
   process.env.ANVIL_TERMINAL_AGENT_REPORT = path.join(dir, "terminal-sessions", "talk.agent");
   const handlers = new Map(), registered = new Map(), replies = new Map(), steps = [];
-  let commands = [], requests = [], latest, idle = true, editor = "half a draft";
+  let commands = [], requests = [], latest, idle = true, editor = "half a draft", refuse;
   const usage = (input, output, cacheRead, cacheWrite, cost) => ({input, output, cacheRead, cacheWrite, cost: {total: cost}});
   const message = (id, message, parentId = null) => ({id, parentId, type: "message", timestamp: "2026-01-01T00:00:00.000Z", message});
   const branch = [message("ask", {role: "user", content: [{type: "text", text: "Fix it"}, {type: "image", data: "aW1n", mimeType: "image/png"}]}),
@@ -1084,7 +1084,12 @@ test("Pi gives Anvil's Conversation its commands, usage and live text, and goes 
       const [, name, args] = /^\/(\S+) (.*)$/.exec(text);
       assert.equal(options.expandPromptTemplates, true);
       await registered.get(name).handler(args, {...ctx, async waitForIdle() { steps.push("wait"); },
-        async navigateTree(id) { steps.push(id); editor = "Fix it"; return {cancelled: false}; }});
+        async navigateTree(id) {
+          steps.push(id);
+          if (refuse) throw new Error(refuse);
+          if (id === "ask" && !editor.trim()) editor = "Fix it"; // Pi fills only an empty editor.
+          return {cancelled: false};
+        }});
     }};
   const server = http.createServer(async (req, res) => {
     let body = "";
@@ -1151,6 +1156,13 @@ test("Pi gives Anvil's Conversation its commands, usage and live text, and goes 
     assert.equal(await drafted("draft-4", "A draft, and more", "B"), "accepted");
     assert.equal(editor, "From the queue\n\nB");
     assert.equal(await drafted("draft-3", "something else", "lost"), "failed");
+    // A draft that Pi already took does not double.
+    editor = "again";
+    assert.equal(await drafted("draft-5", "", "again"), "accepted");
+    assert.equal(editor, "again");
+    editor = "a    b"; // Pi's editor has no tabs.
+    assert.equal(await drafted("draft-6", "a\tb", "a\tb\r\nc"), "accepted");
+    assert.equal(editor, "a    b\nc");
     editor = "half a draft";
 
     // A message steers Pi or waits for its end, and both come back. Pi's own draft stays.
@@ -1180,7 +1192,20 @@ test("Pi gives Anvil's Conversation its commands, usage and live text, and goes 
     commands = [{id: "back", action: "rewind", instance: latest.instance, entry: "ask"}];
     assert.equal((await receipt("back")).status, "accepted");
     assert.deepEqual(steps, ["abort", "wait", "ask"]);
-    await until(() => editor === "half a draft");
+    assert.equal(editor, "half a draft");
+    editor = "";
+    commands = [{id: "back-2", action: "rewind", instance: latest.instance, entry: "ask"}];
+    assert.equal((await receipt("back-2")).status, "accepted");
+    assert.equal(editor, "", "The message goes to Anvil, not to Pi's editor");
+    editor = "half a draft";
+    steps.splice(3, 2);
+    // When Pi does not go back, the new text does not go to the old branch, and the device keeps it.
+    refuse = "Wait for the current response";
+    commands = [{id: "refused", action: "rewind", instance: latest.instance, entry: "ask", text: "Fix the tests"}];
+    assert.deepEqual(((r) => [r.status, r.error])(await receipt("refused")), ["failed", refuse]);
+    assert.equal(queue.length, 0);
+    refuse = undefined;
+    steps.splice(3, 2);
     commands = [{id: "instead", action: "rewind", instance: latest.instance, entry: "ask", text: "Fix the tests"}];
     assert.equal((await receipt("instead")).status, "accepted");
     await until(() => queue.length === 1);
@@ -1189,7 +1214,9 @@ test("Pi gives Anvil's Conversation its commands, usage and live text, and goes 
     assert.equal((await receipt("answer")).status, "accepted");
     await until(() => queue.length === 1);
     assert.equal(queue.pop(), "Continue");
-    assert.deepEqual(entries.pop().message.content, [{type: "text", text: "Not done"}]);
+    const changed = entries.pop().message;
+    assert.deepEqual(changed.content, [{type: "text", text: "Not done"}]);
+    assert.deepEqual([changed.usage.input, changed.usage.cost.total], [0, 0], "The session counts the old answer once");
     assert.deepEqual(steps.splice(5), ["wait", "branch ask", "branch answer", "changed"]);
     commands = [{id: "gone", action: "rewind", instance: latest.instance, entry: "missing"},
       {id: "reply", action: "rewind", instance: latest.instance, entry: "answer"},

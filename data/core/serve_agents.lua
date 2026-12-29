@@ -8,6 +8,8 @@ local json = require "core.lsp.json"
 local net = require "net"
 local agents = require "core.machine_agents"
 local M = {}
+-- An open Pi keeps its old extension until it reloads.
+local RELOAD = "Reload Pi to use this here"
 
 -- Writes a credential file, so a reader never sees half of it.
 local function publish(path, value)
@@ -98,6 +100,8 @@ function M.new(server, live_record, open_ids, saved_session, wakeup_terminal)
     assert(record and item and common.path_equals(record.project_path, project)
       and common.path_equals(item.control.project, project), "The original Pi conversation is not connected")
     local control = item.control
+    local peer = control.peers[target.terminal]
+    assert(not options.queue or peer and peer.shares_draft, RELOAD)
     control:queue_agent_command(target, {action = "human", id = request, instance = target.instance,
       text = text, answer_time = answer_time, queue = options.queue, literal = options.literal})
     pending[request] = {terminal = target.terminal, instance = target.instance, finish = finish,
@@ -462,12 +466,17 @@ function M.new(server, live_record, open_ids, saved_session, wakeup_terminal)
   local function pi_command(client, id, params, command, late)
     local peer, control, message = conversation(client, params)
     if not peer then return server.fail(client, id, control, message) end
+    -- An older extension of Pi would go back without the new text.
+    if (command.action == "draft" or command.action == "dequeue" or command.text) and not peer.shares_draft then
+      return server.fail(client, id, "not_supported", RELOAD)
+    end
     local request = net.random_token()
     command.id, command.instance = request, params.instance
     local ok, err = pcall(control.queue_agent_command, control, params, command)
     if not ok then return server.fail(client, id, "failed", tostring(err)) end
     pending[request] = {terminal = params.terminal, instance = params.instance, control = control,
-      deadline = system.get_time() + 10, late = late, finish = function(accepted, why)
+      -- Pi first stops its work to go back.
+      deadline = system.get_time() + (command.action == "rewind" and 30 or 10), late = late, finish = function(accepted, why)
         -- A draft changes often. Its receipt has no more use.
         local peer = command.action == "draft" and control.peers[params.terminal]
         if peer then peer.receipts[request] = nil end

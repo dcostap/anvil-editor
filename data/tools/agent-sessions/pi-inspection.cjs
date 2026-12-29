@@ -345,11 +345,14 @@ module.exports = function inspection(pi, save) {
   let phase = "idle", since = Date.now(), turnSince, prompt, partial, compacting = false, usage;
   const tools = new Map();
   const setPhase = value => {
-    if (phase !== value) { phase = value; since = Date.now(); }
+    if (phase === value) return;
+    since = Date.now();
+    if (phase === "idle") turnSince = since;
+    phase = value;
   };
   const resume = ctx => setPhase(tools.size ? "running_tools" : compacting ? "compacting" : ctx.isIdle() ? "idle" : "waiting_model");
   pi.on("session_start", () => { tools.clear(); prompt = partial = undefined; compacting = false; setPhase("idle"); });
-  pi.on("agent_start", () => { turnSince = Date.now(); setPhase("waiting_model"); });
+  pi.on("agent_start", () => setPhase("waiting_model"));
   pi.on("turn_start", () => { partial = undefined; if (!prompt) setPhase(tools.size ? "running_tools" : "waiting_model"); });
   pi.on("message_update", event => {
     partial = event.message;

@@ -565,10 +565,11 @@ local activity_schema = object({
   prompt = object({kind = string_schema(), title = {type = "string", maxLength = 2048}}, {"kind"}),
 }, {"phase", "since", "tool_count", "tools", "tools_truncated"})
 
--- The models that Pi's /model offers, each with the thinking levels that it supports.
+-- The models that Pi's /model offers, each with the thinking levels that it supports, and the one that it starts with.
+local thinking_level = choice("off", "minimal", "low", "medium", "high", "xhigh", "max")
 local models_schema = {type = "array", maxItems = 256, items = object({provider = string_schema(), id = string_schema(),
-  name = string_schema(), levels = {type = "array", maxItems = 7,
-    items = choice("off", "minimal", "low", "medium", "high", "xhigh", "max")}}, {"provider", "id", "name", "levels"})}
+  name = string_schema(), levels = {type = "array", maxItems = 7, items = thinking_level},
+  level = thinking_level}, {"provider", "id", "name", "levels"})}
 -- The slash commands that Pi runs for the phone.
 local commands_schema = {type = "array", maxItems = 256, items = object({name = string_schema(),
   description = {type = "string", maxLength = 1024}}, {"name"})}
@@ -602,6 +603,8 @@ function M:exchange(terminal, report)
   -- Pi sends its models only when they change.
   if report.models ~= nil then peer.models = report.models end
   if report.commands ~= nil then peer.slash_commands = report.commands end
+  -- True when Pi shares its draft and its queue, and replaces messages.
+  peer.shares_draft = report.shares_draft == true
   -- True when a Pi extension compacts with a chosen model.
   peer.compact_with_model = report.compact_with_model == true
   -- False until Pi has registered Anvil's MCP server. A Pi before this report does not send it.
