@@ -286,5 +286,6 @@ def check(exe, root):
     assert not (private / 'server.json').exists()
 
 
-with tempfile.TemporaryDirectory() as directory:
-    check(Path(sys.argv[1]).resolve(), Path(directory))
+if __name__ == '__main__':
+    with tempfile.TemporaryDirectory() as directory:
+        check(Path(sys.argv[1]).resolve(), Path(directory))

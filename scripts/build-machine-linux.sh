@@ -17,8 +17,8 @@ meson subprojects download ghostty
 build="$work/build"
 meson setup "$build" --prefix=/usr --buildtype=release -Dmachine_only=true \
   -Duse_system_lua=true -Dghostty_prefix="$work/vt"
+version=$(meson introspect "$build" --projectinfo | python3 -c 'import json, sys; print(json.load(sys.stdin)["version"])')
 if [[ -n ${RELEASE_TAG:-} ]]; then
-  version=$(meson introspect "$build" --projectinfo | python3 -c 'import json, sys; print(json.load(sys.stdin)["version"])')
   if [[ $RELEASE_TAG != "v$version" ]]; then
     echo "Release tag $RELEASE_TAG does not match Machine version $version." >&2
     exit 1
@@ -37,6 +37,18 @@ tar -czf "$work/$archive" -C "$work/stage/usr" \
 mkdir "$work/unpacked"
 tar -xzf "$work/$archive" -C "$work/unpacked"
 python3 tests/fixtures/linux_machine.py "$work/unpacked/bin/anvil"
+# Keep the headless archive independent of the desktop and its GTK dependencies.
+package=anvil-linux-amd64.deb
+mkdir -p "$work/desktop/DEBIAN"
+mv "$work/unpacked" "$work/desktop/usr"
+install -Dm755 scripts/anvil-share.py "$work/desktop/usr/bin/anvil-share"
+install -Dm644 resources/anvil-sharing.desktop "$work/desktop/usr/share/applications/io.github.dcostap.Anvil.desktop"
+install -Dm644 resources/icons/logo.png "$work/desktop/usr/share/icons/hicolor/1024x1024/apps/anvil.png"
+sed "s/@VERSION@/$version/" resources/linux/machine-control.in > "$work/desktop/DEBIAN/control"
+dpkg-deb --root-owner-group --build "$work/desktop" "$work/$package"
+dpkg-deb -x "$work/$package" "$work/installed"
+GDK_BACKEND=x11 xvfb-run -a /usr/bin/python3 -B tests/fixtures/linux_sharing.py "$work/installed/usr/bin/anvil-share"
 mkdir -p dist
+mv "$work/$package" "dist/$package"
 mv "$work/$archive" "dist/$archive"
 echo "Linux Machine is ready: dist/$archive"

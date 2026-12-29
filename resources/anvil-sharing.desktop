@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Anvil
+Comment=Share Projects and Terminals on Tailscale
+Exec=/usr/bin/anvil-share
+Icon=anvil
+Terminal=false
+Categories=Development;Network;
+StartupNotify=true

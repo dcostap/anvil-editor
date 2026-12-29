@@ -107,7 +107,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake meson ninja-build pkg-config liblua5.4-dev libpcre2-dev libuchardet-dev ripgrep
+          sudo apt-get install -y build-essential cmake meson ninja-build pkg-config liblua5.4-dev libpcre2-dev libuchardet-dev ripgrep python3-gi gir1.2-gtk-3.0 xvfb xauth
 
       - uses: actions/setup-node@v4
         with:
@@ -124,7 +124,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: linux-machine
-          path: dist/anvil-machine-linux-x86_64.tar.gz
+          path: |
+            dist/anvil-machine-linux-x86_64.tar.gz
+            dist/anvil-linux-amd64.deb
           if-no-files-found: error
 
   publish:
@@ -139,11 +141,12 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: Check all three assets before publishing
+      - name: Check all four assets before publishing
         run: |
           test -s dist/anvil.exe
           test -s dist/anvil-companion.apk
           test -s dist/anvil-machine-linux-x86_64.tar.gz
+          test -s dist/anvil-linux-amd64.deb
 
       - name: Add binaries to release
         uses: softprops/action-gh-release@v2.2.2
@@ -154,4 +157,5 @@ jobs:
             dist/anvil.exe
             dist/anvil-companion.apk
             dist/anvil-machine-linux-x86_64.tar.gz
+            dist/anvil-linux-amd64.deb
           generate_release_notes: true

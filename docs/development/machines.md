@@ -4,6 +4,16 @@ See [Machines](../machines.md) for the design and remaining work. These notes de
 
 ## Machine server
 
+### Linux desktop on Tailscale
+
+Install `anvil-linux-amd64.deb` on Ubuntu 24.04 x86-64. With both computers signed into the same tailnet, launch **Anvil** from Applications. No Pi, Node, Tailscale Serve, login service or elevated runtime permissions are needed. Do not run a separate `anvil serve` or Tailscale forward on the same port.
+
+Click **Pair a Device** for a one-time Full control code. On Windows choose **Machines → Pair a Machine**, select the Linux peer (or type the address shown), and enter the six digits. Only give the code to a trusted device: Full control can run any command as the Linux user. The Linux window distinguishes connected devices from saved pairings. **Revoke** removes a pairing and closes its connections. **Stop Sharing** or closing the window ends the server, not the pairing or detached shells. Reopen Anvil to allow access again. This is not a sandbox: ending sharing does not undo changes or stop programs already started on Linux.
+
+Use **Browse Projects** on Windows. Select a Project or enter an absolute Linux folder path. If it is missing, choose **Create Folder and Open**. Opened Projects stay in the Windows Sidebar. Terminals run on Linux. In a Full control Linux Project, **New Pi** runs on Windows with the user's own tools and logins; Remote Tools work on Linux through the pairing. The phone's `pi.new` still launches on Linux and requires Linux Pi.
+
+`scripts/anvil-share.py` is a GTK 3 window. It takes the running peer's Tailscale IPv4 address from `tailscale status --json` and starts the server with `--owner`, `--port 7690` and `--share-address <ip>`. The TLS listener binds to that IP only, ignores saved LAN sharing and never changes it. Loopback remains available for `anvil machine` commands. The server refuses to share if the address or port is unavailable. Tailnet ACLs and host firewall rules must permit TCP 7690. The package check runs `tests/fixtures/linux_sharing.py` on a private X display using a second loopback address, not the real tailnet.
+
 ### Linux without a desktop
 
 Use the Linux-only target for `anvil serve` and `anvil machine`. It uses the same Machine protocol, authentication, TLS implementation, Lua services, and worker threads as the desktop. It does not initialize video or require a display. The default build still targets the editor.
@@ -20,7 +30,7 @@ tar -xzf anvil-machine-linux-x86_64.tar.gz -C "$HOME/.local"
 
 #### Build from source
 
-The host launcher needs glibc 2.34 or later for `posix_spawn_file_actions_addclosefrom_np`. On Ubuntu 24.04, install `build-essential`, `cmake`, `curl`, `git`, `meson`, `ninja-build`, `pkg-config`, `liblua5.4-dev`, `libpcre2-dev`, `libuchardet-dev`, `xz-utils`, and `ripgrep`. From the checkout, `bash scripts/build-machine-linux.sh` fetches the pinned Zig toolchain, builds the server and tests the archive before putting it in `dist/`. The release job sets `ANVIL_TEST_PI=1` with Node 24 and Pi on `PATH`.
+The host launcher needs glibc 2.34 or later for `posix_spawn_file_actions_addclosefrom_np`. On Ubuntu 24.04, install `build-essential`, `cmake`, `curl`, `git`, `meson`, `ninja-build`, `pkg-config`, `liblua5.4-dev`, `libpcre2-dev`, `libuchardet-dev`, `xz-utils`, `ripgrep`, `python3-gi`, `gir1.2-gtk-3.0`, `xvfb` and `xauth`. From the checkout, `bash scripts/build-machine-linux.sh` fetches the pinned Zig toolchain, builds the server and tests the archive and desktop package before putting them in `dist/`. The release job sets `ANVIL_TEST_PI=1` with Node 24 and Pi on `PATH`.
 
 For an incremental development build, use Zig 0.17.0 for the patched Ghostty subproject and separate Linux build directories. Keep credentials and session state on the Linux filesystem, not a Windows mount.
 
@@ -98,7 +108,7 @@ For startup at boot and operation after logout, enable lingering for the Linux a
 
 `linux-machine` pairs temporary devices, exercises file permissions and reconnects to a live Bash. Set `ANVIL_TEST_PI=1` with `node` and `pi` on `PATH` to also start a real Pi, restart the server, authenticate the saved device and check the same conversation and transcript. It uses a temporary home without credentials. Test the installed package and a temporary systemd unit with `ANVIL_TEST_PI=1 python3 tests/fixtures/linux_machine.py "$HOME/.local/bin/anvil" --systemd`.
 
-To run the Windows client against an installed build in WSL Ubuntu, set `ANVIL_TEST_WSL_MACHINE` to the Linux executable and `ANVIL_TEST_WSL_TOOLS` to the Linux folder containing `pi` and `node`. In Git Bash export `MSYS2_ENV_CONV_EXCL='ANVIL_TEST_WSL_MACHINE;ANVIL_TEST_WSL_TOOLS'` and run `runtime/machine_linux.lua`. This opens case-distinct Buffers, expands and edits a nested File Tree, runs commands through the native Terminal, replaces the server process group, checks the restored screen and shell state, and starts and closes Pi.
+To run the Windows client against an installed build in WSL Ubuntu, set `ANVIL_TEST_WSL_MACHINE` to the Linux executable, `ANVIL_TEST_WSL_TOOLS` to the Linux folder containing `pi` and `node`, and `ANVIL_TEST_NODE` to the Windows node executable. In Git Bash export `MSYS2_ENV_CONV_EXCL='ANVIL_TEST_WSL_MACHINE;ANVIL_TEST_WSL_TOOLS'` and run `runtime/machine_linux.lua`. If WSL does not forward loopback, set `ANVIL_TEST_WSL_ADDRESS` to its private NAT IPv4 address to test the TLS listener there. This exercises the local Pi extension's Remote Tools, opens case-distinct Buffers, expands and edits a nested File Tree, runs commands through the native Terminal, replaces the server process group, checks the restored screen and shell state, and starts and closes Pi.
 
 ### Shared behavior
 
@@ -109,6 +119,8 @@ The shell starts `anvil serve --owner <shell pid>` at startup. That server ends 
 A second `anvil serve` fails. A server with `--owner` waits until the other server ends, then takes over. A dev update needs this, because the old server ends after the new shell starts.
 
 Without Projects, the server serves the Sidebar's Projects: `USERDIR/scratch` and the `recents` of `USERDIR/appstate.lua`. It reads the file again when its time or size changes. `projects.list` gives `{path, scratch, loaded, activity}` for each Project. With `sessions: true`, each Project also has `sessions`, as `terminal.list` gives them. The server reads each session record once for all Projects, not once for each Project. `loaded` marks a Project that an open desktop Window shows, and `activity` is its last activity in Unix seconds. Both come from the shell's saved Windows, `USERDIR/shell-windows.state`, which the server reads again when it changes. `ping` answers at once, so a Client can check a quiet connection. `projects.add {path}` adds a folder to the top of `recents` and gives its `path`. It needs Full control, which can already start a Terminal in any folder. It refuses a path that is not a folder (`not_a_folder`) or that is in the server's credential folders (`private`). A server with a Project list refuses it (`fixed_projects`). It does not replace an `appstate.lua` that it cannot read. Each Anvil process merges only its own changes into that file when it saves, so a running desktop keeps the new Project. Its Sidebar shows the Project after its next restart.
+
+With `projects.add.create`, **Browse Projects** can send `projects.add {path, create = true}` to make missing directories after explicit confirmation. Full control, the fixed list restriction and the credential checks still apply.
 
 The server listens on port 7690 when it can, and takes another port when that port is in use. `--port 0` takes any free port. Tests use it.
 
@@ -273,7 +285,7 @@ At most 8 commands run at the same time, on their own worker pool, so they never
 
 `data/tools/agent-sessions/pi-device.cjs` gives a hosted Pi the Remote Tools `remote_read`, `remote_write`, `remote_edit`, `remote_bash`, `remote_search` and `remote_copy`. `pi.cjs` loads them when `ANVIL_TERMINAL_PROJECT` identifies a Project on another Machine. `ANVIL_PI_DEVICE=0` turns them off. `remote_copy` uses a separate Full connection for each transfer. Each request carries at most 1 MiB of file data. The receiver publishes the temporary file only after verification.
 
-- The tools connect only through the Reverse Dial file, never through a paired record, so the end of the Work Permission stops them. `hello` sends the Machine ID from the key as `relay`, and the reply must name that Machine.
+- For a paired Linux Project, Remote Tools connect to this PC's server with the owner token and `hello.paired` set to the Machine ID. Only the owner can request this route. The server opens a dedicated pinned TLS connection, checks the Machine ID, Linux OS and Full control, then relays frames. Pi does not unwrap the device credential. For Guests and Windows Work Permissions the tools use only `hello.relay` through the Reverse Dial file, so ending that grant stops them. In either case the reply must name the Project's Machine.
 - Paths use the form of the other Machine, from its `hello`. A relative path starts at the Project's folder. On Windows a drive-relative or root-relative path is refused.
 - Writes send the version of the last read as `base`. A lost answer fails the tool with a message that the other Machine can have done the request. The tools never send a write or a command again.
 - `remote_edit` refuses a file that is not UTF-8. It keeps the BOM, and it gives old and new text the line ends of the file.
@@ -460,7 +472,7 @@ When the View has no layout yet, `terminal.attach` requests `preserve_grid`. The
 
 When the Machine no longer has it, a new shell starts in the saved folder, as a local restore does. Reopen Closed Pane does the same, because the Machine keeps no closed sessions. A shell that ended while this PC was away closes its View, as after an exit.
 
-A failed start shows its error in the View. These Terminals cannot move to another Project. Programs in them reach the Machine's Anvil, so the View publishes no control endpoint.
+A failed start shows its error in the View. With Full control, a running Terminal can move between Projects of this Machine. The destination attaches and calls `terminal.move` before confirming the transfer. Without a loaded editor on the Machine, Pi can reach its attached desktop for explicit Project opens and Pane moves (see [Agent control](../agent-control.md)).
 
 The shell's scan reads only this PC's records. So the Project process lists its Machine's sessions (`machine_terminal.sessions`), and its Pane report sends them as `terminals`. Each list waits on the Machine until a change, and the Client sends at most one list each 2 seconds. A server without `terminal.list.wait` answers at once, so it gets a list each 2 seconds. The Sidebar model adds them to the Project's Terminal Sessions, so they show agent status, age groups and attention as local sessions do.
 

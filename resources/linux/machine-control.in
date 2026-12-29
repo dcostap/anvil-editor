@@ -1,0 +1,10 @@
+Package: anvil-machine
+Version: @VERSION@
+Architecture: amd64
+Section: devel
+Priority: optional
+Maintainer: Anvil <dcostap@users.noreply.github.com>
+Depends: libc6 (>= 2.34), libstdc++6, liblua5.4-0, libpcre2-8-0, libuchardet0, ripgrep, python3, python3-gi, gir1.2-gtk-3.0
+Suggests: tailscale
+Description: Share Linux Projects and Terminals with Anvil
+ Open Anvil to share over Tailscale. Close the window to stop access.
