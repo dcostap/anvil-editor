@@ -20,6 +20,7 @@ local SERVICES = {"core.serve_files", "core.serve_search", "core.serve_layout", 
   "core.serve_exec"}
 FEATURES[#FEATURES + 1] = "projects.paths"
 FEATURES[#FEATURES + 1] = "projects.add"
+FEATURES[#FEATURES + 1] = "projects.add.create"
 FEATURES[#FEATURES + 1] = "files.transfer"
 FEATURES[#FEATURES + 1] = "files.locate"
 FEATURES[#FEATURES + 1] = "files.read.range"
@@ -84,7 +85,7 @@ local guest, guest_seconds
 -- `--test-guest-address <host>` puts this address in invites, so a test does not use Tailscale.
 local guest_address
 -- `--test-lan-address <address>` replaces the address of all networks, so a test opens no port to the network.
-local lan_address = "0.0.0.0"
+local lan_address, share_address = "0.0.0.0", nil
 
 -- A server often ends by a forced stop, and it logs little. So each record goes to disk at once.
 local function log(...)
@@ -322,8 +323,9 @@ local function share_on_lan(on)
     return true
   end
   if server.lan then return true end
-  local address = net.resolve_address(lan_address)
-  if not address or address:wait_until_resolved(5000) ~= "success" then return nil, "Cannot resolve " .. lan_address end
+  local host = share_address or lan_address
+  local address = net.resolve_address(host)
+  if not address or address:wait_until_resolved(5000) ~= "success" then return nil, "Cannot resolve " .. host end
   local listener, err = net.create_server(address, server.port)
   if not listener then return nil, tostring(err) end
   server.lan = listener
@@ -826,23 +828,31 @@ end
 -- open it as a Project. Full control can already start a Terminal in any folder, so it gives no new access. Each
 -- Project process merges its own changes into the saved list, so they keep the new Project. A server with a fixed
 -- list of Projects refuses it.
-local function add_project(client, id, params)
-  if server.projects then return fail(client, id, "fixed_projects", "This Machine serves a fixed list of Projects") end
-  local path, code, message = valid_path(params.path)
-  if not path then return fail(client, id, code, message) end
+local function add_project(folder, create)
+  if server.projects then return nil, "fixed_projects", "This Machine serves a fixed list of Projects" end
+  local path, code, message = valid_path(folder)
+  if not path then return nil, code, message end
   path = common.normalize_volume(path)
-  local disk = machine.final_path(disk_path(path))
+  local target = disk_path(path)
+  local disk, missing = machine.final_path(target)
+  if missing and create == true then
+    local destination = resolved_disk(target)
+    if not destination then return nil, "invalid_path", "Cannot resolve the folder" end
+    if is_private(destination) then return nil, "private", "The folder holds the credentials of this Machine" end
+    if not common.mkdirp(target) then return nil, "create_failed", "Cannot create this folder" end
+    disk = machine.final_path(target)
+  end
   local info = disk and system.get_file_info(disk)
-  if not info or info.type ~= "dir" then return fail(client, id, "not_a_folder", "This Machine has no such folder") end
-  if is_private(disk) then return fail(client, id, "private", "The folder holds the credentials of this Machine") end
+  if not info or info.type ~= "dir" then return nil, "not_a_folder", "This Machine has no such folder" end
+  if is_private(disk) then return nil, "private", "The folder holds the credentials of this Machine" end
   local known = project_root(path)
-  if known then return reply(client, id, {result = {path = known}}) end
+  if known then return known end
   local state_path = USERDIR .. PATHSEP .. "appstate.lua"
-  local chunk = system.get_file_info(state_path) and loadfile(state_path, "t", {})
-  local ok, state = pcall(chunk or function() return {} end)
+  local ok, state = true, {}
+  if system.get_file_info(state_path) then ok, state = pcall(loadfile(state_path, "t", {})) end
   -- Do not replace an App State that cannot be read: it also keeps the window and other values.
   if not ok or type(state) ~= "table" then
-    return fail(client, id, "save_failed", "Cannot read the recent Projects of this Machine")
+    return nil, "save_failed", "Cannot read the recent Projects of this Machine"
   end
   local recents = {path}
   for _, other in ipairs(type(state.recents) == "table" and state.recents or {}) do
@@ -850,11 +860,10 @@ local function add_project(client, id, params)
   end
   state.recents = recents
   if not pcall(write_file, state_path, "return " .. common.serialize(state, {pretty = true})) then
-    return fail(client, id, "save_failed", "Cannot save the recent Projects of this Machine")
+    return nil, "save_failed", "Cannot save the recent Projects of this Machine"
   end
   server.sidebar = nil
-  log("Machine server added a Project for %s", client.device or "the owner")
-  reply(client, id, {result = {path = path}})
+  return path
 end
 
 local function list_devices(client, id)
@@ -867,7 +876,14 @@ local function list_devices(client, id)
     devices[#devices + 1] = {id = device.id, name = device.name, level = device.level, paired = device.paired,
       work = device.work and device.work.machine or nil, machine = device.machine, temporary = true}
   end
-  reply(client, id, {result = {devices = devices, invite_expires_in = guest.invite_left()}})
+  local connected = {}
+  for _, peer in ipairs(server.clients) do
+    if peer.device and not peer.dead then connected[peer.device] = true end
+  end
+  for _, device in ipairs(devices) do device.connected = connected[device.id] or false end
+  local pairing = not client.device and server.pairing
+  reply(client, id, {result = {devices = devices, invite_expires_in = guest.invite_left(),
+    pairing = pairing and pairing.expires > system.get_time() and pairing.code or nil}})
 end
 
 -- `devices.revoke {device}` removes the device and closes its connections at once.
@@ -893,6 +909,7 @@ end
 
 -- `sharing.set {lan}` turns sharing on the local network on or off. The choice stays across restarts.
 local function set_sharing(client, id, params)
+  if share_address then return fail(client, id, "fixed_address", "This server shares only on its startup address") end
   if type(params.lan) ~= "boolean" then return fail(client, id, "invalid_request", "lan must be true or false") end
   local ok, err = share_on_lan(params.lan)
   server.lan_error = not ok and err or nil
@@ -969,7 +986,11 @@ local function handle(client, id, body, bytes)
   -- A Client checks that a quiet connection still works.
   if request.method == "ping" then return reply(client, id, {result = {}}) end
   if request.method == "projects.list" then return list_projects(client, id, params) end
-  if request.method == "projects.add" then return add_project(client, id, params) end
+  if request.method == "projects.add" then
+    local path, code, message = add_project(params.path, params.create)
+    if not path then return fail(client, id, code, message) end
+    return reply(client, id, {result = {path = path}})
+  end
   if request.method == "projects.paths" then
     local root = project_root(params.project)
     if not root then return fail(client, id, "not_a_project", "Unknown Project") end
@@ -1105,7 +1126,9 @@ local function start(listed)
   local file = io.open(sharing_path(), "rb")
   local ok, sharing = pcall(json.decode, file and file:read("*a") or "")
   if file then file:close() end
-  if ok and type(sharing) == "table" and sharing.lan == true then
+  if share_address then
+    assert(share_on_lan(true))
+  elseif ok and type(sharing) == "table" and sharing.lan == true then
     local shared, err = share_on_lan(true)
     if not shared then
       server.lan_error = err
@@ -1121,7 +1144,7 @@ local function start(listed)
         if common.path_equals(root, path) then return check_path(root) end
       end
     end,
-    project_root = project_root, holds_project = holds_project, log = log,
+    project_root = project_root, add_project = add_project, holds_project = holds_project, log = log,
     private = server.private, on_close = function(fn) server.on_close[#server.on_close + 1] = fn end,
     machine_key = machine_key, session_key = session_key,
     dialed = function(machine_id) return reverse ~= nil and reverse.dialed(machine_id) end}
@@ -1170,6 +1193,9 @@ function core.init()
       lose_reply = ARGS[first + 1]
     elseif ARGS[first] == "--test-lan-address" then
       lan_address = ARGS[first + 1]
+    elseif linux_terminal and ARGS[first] == "--share-address" then
+      share_address = assert(ARGS[first + 1], "Missing sharing address")
+      assert(share_address:match("^%d+%.%d+%.%d+%.%d+$") and share_address ~= "0.0.0.0", "Expected a specific IPv4 address")
     elseif ARGS[first] == "--test-guest-seconds" then
       guest_seconds = tonumber(ARGS[first + 1])
     elseif ARGS[first] == "--test-guest-address" then
@@ -1203,7 +1229,7 @@ function core.init()
   local directory = USERDIR .. PATHSEP .. "machine"
   net.private_directory(directory)
   if machine.claim(directory .. PATHSEP .. "server.lock") then return start(listed) end
-  if not owner then
+  if not owner or share_address then
     io.stderr:write("A Machine server already runs for this user folder\n")
     os.exit(1)
   end

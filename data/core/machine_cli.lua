@@ -16,6 +16,7 @@ Usage: anvil machine <command>
   code full|view   Make a pairing code for a new device, with Full control or View access
   code full <id>   Pair a replacement for a revoked Machine ID, including its existing sessions
   devices          List the paired devices
+  status           Show this server's address, devices and active pairing code as JSON
   revoke <device>  Remove a device and close its connections
   lan on|off       Share this PC on the local network, or stop
   work <machine> on|off
@@ -81,6 +82,13 @@ function core.init()
     local result = call(client, "pairing.start", {level = argument, replace = ARGS[5]})
     io.stdout:write(string.format("Pairing code: %s\nAccess: %s\nPort: %d\nThe code works one time, for %d minutes.\n",
       result.code, argument == "full" and "Full control" or "View", found.port, math.floor(result.expires_in / 60)))
+  elseif name == "status" then
+    local found = read_discovery()
+    local client = connect(found.port)
+    call(client, "hello", {protocol = PROTOCOL, token = found.token})
+    local result = call(client, "devices.list", {})
+    result.pid, result.port = found.pid, found.port
+    io.stdout:write(json.encode(result), "\n")
   elseif name == "devices" then
     local found = read_discovery()
     local client = connect(found.port)

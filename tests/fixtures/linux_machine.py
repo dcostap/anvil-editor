@@ -165,7 +165,10 @@ def check(exe, root):
         else:
             assert server.stdout.readline().startswith(b'Anvil Machine server on 127.0.0.1:')
     def launch(port=0):
-        args = [exe, 'serve', '--port', str(port), project]
+        args = [exe, 'serve', '--port', str(port)]
+        if '--windows' in sys.argv and sys.argv[3] != '127.0.0.1':
+            args.extend(['--share-address', sys.argv[3]])
+        args.append(project)
         if unit:
             subprocess.run(['systemd-run', '--user', '--collect', '--unit', unit, '-p', 'KillMode=process',
                             '-p', 'UMask=0022', '/usr/bin/env', '-i', *(k+'='+v for k, v in env.items()), *args],
@@ -192,7 +195,7 @@ def check(exe, root):
             (project / 'sub/plan.md').write_bytes(b'Plan')
             (project / 'sub\\plan.md').write_bytes(b'Not a child of sub')
             code = subprocess.check_output([exe, 'machine', 'code', 'full'], env=env, text=True, timeout=15)
-            print(json.dumps(dict(port=discovery['port'], code=code.splitlines()[0].split()[-1])), flush=True)
+            print(json.dumps(dict(address=sys.argv[3], port=discovery['port'], code=code.splitlines()[0].split()[-1])), flush=True)
             # Only the Windows test gets this one-use code through its child pipe.
             if select.select([sys.stdin], [], [], 90)[0] and sys.stdin.readline().strip() == 'restart':
                 restart_server(discovery['port'])
@@ -213,6 +216,9 @@ def check(exe, root):
                 client = connect(discovery['port'])
                 hello = call(client, 'hello', protocol=1, name='test', pair=code)[0]['result']
                 assert hello['os'] == 'Linux' and hello['level'] == level
+                status = json.loads(subprocess.check_output([exe, 'machine', 'status'], env=env, timeout=15))
+                assert status['pid'] == discovery['pid'] and 'token' not in status and 'pairing' not in status
+                assert any(d['id'] == hello['device']['id'] and d['connected'] for d in status['devices'])
                 assert call(client, 'projects.list')[0]['result']['projects'][0]['path'] == str(project)
                 assert call(client, 'files.read', path=str(project / 'A.txt'))[1] == b'Hello Linux'
                 assert 'error' in call(client, 'files.read', path=str(project / 'outside'))[0]

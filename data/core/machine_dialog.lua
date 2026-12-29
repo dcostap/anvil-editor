@@ -266,8 +266,12 @@ function MachineDialog:new()
   end }
   self.project_group = layout.Group { title = "Projects", self.project_filter, self.project_list, self.project_status }
   self.select_button = Button { label = "Open Project", kind = "primary", on_click = function() self:select_project() end }
+  self.create_button = Button { label = "Create Folder and Open", visible = false, on_click = function()
+    if self.missing_folder then self:open_folder(self.missing_folder, true) end
+  end }
   self.projects_page = layout.Column { self.project_group, layout.Row {
-    Button { label = "Back", on_click = function() self:show_page("others") end }, layout.Spacer {grow=1}, self.select_button } }
+    Button { label = "Back", on_click = function() self:show_page("others") end }, layout.Spacer {grow=1},
+    self.create_button, self.select_button } }
   self.body = layout.Column {
     layout.Row { self.page_control },
     self.this_page, self.others_page, self.pair_page, self.projects_page, self.invites_page,
@@ -680,6 +684,7 @@ function MachineDialog:select_project()
 end
 
 function MachineDialog:set_folder_error(message)
+  self.missing_folder, self.create_button.visible = nil, false
   self.folder_error = message
   self.project_status.visible = message ~= nil
   self.project_status:set_text(message or "")
@@ -687,13 +692,24 @@ function MachineDialog:set_folder_error(message)
 end
 
 -- Adds a folder of the Machine to its Projects and opens it. A folder that the Machine refuses keeps the Dialog open.
-function MachineDialog:open_folder(path)
+function MachineDialog:open_folder(path, create)
   local request = self.browsing
+  local client = self.clients[request.machine]
+  self:set_folder_error(nil)
   self.select_button.enabled = false
-  self.clients[request.machine]:request("projects.add", { path = path }, nil, function(err, result)
+  client:request("projects.add", { path = path, create = create }, nil, function(err, result)
     if not self.owner or self.browsing ~= request then return end
+    if typed_folder(self.project_filter:get_text()) ~= path then return end
     self.select_button.enabled = true
-    if err then return self:set_folder_error(err.message or err.code) end
+    if err then
+      self:set_folder_error(err.message or err.code)
+      if err.code == "not_a_folder" and not create then
+        for _, feature in ipairs(client.features or {}) do
+          if feature == "projects.add.create" then self.missing_folder, self.create_button.visible = path, true end
+        end
+      end
+      return
+    end
     if core.open_project_in_same_window(machine_project.key(request.machine, result.path)) then
       self:close()
     else
