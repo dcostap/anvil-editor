@@ -61,6 +61,40 @@ local function restore_active_textview_center(anchor)
   end)
 end
 
+-- Runs `change`, which changes font sizes, and keeps the place of each View: the caret's row at the center of the
+-- active Text View, the top row of the other Text Views, and the scroll fraction of the other Views in Panes.
+local function keep_viewports(change)
+  local TextView = package.loaded["core.textview"]
+  local center = capture_active_textview_center()
+  for _, views in pairs(TextView and TextView.registry or {}) do
+    for view in pairs(views) do
+      if view.buffer and not (center and view == center.view) then view:keep_viewport_top() end
+    end
+  end
+  local v_scrolls, h_scrolls = {}, {}
+  for _, pane in pairs(require("core.panes").panes_by_id) do
+    local view = pane.current_view
+    if view and not (TextView and view:extends(TextView)) then
+      local n, hn = view:get_scrollable_size(), view:get_h_scrollable_size()
+      if n ~= math.huge and n > view.size.y then v_scrolls[view] = view.scroll.y / (n - view.size.y) end
+      if hn ~= math.huge and hn > view.size.x then h_scrolls[view] = view.scroll.x / (hn - view.size.x) end
+    end
+  end
+
+  change()
+
+  for view, n in pairs(v_scrolls) do
+    view.scroll.y = n * (view:get_scrollable_size() - view.size.y)
+    view.scroll.to.y = view.scroll.y
+  end
+  for view, hn in pairs(h_scrolls) do
+    view.scroll.x = hn * (view:get_h_scrollable_size() - view.size.x)
+    view.scroll.to.x = view.scroll.x
+  end
+  restore_active_textview_center(center)
+  core.redraw = true
+end
+
 ---@class plugins.scale
 local scale = {}
 
@@ -149,30 +183,7 @@ function scale.set_display_scale(new_scale)
   end
 end
 
-function scale.set(scale)
-  scale = common.clamp(scale, MIN_SCALE, MAX_SCALE)
-  interface_zoom = zoom_ratio(scale)
-  if current_scale == scale then return end
-
-  local active_center = capture_active_textview_center()
-
-  -- save scroll positions
-  local v_scrolls = {}
-  local h_scrolls = {}
-  for _, view in ipairs(core.root_panel:pane_views()) do
-    local n = view:get_scrollable_size()
-    if n ~= math.huge and n > view.size.y then
-      v_scrolls[view] = view.scroll.y / (n - view.size.y)
-    end
-    local hn = view:get_h_scrollable_size()
-    if hn ~= math.huge and hn > view.size.x then
-      h_scrolls[view] = view.scroll.x / (hn - view.size.x)
-    end
-  end
-
-  local s = scale / current_scale
-  current_scale = scale
-
+local function apply_interface_scale(scale, s)
   SCALE = scale
 
   style.divider_size                = style.divider_size                * s
@@ -193,7 +204,12 @@ function scale.set(scale)
   style.padding.y                   = style.padding.y                   * s
   style.fuzzy_searcher_result_row_padding = style.fuzzy_searcher_result_row_padding * s
   style.margin.tab.top              = style.margin.tab.top              * s
+  style.sticky_scroll_shadow_height = style.sticky_scroll_shadow_height * s
+  style.poi_preview_shadow_size     = style.poi_preview_shadow_size     * s
   config.mouse_wheel_scroll         = config.mouse_wheel_scroll         * s
+  for _, name in ipairs {"integrated_titlebar_tab_min_width", "integrated_titlebar_tab_max_width"} do
+    if config[name] then config[name] = config[name] * s end
+  end
 
   local scaled_fonts = {}
   for _, name in ipairs {
@@ -217,20 +233,16 @@ function scale.set(scale)
     untitled_tabs._secondary_font_base = nil
     untitled_tabs._secondary_font_size = nil
   end
+end
 
-  -- restore scroll positions
-  for view, n in pairs(v_scrolls) do
-    view.scroll.y = n * (view:get_scrollable_size() - view.size.y)
-    view.scroll.to.y = view.scroll.y
-  end
-  for view, hn in pairs(h_scrolls) do
-    view.scroll.x = hn * (view:get_h_scrollable_size() - view.size.x)
-    view.scroll.to.x = view.scroll.x
-  end
+function scale.set(scale)
+  scale = common.clamp(scale, MIN_SCALE, MAX_SCALE)
+  interface_zoom = zoom_ratio(scale)
+  if current_scale == scale then return end
 
-  restore_active_textview_center(active_center)
-
-  core.redraw = true
+  local s = scale / current_scale
+  current_scale = scale
+  keep_viewports(function() apply_interface_scale(scale, s) end)
 end
 
 function scale.set_code(scale)
@@ -238,25 +250,20 @@ function scale.set_code(scale)
   code_zoom = zoom_ratio(scale)
   if current_code_scale == scale then return end
 
-  local active_center = capture_active_textview_center()
-
   local s = scale / current_code_scale
   current_code_scale = scale
-
-  local scaled_fonts = {}
-  for _, name in ipairs {
-    "code_font", "terminal_font", "terminal_bold_font",
-    "terminal_italic_font", "terminal_bold_italic_font",
-  } do
-    scale_font_once(style[name], s, scaled_fonts)
-  end
-  for _, font in pairs(style.syntax_fonts) do
-    scale_font_once(font, s, scaled_fonts)
-  end
-
-  restore_active_textview_center(active_center)
-
-  core.redraw = true
+  keep_viewports(function()
+    local scaled_fonts = {}
+    for _, name in ipairs {
+      "code_font", "terminal_font", "terminal_bold_font",
+      "terminal_italic_font", "terminal_bold_italic_font",
+    } do
+      scale_font_once(style[name], s, scaled_fonts)
+    end
+    for _, font in pairs(style.syntax_fonts) do
+      scale_font_once(font, s, scaled_fonts)
+    end
+  end)
 end
 
 function scale.get()

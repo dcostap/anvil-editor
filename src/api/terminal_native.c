@@ -148,6 +148,7 @@ typedef struct {
   GhosttySelectionGestureEvent selection_release;
   uint16_t cols;
   uint16_t rows;
+  /* This View's own cell size in pixels, also for a Viewer. The host's size carries the Controller's. */
   uint32_t cell_width;
   uint32_t cell_height;
   /* The size of this View. A Viewer's screen keeps the Controller's size, so the View's own size waits here. */
@@ -1917,7 +1918,6 @@ static bool service_transport(TerminalSession *session) {
       session->shell_pid = job->shell_pid;
       session->client_id = job->client_id;
       session->cols = job->size.cols; session->rows = job->size.rows;
-      session->cell_width = job->size.cell_width; session->cell_height = job->size.cell_height;
     }
     LeaveCriticalSection(&job->lock);
     session->reconnect = NULL; release_reconnect(job);
@@ -2410,8 +2410,12 @@ static int f_terminal_resize(lua_State *L) {
   AnvilTerminalSize size = { cols, rows, cell_width, cell_height };
   session->wanted = size;
   session->preserve_grid = false;
-  /* A Viewer keeps the Controller's grid. Its size goes with its request for control. */
+  /* A Viewer keeps the Controller's grid, but draws it with its own cells. Its size goes with its request for
+     control. */
   if (session->viewer) {
+    session->cell_width = cell_width; session->cell_height = cell_height;
+    if (session->replay_finished)
+      resize_model(session, (AnvilTerminalSize){ session->cols, session->rows, cell_width, cell_height });
     lua_pushboolean(L, true);
     return 1;
   }
@@ -2435,7 +2439,7 @@ static int f_terminal_resize(lua_State *L) {
   return 1;
 }
 
-/* `session:attach_remote {session_id, shell_pid, cols, rows, cell_width, cell_height}` connects a remote session after its
+/* `session:attach_remote {session_id, shell_pid, cols, rows}` connects a remote session after its
    Machine attached it to the host. It returns the Terminal link whose records Lua carries to the Machine, or
    nil and an error. The snapshot and the output then arrive through the link. */
 static int f_terminal_attach_remote(lua_State *L) {
@@ -2444,13 +2448,13 @@ static int f_terminal_attach_remote(lua_State *L) {
   if (!session->remote || session->closed || session->state != TERMINAL_STATE_RECONNECTING) {
     lua_pushnil(L); lua_pushliteral(L, "The session is not waiting for its Machine"); return 2;
   }
-  lua_Integer values[5];
-  const char *names[] = { "shell_pid", "cols", "rows", "cell_width", "cell_height" };
-  for (int i = 0; i < 5; i++) {
+  lua_Integer values[3];
+  const char *names[] = { "shell_pid", "cols", "rows" };
+  for (int i = 0; i < 3; i++) {
     lua_getfield(L, 2, names[i]);
     values[i] = luaL_checkinteger(L, -1);
     lua_pop(L, 1);
-    if (values[i] < 1 || values[i] > (i == 0 ? UINT32_MAX : i < 3 ? 32767 : 65535))
+    if (values[i] < 1 || values[i] > (i == 0 ? UINT32_MAX : 32767))
       return luaL_error(L, "%s is out of range", names[i]);
   }
   lua_getfield(L, 2, "session_id");
@@ -2469,7 +2473,6 @@ static int f_terminal_attach_remote(lua_State *L) {
   session->link = link;
   session->shell_pid = (DWORD)values[0];
   session->cols = (uint16_t)values[1]; session->rows = (uint16_t)values[2];
-  session->cell_width = (uint32_t)values[3]; session->cell_height = (uint32_t)values[4];
   if (!start_attached(session, handle)) {
     fail_transport(session, ERROR_NOT_ENOUGH_MEMORY);
     lua_pushnil(L); lua_pushliteral(L, "Could not connect the Terminal Session"); return 2;

@@ -760,6 +760,41 @@ test.describe("Machine server", function()
     test.equal(bytes, "[]")
   end)
 
+  test.it("links and reads a file outside the Projects for Full control only", function(context)
+    local secret = context.root .. PATHSEP .. "secret.txt"
+    local private = context.user .. PATHSEP .. "machine" .. PATHSEP .. "server.json"
+    local folder = context.root .. PATHSEP .. "worktree"
+    test.ok(common.mkdirp(folder))
+    local text = "`" .. secret .. "`\n" .. private .. "\n" .. folder .. "\nnotes.md"
+    local function links(client, outside)
+      local _, bytes = call(client, "files.locate", {root = context.project, text = text, outside = outside})
+      local found = {}
+      for _, link in ipairs(json.decode(bytes)) do found[link.text] = link end
+      return found
+    end
+    local client = owner(context)
+    local found = links(client, true)
+    test.equal(found[secret].path, common.normalize_path(secret))
+    test.equal(found[secret].outside, true)
+    test.equal(found["notes.md"].outside, nil)
+    test.equal(found[private], nil)
+    test.equal(found[folder], nil)
+    local _, bytes = call(client, "files.read", {path = secret, outside = true})
+    test.equal(bytes, "secret\n")
+    _, bytes = call(client, "files.read", {path = secret, outside = true, offset = 2, length = 3})
+    test.equal(bytes, "cre")
+    test.equal(call(client, "files.read", {path = private, outside = true}).error.code, "private")
+    test.equal(call(client, "files.write", {path = context.root .. PATHSEP .. "new.txt", outside = true}, "x").error.code,
+      "outside_project")
+    -- A Client that does not ask, such as the desktop, keeps to the Projects.
+    test.equal(links(client)[secret], nil)
+    local _, viewer = pair(context, "view")
+    found = links(viewer, true)
+    test.equal(found[secret], nil)
+    test.ok(found["notes.md"])
+    test.equal(call(viewer, "files.read", {path = secret, outside = true}).error.code, "outside_project")
+  end)
+
   test.it("searches a Project's text with ripgrep, and refuses other options and paths outside its Projects", function(context)
     test.ok(common.mkdirp(context.project .. PATHSEP .. "sub"))
     write_file(context.project .. PATHSEP .. "sub" .. PATHSEP .. "plan.md", "one\nfind the needle\n")

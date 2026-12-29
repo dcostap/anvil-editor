@@ -116,7 +116,7 @@ import java.time.format.DateTimeFormatter
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, back: () -> Unit,
-    incoming: Shared? = null, took: () -> Unit = {}, browse: (path: String, folder: Boolean) -> Unit = { _, _ -> },
+    incoming: Shared? = null, took: () -> Unit = {}, browse: (FileLink) -> Unit = {},
     actions: @Composable RowScope.() -> Unit = {}) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -408,7 +408,7 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
             }
         }
     }
-    // The Project paths that a text names. A Machine without `files.locate` gives none. In a Project on another Machine,
+    // The paths that a text names. A Machine without `files.locate` gives none. In a Project on another Machine,
     // a path can name a file there, and the same path here would open the wrong file.
     @Composable
     fun linksOf(text: String): List<FileLink> {
@@ -428,10 +428,10 @@ fun ConversationScreen(link: MachineLink, project: Project, terminal: Terminal, 
         val entry = found.entry
         if (!entry.folder && isImage(entry.name)) scope.launch {
             val image = MachineImages.load("file:${link.record.machine}:${found.path}:${entry.modified}:${entry.size}") {
-                link.call("files.read", JSONObject().put("path", found.path)).bytes
+                link.readFile(found.path)
             }
             if (image != null) viewing = image else tools.openWith(found.path)
-        } else browse(found.path, entry.folder)
+        } else browse(found)
     }
     // Image files that Pi's text names, such as a chart that it made. A path without a drive is in the Project.
     @Composable

@@ -143,6 +143,14 @@ local function restore_wrap_viewport_anchor(view, anchor, expected_width)
   end
 end
 
+---Runs `change`, which replaces the wrapped rows, and keeps the top row in its place. A View with row metrics uses
+---capture_viewport_anchor instead.
+function TextView:keep_wrapped_top(change)
+  local anchor = not self.__visual_metric_cache and capture_wrap_viewport_anchor(self) or nil
+  change()
+  restore_wrap_viewport_anchor(self, anchor)
+end
+
 function TextView:update_wrap_cache()
   local width = self:compute_wrap_width()
   local anchor = capture_wrap_viewport_anchor(self, width)
@@ -4054,7 +4062,7 @@ end
 local function viewport_center_scroll_y(view, anchor)
   local row = view:get_visual_row(anchor.line, anchor.col, anchor.line_end)
   return style.padding.y + view:get_visual_row_y_offset(row)
-    + anchor.fraction * view:get_visual_row_height(row) - view.size.y / 2
+    + anchor.fraction * view:get_visual_row_height(row) - (anchor.top and 0 or view.size.y / 2)
 end
 
 ---Capture the active caret, so a zoom can center the viewport on it.
@@ -4066,7 +4074,24 @@ function TextView:capture_caret_center()
   }
 end
 
+---Capture the row at the top of the viewport, so a zoom keeps the place of a View that is not active.
+---The next update applies it, so a hidden View restores its place when it shows.
+function TextView:keep_viewport_top()
+  -- A hidden View can go through more than one zoom before its next update.
+  if self.__pending_viewport_center or self.scroll.y <= 0 then return end
+  local y = self.scroll.y - style.padding.y
+  local row = self:get_visual_row_at_y(math.max(0, y))
+  local line, col = self:get_visual_row_line_col(row)
+  if not line then return end
+  self.__pending_viewport_center = {
+    top = true, line = line, col = col or 1,
+    fraction = (y - self:get_visual_row_y_offset(row)) / self:get_visual_row_height(row),
+    x = self.scroll.x / self:get_font():get_size(),
+  }
+end
+
 local function viewport_center_scroll_x(view, anchor)
+  if anchor.top then return anchor.x * view:get_font():get_size() end
   local x = view:get_line_screen_position(anchor.line, anchor.col, anchor.line_end)
   local ox = view:get_content_offset()
   return x - ox - view.size.x / 2
@@ -7671,7 +7696,7 @@ function TextView:update()
     if core.active_view == self and not ime.editing and not kept then
       local scroll_start = perf_active and system.get_time()
       self:scroll_to_make_visible(line1, col1, self.needs_initial_scroll_validation,
-        (jump or (zoom_center and not selection_moved)) and { vertical = false } or nil)
+        (jump or (zoom_center and not zoom_center.top and not selection_moved)) and { vertical = false } or nil)
       perf_elapsed("textview_scroll_to_make_visible_ms", scroll_start)
       self.needs_initial_scroll_validation = nil
     end

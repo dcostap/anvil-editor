@@ -784,8 +784,8 @@ function TitleBar:draw_pane_drag()
   elseif target and target.indicator_x then
     local width = math.max(2, math.floor(2 * SCALE))
     renderer.draw_rect(
-      target.indicator_x - width / 2, self.position.y + tab.TOP_INSET,
-      width, math.max(1, self.size.y - tab.TOP_INSET),
+      target.indicator_x - width / 2, self.position.y + tab.top_inset(),
+      width, math.max(1, self.size.y - tab.top_inset()),
       style.drag_overlay_tab
     )
   end
@@ -912,8 +912,8 @@ function TitleBar:draw()
   end
   if first_visible then
     local height = math.max(2, math.floor(2 * SCALE))
-    local left = first_visible.x + tab.SIDE_INSET
-    local right = last_visible.x + last_visible.w - tab.SIDE_INSET
+    local left = first_visible.x + tab.side_inset()
+    local right = last_visible.x + last_visible.w - tab.side_inset()
     renderer.draw_rect(
       math.floor(left), self.position.y + self.size.y - height,
       math.max(1, math.floor(right - left)), height,

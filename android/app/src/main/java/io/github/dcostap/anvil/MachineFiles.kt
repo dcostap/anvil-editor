@@ -17,7 +17,6 @@ import android.system.ErrnoException
 import android.system.OsConstants
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
-import org.json.JSONObject
 import java.io.FileNotFoundException
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -88,7 +87,7 @@ class MachineFiles : ContentProvider() {
 
         // A link that connects again, as after the phone changed networks, gets some seconds before the read fails.
         private fun fetch(index: Long): ByteArray = runBlocking {
-            val params = JSONObject().put("path", file.path).put("offset", index * BLOCK).put("length", BLOCK)
+            val params = readRequest(file.path).put("offset", index * BLOCK).put("length", BLOCK)
             val deadline = SystemClock.elapsedRealtime() + PATIENCE
             var reply: MachineReply? = null
             while (reply == null) {
@@ -115,7 +114,7 @@ class MachineFiles : ContentProvider() {
 
         // The content URI of the Machine's file at `path`. The first read checks that the file is there and gets its size.
         suspend fun open(context: Context, link: MachineLink, path: String): Uri {
-            val size = link.call("files.read", JSONObject().put("path", path).put("offset", 0).put("length", 1)).result.getLong("size")
+            val size = link.call("files.read", readRequest(path).put("offset", 0).put("length", 1)).result.getLong("size")
             val token = UUID.randomUUID().toString()
             files[token] = Remote(link, path, size)
             return Uri.Builder().scheme("content").authority(context.packageName + ".machine")

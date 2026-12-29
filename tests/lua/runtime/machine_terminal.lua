@@ -212,6 +212,40 @@ test.describe("Remote Terminal Session", function()
       "The remote session did not take control")
   end)
 
+  test.it("draws images with its own cell size, not the size of the Client that had control", function(context)
+    context.source = assert(require("terminal_native").new {cols = 80, rows = 10, cell_width = 22, cell_height = 44,
+      cwd = system.getcwd(), project_path = context.project,
+      shell = [[powershell.exe -NoLogo -NoProfile -File tests/fixtures/terminal_graphics.ps1]]})
+    wait_text(context.source, "GRAPHICS_READY")
+    context.remote = assert(require("terminal_native").new {remote = true, cols = 80, rows = 10, cell_width = 8,
+      cell_height = 16})
+    machine_terminal.connect(context.owner, context.remote, context.source:stats().session_id)
+
+    -- The fixture draws a 4x2 cell image at column 2, row 1.
+    local function wait_image(cell_width, cell_height)
+      local found
+      wait_until(function()
+        context.source:update()
+        context.remote:update()
+        local image = (context.remote:snapshot().images or {})[1]
+        found = image and table.concat({image.x, image.y, image.width, image.height}, ",")
+        return found == table.concat({2 * cell_width, cell_height, 4 * cell_width, 2 * cell_height}, ",")
+      end, "The image does not use " .. cell_width .. "x" .. cell_height .. " cells")
+    end
+
+    wait_text(context.remote, "GRAPHICS_READY")
+    test.ok(select(2, context.remote:update()).viewer, "The remote session is not a Viewer")
+    wait_image(8, 16)
+    -- A Viewer can change its font size.
+    test.ok(context.remote:resize(80, 10, 10, 20))
+    wait_image(10, 20)
+    context.remote:write("replace\r")
+    wait_text(context.remote, "GRAPHICS_BLUE")
+    wait_until(function() return not select(2, context.remote:update()).viewer end,
+      "The remote session did not take control")
+    wait_image(10, 20)
+  end)
+
   test.it("answers a waiting list only when the Machine's sessions change", function(context)
     local err, first = call(context.owner, "terminal.list", {project = context.project})
     test.is_nil(err)

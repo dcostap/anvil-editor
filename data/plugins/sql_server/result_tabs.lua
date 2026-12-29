@@ -194,7 +194,7 @@ end
 
 function pin_rect(rect, out)
   local size = pin_width(rect.h)
-  local inset = tab.TOP_INSET + math.floor(2 * SCALE)
+  local inset = tab.top_inset() + math.floor(2 * SCALE)
   out.x, out.y = rect.x + rect.w - size - math.floor(style.padding.x / 3), rect.y + inset
   out.w, out.h = size, math.max(1, rect.h - inset - math.floor(2 * SCALE))
   return out
@@ -294,8 +294,8 @@ function ResultTabs:insert_rect(index)
   local last = self.tab_rects[#self.tab_rects]
   local x = rect and rect.x or last and last.x + last.w or self.position.x
   local width = math.max(2, math.floor(2 * SCALE))
-  return { x = x - width / 2, y = self.position.y + tab.TOP_INSET, w = width,
-    h = math.max(1, self:strip_height() - tab.TOP_INSET) }
+  return { x = x - width / 2, y = self.position.y + tab.top_inset(), w = width,
+    h = math.max(1, self:strip_height() - tab.top_inset()) }
 end
 
 function ResultTabs:drop_target(view, x, y)
