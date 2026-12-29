@@ -41,4 +41,11 @@ function M.find(line, accept)
   end
 end
 
+---Opens an image in the Image Overlay. Another file or a folder shows its menu at (x, y).
+function M.open(path, x, y)
+  if require("core.image_formats").is_supported(path) and require("core.image_overlay").open(path) then return end
+  local items = require("core.file_link_menu").items(path)
+  if items then require("core.context_menu").open(x, y, items) end
+end
+
 return M

@@ -20,11 +20,12 @@ local function new_conversation(view)
     terminal = function() return view.session_id end,
     project = function() return view:record_project_path() end,
     client = function()
-      if view.host then return view:shell_machine(), "The Machine is not connected" end
-      return external_agents.client()
+      local machine = view:shell_machine()
+      if machine then return machine end
+      return external_agents.own_client()
     end,
     cwd = function() return view:get_cwd() end,
-    on_this_pc = function() return not view.host end,
+    on_this_pc = function() return view:shell_machine() == nil end,
     add_box = function(box) panes.register_focus_target(view, box) end,
     remove_box = function(box) panes.unregister_focus_target(box) end,
     shown = function()
@@ -49,9 +50,7 @@ end
 local function shown(view) return view.conversation_shown and view.conversation or nil end
 
 -- A Conversation has the focus through the box that takes its keys.
-local function has_focus(conversation)
-  return conversation ~= nil and core.active_view ~= nil and core.active_view.conversation == conversation
-end
+local function has_focus(conversation) return conversation ~= nil and core.active_view == conversation.focused end
 
 ---Shows Pi's Conversation in `view`, or its Terminal when `on` is false.
 function M.show(view, on)
@@ -165,17 +164,26 @@ end, {
 local function in_box(applies)
   return function()
     local box = core.active_view
-    local conversation = box and box.conversation
-    if not conversation or not conversation.submit then return false end
+    local conversation = box and box.in_conversation
+    if not conversation then return false end
     if applies and not applies(conversation, box) then return false end
     return true, conversation, box
   end
 end
 
+command.add(in_box(function(conversation, box) return conversation:enter_applies(box) end), {
+  ["conversation:send"] = function(conversation, box) conversation:submit(box) end,
+})
+
+command.add(in_box(function(conversation, box) return conversation:escape_action(box) ~= nil end), {
+  ["conversation:cancel"] = function(conversation, box) conversation:escape_action(box)(); core.redraw = true end,
+})
+
+command.add(in_box(function(conversation) return conversation.picker ~= nil or conversation:ghost() ~= nil end), {
+  ["conversation:complete"] = function(conversation) conversation:complete() end,
+})
+
 command.add(in_box(), {
-  ["conversation:send"] = function(conversation, box) return conversation:submit(box) end,
-  ["conversation:cancel"] = function(conversation, box) return conversation:cancel(box) end,
-  ["conversation:complete"] = function(conversation) return conversation:complete() end,
   ["conversation:insert_new_line"] = function() return command.perform("core:newline") end,
   ["conversation:paste_image"] = function(conversation) return conversation:paste_image(conversation:text_box()) end,
   ["conversation:insert_model"] = command.palette(function(conversation) conversation:insert_model() end,
@@ -196,7 +204,10 @@ command.add(in_box(function(conversation) return conversation.working end), {
   ["conversation:take_queue_back"] = function(conversation) conversation:take_queue() end,
 })
 
-command.add(in_box(function(conversation) return conversation.selection:copy_text() ~= nil end), {
+command.add(in_box(function(conversation, box)
+  -- Selected text goes before a message that the user only clicked.
+  return conversation.selection:selected_text() ~= nil or conversation.selection:copy_text() ~= nil and not box:has_selection()
+end), {
   ["conversation:copy_messages"] = function(conversation) conversation:copy_selection() end,
 })
 

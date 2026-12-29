@@ -1416,6 +1416,7 @@ build_semantic_link_spans = function(view, line_text, line, nodes)
 end
 
 ---A View with `markdown_path_links(path)` shows each absolute path in its prose as a link when the function accepts it.
+---A click calls `markdown_open_path(path, x, y)`.
 function live._add_path_spans(view, line_text, line, nodes, spans)
   local blocked = {}
   for _, span in ipairs(spans) do blocked[#blocked + 1] = { span.col1, span.col2 } end
@@ -1560,7 +1561,7 @@ local function decorate_link_fragment(view, line, span, fragment, opts, formatte
   fragment.cursor = "hand"
   fragment.on_mouse_pressed = function(self, owner, _, button, x, y)
     if button ~= "left" then return false end
-    if self.link.kind == "path" then return live.open_path(self.link.path, x, y) end
+    if self.link.kind == "path" then return owner.markdown_open_path(self.link.path, x, y) end
     owner:set_selection_state({
       selections = { line, span.col1, line, span.col1 },
       last_selection = 1,
@@ -1825,14 +1826,6 @@ function live._path_link(view, line, span, opts)
   }, opts)
   if fragment then live._add_file_icon(view, fragment, span.text) end
   return fragment
-end
-
----Opens an image in the Image Overlay. Another file or a folder shows its menu at (x, y).
-function live.open_path(path, x, y)
-  if require("core.image_formats").is_supported(path) and require("core.image_overlay").open(path) then return true end
-  local items = require("core.file_link_menu").items(path)
-  if items then require("core.context_menu").open(x, y, items) end
-  return true
 end
 
 local function semantic_link_fragments(view, line_text, line, reveal_units, opts)
@@ -7152,6 +7145,9 @@ local function invalidate_metadata_caches(view, event)
   if view.invalidate_visual_metrics then view:invalidate_visual_metrics(PROVIDER_ID) end
   core.redraw = true
 end
+
+---Draws the text of `view` again after something outside of it changed, such as a path that it links to.
+function live.refresh(view) invalidate_metadata_caches(view) end
 
 local function ensure_owner(view)
   if not (view and view.extends and view:extends(Editor) and view.buffer) then return false end

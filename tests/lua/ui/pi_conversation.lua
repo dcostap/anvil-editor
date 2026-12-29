@@ -37,6 +37,7 @@ local function fake_pi()
           {name = "simple", source = "prompt", description = "Simplicity"},
           {name = "limits", source = "extension", description = "Show the limits"}}}
       elseif params.entry_id then
+        if not self.full[params.entry_id] then return {code = "failed", message = "The entry is too large"} end
         return nil, {messages = {{id = params.entry_id, text = self.full[params.entry_id]}}}
       end
       local first, last = 1, #self.entries
@@ -66,6 +67,7 @@ local function fake_pi()
     elseif method == "files.put_temp" then
       return nil, {path = "C:/temp/anvil-pastes/1/" .. params.name}
     end
+    if method == "pi.draft" and self.lose_draft then return {code = "offline", message = "Not connected"} end
     if method == "pi.draft" and self.draft then
       if params.base ~= self.draft then return {code = "failed", message = "The draft changed in Pi's Terminal"} end
       self.draft = params.text
@@ -104,8 +106,8 @@ test.describe("Pi Conversation", function()
     native, context.session = fake_native()
     terminal._set_native_for_tests(native)
     context.pi = fake_pi()
-    context.client = external_agents.client
-    external_agents.client = function() return context.pi.client end
+    context.client = external_agents.own_client
+    external_agents.own_client = function() return context.pi.client end
     context.clipboard = system.get_clipboard()
   end)
 
@@ -116,7 +118,7 @@ test.describe("Pi Conversation", function()
     end
     panes.reset_for_tests()
     terminal._set_native_for_tests(nil)
-    external_agents.client = context.client
+    external_agents.own_client = context.client
     system.set_clipboard(context.clipboard or "")
     if context.active then core.set_active_view(context.active) end
   end)
@@ -449,6 +451,82 @@ test.describe("Pi Conversation", function()
     wait_until(function() return context.pi.draft == conversation.box:get_text() end, "The two drafts differ")
   end)
 
+  test.it("leaves the keys to the Terminal while that shows", function(context)
+    local conversation, view = open(context)
+    command.perform("terminal:toggle_conversation")
+    test.equal(core.active_view, view)
+    for _, name in ipairs {"send", "cancel", "complete", "edit_messages", "insert_model", "paste_image", "insert_new_line"} do
+      test.not_ok(command.is_valid("conversation:" .. name), name .. " must not take a key of the Terminal")
+    end
+    command.perform("terminal:toggle_conversation")
+    test.equal(core.active_view, conversation.box)
+    test.ok(command.is_valid("conversation:send"))
+  end)
+
+  test.it("leaves Tab and Escape to the text when it has no use for them", function(context)
+    local conversation = open(context)
+    core.on_event("textinput", "one two")
+    conversation.box.buffer:set_selection(1, 1, 1, 4)
+    press("escape")
+    test.not_ok(conversation.box:has_selection(), "Escape leaves the selection")
+    test.not_ok(command.is_valid("conversation:complete"))
+    test.not_ok(command.is_valid("conversation:cancel"))
+  end)
+
+  test.it("keeps a refused message and the next draft", function(context)
+    local conversation = open(context)
+    context.pi.refuse = "Pi is busy"
+    core.on_event("textinput", "First")
+    press("return")
+    core.on_event("textinput", "Second")
+    wait_until(function() return conversation.error end, "The refusal did not show")
+    test.equal(conversation.box:get_text(), "First\n\nSecond")
+  end)
+
+  test.it("sends a deletion again after a lost request, and a command only after its draft", function(context)
+    context.pi.draft = "hello world"
+    local conversation, view = open(context)
+    wait_until(function() return conversation.box:get_text() == "hello world" end, "The draft of Pi did not show")
+    context.pi.lose_draft = true
+    conversation.box:set_text("hello")
+    wait_until(function() return conversation.failed_draft end, "The request did not fail")
+    context.pi.lose_draft = nil
+    wait_until(function() return context.pi.draft == "hello" end, "The deletion did not reach Pi")
+    test.equal(conversation.box:get_text(), "hello")
+    context.pi.lose_draft = true
+    conversation.box:set_text("/limits")
+    press("return")
+    wait_until(function() return conversation.error end, "The failure did not show")
+    test.same({core.active_view, conversation.box:get_text(), #context.session.writes}, {conversation.box, "/limits", 0})
+    context.pi.lose_draft = nil
+    press("return")
+    wait_until(function() return core.active_view == view end, "The command did not go to the Terminal")
+    test.equal(context.pi.draft, "")
+  end)
+
+  test.it("sends a text that starts with a path, and shows a sent prompt once", function(context)
+    local conversation = open(context)
+    core.on_event("textinput", "/limits/data.csv is wrong")
+    press("return")
+    wait_until(function() return context.pi.sent[1] end, "The message did not reach Pi")
+    test.equal(context.pi.sent[1].params.text, "/limits/data.csv is wrong")
+    context.pi.entries[1] = {id = "u1", role = "user", text = "/limits/data.csv is wrong"}
+    wait_until(function() return #conversation.messages == 1 end, "The message did not show")
+    context.pi.working = true
+    conversation.box:set_text("/simple now")
+    press("return")
+    wait_until(function() return conversation.outbox[1] and conversation.outbox[1].accepted end, "Pi did not take the prompt")
+    context.pi.entries[2] = {id = "u2", role = "user", text = "Make it as simple as you can."}
+    wait_until(function() return #conversation.messages == 2 end, "The prompt did not show")
+    test.equal(#conversation.outbox, 0)
+  end)
+
+  test.it("does not edit a message that Pi cut", function(context)
+    local conversation = open(context, {{id = "u1", role = "user", text = "The start of", truncated = true, total_chars = 900}})
+    wait_until(function() return conversation.messages[1].incomplete end, "The View did not ask for the rest")
+    test.not_ok(conversation:edit_messages())
+  end)
+
   test.it("sends to the queue, and takes the queue back", function(context)
     context.pi.working, context.pi.draft = true, ""
     local conversation = open(context, talk())
@@ -515,7 +593,8 @@ test.describe("Pi Conversation", function()
     test.not_ok(command.perform("conversation:send_edited"), "The old text sends nothing")
     core.on_event("textinput", " Not the tests.")
     press("return")
-    test.equal(#context.pi.sent, 0, "Enter types a new line in an answer")
+    test.equal(#context.pi.sent, 0)
+    test.equal(core.active_view:get_text(), "Fixed the **build**. Not the tests.\n", "Enter types a new line in an answer")
     test.ok(command.perform("conversation:send_edited"))
     wait_until(function() return context.pi.sent[1] end, "The answer did not reach Pi")
     local sent = context.pi.sent[1].params

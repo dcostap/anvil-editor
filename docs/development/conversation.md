@@ -30,7 +30,7 @@ The message box, a sent message and a message that the user edits all show Markd
 
 A `MessageBox` is a full Editor. It is the active View, so each text command works in it. The commands of the Conversation come first where they apply: `handle_selection_command` gives the Conversation the moves that leave the text, and the key bindings have predicates.
 
-A file goes into a message as its absolute path at the caret. A View with `markdown_path_links(path)` shows each path that the function accepts as a link with the file's name; the caret in the path shows its text. `chat.send` with `literal` keeps the paths in the text for Pi. For Pi on another Machine, the View first copies the file there.
+A file goes into a message as its absolute path at the caret. A View with `markdown_path_links(path)` shows each path that the function accepts as a link with the file's name; the caret in the path shows its text, and a click calls `markdown_open_path(path, x, y)`. `chat.send` with `literal` keeps the paths in the text for Pi. For Pi on another Machine, the View first copies the file there.
 
 ## Draft
 

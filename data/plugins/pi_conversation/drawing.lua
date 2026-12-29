@@ -155,7 +155,7 @@ return function(Conversation)
   -- The frame of a text that the user can send, with its send button: the draft, and a message that the user edits.
   function Conversation:draw_frame(box, x, y, w, h)
     local m = ui.metrics()
-    local focused = self:text_box() == box and core.active_view and core.active_view.conversation == self
+    local focused = self:text_box() == box and core.active_view and core.active_view.in_conversation == self
     surface.draw("well", x, y, w, h, m.group_radius, box == self.box and self.error and style.dialog_danger
       or focused and style.dialog_focus_ring or nil)
   end
@@ -453,7 +453,8 @@ return function(Conversation)
     if not preview or preview.path ~= path then
       preview = {path = path, amount = 0, amount_time = system.get_time()}
       self.preview = preview
-      local image = require("core.image_formats").is_supported(path) and canvas.load_image(path) or nil
+      local file = self:local_file(path)
+      local image = file and require("core.image_formats").is_supported(file) and canvas.load_image(file) or nil
       if image then
         local iw, ih = image:get_size()
         local scale = math.min(1, 320 * SCALE / iw, 200 * SCALE / ih)

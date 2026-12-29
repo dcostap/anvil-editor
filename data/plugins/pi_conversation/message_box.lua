@@ -21,7 +21,7 @@ MessageBox.completion_disabled = true
 ---  on_height()   follows a change of the measured rows
 function MessageBox:new(text, options)
   MessageBox.super.new(self, text, options.on_height)
-  self.conversation = options.conversation
+  self.in_conversation = options.conversation
   self.buffer.read_only = false
   self.scrollable = true
   -- The text belongs to no file. Find, the file commands and the vault's own paste do not apply.
@@ -31,7 +31,7 @@ function MessageBox:new(text, options)
   self:remove_file_drop_provider("markdown-live")
   self:add_clipboard_paste_provider("conversation", {on_clipboard_paste = function()
     local clipboard = system.get_clipboard()
-    return (not clipboard or clipboard == "") and self.conversation:paste_image(self)
+    return (not clipboard or clipboard == "") and self.in_conversation:paste_image(self)
   end})
   local buffer, changed = self.buffer, self.buffer.on_text_change
   function buffer.on_text_change(...)
@@ -115,7 +115,7 @@ end
 
 -- The Conversation takes the moves that leave the text, and those that choose from its list.
 function MessageBox:handle_selection_command(name)
-  return self.conversation:on_move(self, name)
+  return self.in_conversation:on_move(self, name)
 end
 
 MessageBox.get_line_render_selection_state = TextView.get_line_render_selection_state

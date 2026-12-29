@@ -37,6 +37,11 @@ end
 function plugin.client()
   local fs = require "core.fs"
   if fs.machine then return fs.machine end
+  return plugin.own_client()
+end
+
+-- This PC's own server, also for a Project on another Machine.
+function plugin.own_client()
   local projects = require "core.machine_project"
   local own = projects.own_id()
   if not own then return nil, "Anvil's Machine server is not running" end

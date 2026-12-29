@@ -4,13 +4,15 @@
 local core = require "core"
 local common = require "core.common"
 local config = require "core.config"
-local fs = require "core.fs"
 local json = require "core.lsp.json"
+local live_render = require "core.markdown.live_render"
 local MessageText = require "core.markdown.message_text"
 local net = require "net"
+local path_links = require "core.path_links"
 local ui = require "core.ui"
 local List = require "core.ui.list"
 local View = require "core.view"
+local worker_pool = require "core.worker_pool"
 local MessageBox = require "plugins.pi_conversation.message_box"
 local Selection = require "plugins.pi_conversation.selection"
 local transcript = require "plugins.pi_conversation.transcript"
@@ -88,7 +90,7 @@ function Conversation:get_name() return "Conversation" end
 function Conversation:new_box(text)
   local box
   box = MessageBox(text, {conversation = self, on_change = function() self:box_changed(box) end, on_height = function() self:changed() end})
-  box.markdown_path_links = function(path) return self:is_file(path) end
+  self:show_paths(box)
   self.session.add_box(box)
   return box
 end
@@ -100,20 +102,48 @@ end
 
 ---Gives the keys to `box`.
 function Conversation:focus(box)
-  local had_focus = core.active_view and core.active_view.conversation == self
+  local had_focus = core.active_view and core.active_view.in_conversation == self
   self.focused = box
   if had_focus and core.active_view ~= box then core.set_active_view(box) end
   core.redraw = true
 end
 
--- True for a path that shows as a link: a file or folder of this PC, or a file that went to Pi's Machine from here.
+-- `text` shows a path as a link when it names a file or folder of this PC, or a file that went to Pi's Machine from here.
+function Conversation:show_paths(text)
+  text.markdown_path_links = function(path) return self:is_file(path) end
+  text.markdown_open_path = function(path, x, y)
+    local file = self:local_file(path)
+    if file then path_links.open(file, x, y) end
+    return true
+  end
+end
+
+---The file on this PC that `path` in a message names, or nil.
+function Conversation:local_file(path)
+  if self.session.on_this_pc() then return path end
+  return self.files[path] and self.files[path].source
+end
+
 function Conversation:is_file(path)
-  local known, now = self.files[path], system.get_time()
-  if not known or not known.exists and now > known.time + 2 then
-    known = {exists = not fs.machine and system.get_file_info(path) ~= nil, time = now}
+  local known = self.files[path]
+  if not known then
+    known = {exists = false}
     self.files[path] = known
   end
-  return known.exists
+  if known.exists or known.job or known.checked and system.get_time() < known.checked + 2 or not self.session.on_this_pc() then
+    return known.exists
+  end
+  local function finish(exists)
+    known.job, known.checked, known.exists = nil, system.get_time(), exists
+    if not exists or self.closed then return end
+    for _, entry in pairs(self.texts) do live_render.refresh(entry.view) end
+    for _, box in pairs(self.copies or EMPTY) do live_render.refresh(box) end
+    live_render.refresh(self.box)
+  end
+  known.job = worker_pool.system():submit {kind = "file_info", priority = "interactive", payload = {paths = {path}},
+    on_result = function(message) finish(message.payload.infos[1] and true or false) end,
+    on_error = function() finish(false) end}
+  return false
 end
 
 function Conversation:on_close()
@@ -177,11 +207,14 @@ function Conversation:call(method, params)
   return err, result
 end
 
--- Changes this conversation: `on_done()` runs when Pi accepted it. A refusal shows at the message box.
-function Conversation:act(method, params, on_done)
+-- Changes this conversation: `on_done()` runs when Pi accepted it. A refusal shows at the message box, and runs `on_fail()`.
+function Conversation:act(method, params, on_done, on_fail)
   params.instance = self.instance
   self:request(method, params, function(err)
-    if err then return self:set_error(err.message or err.code) end
+    if err then
+      if on_fail then on_fail() end
+      return self:set_error(err.message or err.code)
+    end
     self.hurry = true
     if on_done then on_done() end
   end)
@@ -197,7 +230,7 @@ function Conversation:follow()
     local shown = self.session.shown()
     -- The draft also goes to Pi when the user just switched to its Terminal.
     self:sync_draft()
-    if shown and not self.closed then
+    if (shown or self.failed_draft) and not self.closed then
       local again = self:refresh()
       if again then goto continue end
     end
@@ -218,6 +251,7 @@ end
 
 -- One draft: Pi's own editor holds it, and the box shows it. So the user can switch between the two at any time, and
 -- what saves Pi's draft, such as an extension, also saves this one. `pi_draft` is the last text that both had.
+-- `failed_draft` is a text that Pi perhaps got: a request for it failed, and the next read tells.
 
 -- Pi's editor changes these characters in the text that it gets.
 local function in_editor(text) return (text:gsub("\r\n?", "\n"):gsub("\t", "    ")) end
@@ -225,30 +259,39 @@ local function in_editor(text) return (text:gsub("\r\n?", "\n"):gsub("\t", "    
 -- Sends the draft to Pi after a change, and then does what waits for it.
 function Conversation:sync_draft()
   self.draft_due = nil
-  local text = in_editor(self.box:get_text())
-  if self.pi_draft and text ~= self.pi_draft and self.instance then
+  local err
+  while not err and not self.failed_draft and self.pi_draft and self.instance do
+    -- The user can type during a request, so the text can have changed again.
+    local text = in_editor(self.box:get_text())
+    if text == self.pi_draft then break end
     local params = {instance = self.instance, text = text, base = self.pi_draft}
-    if #json.encode(params) > MAX_DRAFT then self:set_error("This text is too long for Pi's Terminal")
+    if #json.encode(params) > MAX_DRAFT then
+      err = {message = "This text is too long for Pi's Terminal"}
+      self:set_error(err.message)
     else
-      local err = self:call("pi.draft", params)
+      err = self:call("pi.draft", params)
       if self.closed then return end
-      -- After an error, Pi can have either text. The next read tells.
-      self.pi_draft = not err and in_editor(text) or nil
+      if err then self.failed_draft = text else self.pi_draft = text end
     end
   end
   local after = self.after_draft
+  -- After a failed request, the next read comes first, unless Pi cannot answer at all.
+  if not after or self.failed_draft and not err and not self.failure then return end
   self.after_draft = nil
-  if after then after() end
+  after(err or self.failed_draft and {message = self.failure} or nil)
 end
 
----Runs `action` in the reading thread, when Pi's editor has the text of the box.
+---Runs `action(err)` in the reading thread, when Pi's editor has the text of the box, or when that failed.
 function Conversation:when_synced(action)
   self.after_draft, self.hurry = action, true
 end
 
 local function receive_draft(self, draft)
-  local text = in_editor(self.box:get_text())
-  if self.pi_draft == nil then
+  local text, failed = in_editor(self.box:get_text()), self.failed_draft
+  self.failed_draft = nil
+  if failed and draft == self.pi_draft then return -- The request did not arrive. The next one has the same base.
+  elseif failed and draft == failed then self.pi_draft = draft; return
+  elseif self.pi_draft == nil or failed then
     -- The first draft from Pi, or both sides changed. No text gets lost: an extension of Pi can have an older draft.
     if text == "" or text == self.saved_draft and draft ~= "" then text = draft
     elseif draft ~= "" and not text:find(draft, 1, true) then text = draft:find(text, 1, true) and draft or draft .. "\n\n" .. text end
@@ -275,7 +318,7 @@ function Conversation:refresh()
     if err.code == "replaced" then
       -- Pi started another conversation in this Terminal.
       self:reset()
-      self.instance, self.setup, self.pi_context, self.rewound, self.pi_draft = nil, nil, nil, nil, nil
+      self.instance, self.setup, self.pi_context, self.rewound, self.pi_draft, self.failed_draft = nil, nil, nil, nil, nil, nil
       return true
     elseif message:find("current branch", 1, true) then
       -- Pi went back in its session tree.
@@ -347,6 +390,13 @@ local function comparable(text)
   return (text:gsub("%[Image: original[^\n]*%]", ""):gsub("%[image%]", ""):gsub("%s+", ""))
 end
 
+-- True for a text that Pi replaces with one of its prompts or skills.
+function Conversation:is_prompt(text)
+  local name = text:match("^/(%S+)")
+  for _, command in ipairs(name and self.commands or EMPTY) do if command.name == name then return true end end
+  return false
+end
+
 function Conversation:add_messages(entries, before)
   local known = {}
   for _, message in ipairs(self.messages) do known[message.id] = true end
@@ -363,7 +413,9 @@ function Conversation:add_messages(entries, before)
     for _, message in ipairs(added) do
       self.messages[#self.messages + 1] = message
       if message.role == "user" then
+        local prompt
         for i, sent in ipairs(self.outbox) do
+          if sent.accepted and self:is_prompt(sent.text) then prompt = prompt or i end
           local wanted = comparable(sent.text)
           if comparable(message.text or ""):sub(1, #wanted) == wanted then
             table.remove(self.outbox, i)
@@ -371,9 +423,12 @@ function Conversation:add_messages(entries, before)
             self.texts[message.id], self.texts[sent.key] = self.texts[sent.key], nil
             self.moves[message.id], self.moves[sent.key] = self.moves[sent.key], nil
             self.births[message.id], self.seen[message.id] = {amount = 0.6}, true
+            prompt = nil
             break
           end
         end
+        -- Pi writes the text of a prompt or skill, not its command.
+        if prompt then table.remove(self.outbox, prompt) end
       elseif message.role == "toolResult" then
         self.git_due = true
       end
@@ -387,7 +442,7 @@ function Conversation:add_messages(entries, before)
         self.partial = nil
       end
     end
-    if self.stick and #self.messages > MAX_ENTRIES then
+    if self:at_end() and #self.messages > MAX_ENTRIES then
       local kept = {}
       for i = #self.messages - KEEP_ENTRIES + 1, #self.messages do kept[#kept + 1] = self.messages[i] end
       self.messages, self.older = kept, kept[1].id
@@ -458,14 +513,22 @@ function Conversation:read_entry(message)
     offset = number(part.next_offset)
     if not offset then break end
   end
-  return table.concat(parts) .. (offset and "\n…" or "")
+  return table.concat(parts) .. (offset and "\n…" or ""), nil, offset ~= nil
 end
 
 local function complete(self, message)
-  local text = self:read_entry(message)
-  -- An entry that Pi cannot give in full stays as it is, without another try.
+  local text, _, cut = self:read_entry(message)
+  -- An entry that Pi cannot give in full stays as it is, without another try. It cannot replace the whole one.
   if text then message.text, message.capped = text, nil end
+  message.incomplete = not text or cut or nil
   message.truncated = nil
+end
+
+-- True when the text of `message` is not whole. In a capped one, only the arguments of its tools can miss a part.
+local function is_cut(message)
+  if message.incomplete then return true end
+  return message.truncated and message.role ~= "toolResult"
+    and (not message.capped or ((message.text or ""):ulen() or 0) < (number(message.total_chars) or 0)) or false
 end
 
 -- Loads the rest of each message that Pi cut to fit its page. A tool call loads its rest when the user opens it.
@@ -473,9 +536,7 @@ function Conversation:complete_messages()
   local changed = false
   for i = #self.messages, 1, -1 do
     local message = self.messages[i]
-    local cut = message.truncated and message.role ~= "toolResult"
-      and (not message.capped or ((message.text or ""):ulen() or 0) < (number(message.total_chars) or 0))
-    if cut and not self.closed then complete(self, message); changed = true end
+    if not message.incomplete and is_cut(message) and not self.closed then complete(self, message); changed = true end
   end
   if changed then self:rebuild() end
 end
@@ -489,7 +550,9 @@ function Conversation:send(box, queue)
   if box ~= self.box then return self:send_edited(box) end
   local text = box:get_text():gsub("^%s*\n", ""):gsub("%s+$", "")
   if self.uploads > 0 then return false end
-  local name, args = text:match("^/([%w:._%-]+)%s*(.*)$")
+  -- A path such as "/export/data" is no command.
+  local name, args = (text .. "\n"):match("^/([%w:._%-]+)%s+(.*)$")
+  args = args and args:gsub("%s+$", "")
   if name and self:run_command(name, args) then return true end
   if text == "" or not self.instance then return false end
   self.suggestion = nil
@@ -514,16 +577,18 @@ end
 function Conversation:sent(sent, err, box)
   if not err then sent.accepted, self.hurry = system.get_time(), true; return end
   for i, item in ipairs(self.outbox) do if item == sent then table.remove(self.outbox, i); break end end
-  if box and box:get_text() == "" then box:set_text(sent.text) end
+  -- The user can have started the next message.
+  box:set_text(box:is_blank() and sent.text or sent.text .. "\n\n" .. box:get_text())
   self:set_error(err.message or err.code)
   self:changed()
 end
 
 -- True when Send does something in `box`. An answer of Pi must be another text first.
 function Conversation:can_send(box)
-  if box == self.box then return box:get_text():find("%S") ~= nil and self.uploads == 0 and self.instance ~= nil end
+  if box:is_blank() or self.uploads > 0 or not self.instance then return false end
+  if box == self.box then return true end
   local block = box.block
-  return block ~= nil and not block.author and not box:is_blank() and self.instance ~= nil
+  return block ~= nil and not block.author and not box.buffer.read_only
     and (block.kind == "user" or box:get_text() ~= box.original)
 end
 
@@ -532,11 +597,13 @@ end
 function Conversation:send_edited(box)
   if not self:can_send(box) then return false end
   local block, text = box.block, box:get_text():gsub("%s+$", "")
+  -- The text stays as Pi gets it, until Pi went back.
+  box.buffer.read_only = true
   self:act("pi.rewind", {entry = block.message.id, text = text, part = block.part}, function()
     self:leave_messages(block.message)
     self:stop_editing()
     if block.kind == "user" then self:show_sent(text, box).accepted = system.get_time() end
-  end)
+  end, function() box.buffer.read_only = false end)
   return true
 end
 
@@ -551,8 +618,8 @@ end
 
 ---Takes the messages that wait for Pi back into the box.
 function Conversation:take_queue()
-  self:when_synced(function()
-    local err = self:call("pi.dequeue", {instance = self.instance})
+  self:when_synced(function(err)
+    err = err or self:call("pi.dequeue", {instance = self.instance})
     if err then return self:set_error(err.message or err.code) end
     for i = #self.outbox, 1, -1 do if self.outbox[i].accepted then table.remove(self.outbox, i) end end
     self:changed()
@@ -588,7 +655,12 @@ function Conversation:run_command(name, args)
     if command.name == name and (command.source == "extension" or command.source == "builtin") then
       self.box:set_text("")
       -- Pi types it after its editor is empty too.
-      self:when_synced(function() self.session.open_terminal("/" .. name .. (args ~= "" and " " .. args or "")) end)
+      local text = "/" .. name .. (args ~= "" and " " .. args or "")
+      self:when_synced(function(err)
+        if not err then return self.session.open_terminal(text) end
+        if self.box:is_blank() then self.box:set_text(text) end
+        self:set_error(err.message or err.code)
+      end)
       return true
     end
   end
@@ -794,13 +866,14 @@ local function insert_path(box, path)
   box:insert(((before == "" or before:find("%s")) and "" or " ") .. path .. (after == " " and "" or " "))
 end
 
-function Conversation:upload(box, name, bytes)
+-- `source` is the same file on this PC, if there is one.
+function Conversation:upload(box, name, bytes, source)
   self.uploads = self.uploads + 1
   self:request("files.put_temp", {name = name}, function(err, result)
     self.uploads = self.uploads - 1
     if err then return self:set_error(name .. ": " .. tostring(err.message or err.code)) end
-    self.files[result.path] = {exists = true}
-    insert_path(box.closed and self.box or box, result.path)
+    self.files[result.path] = {exists = true, source = source}
+    if not box.closed then insert_path(box, result.path) end
   end, bytes)
   core.redraw = true
 end
@@ -839,7 +912,7 @@ function Conversation:on_drop(drop)
       local limit = require("core.machine_client").MAX_FILE
       local file = info and info.type == "file" and info.size <= limit and io.open(path, "rb")
       if file then
-        self:upload(box, common.basename(path), file:read("*a"))
+        self:upload(box, common.basename(path), file:read("*a"), path)
         file:close()
       else
         self:set_error(common.basename(path) .. ": only files up to 16 MiB can go to Pi")
@@ -1095,7 +1168,7 @@ function Conversation:update_git()
   local folder = self.session.cwd()
   if not folder or not backend.is_enabled() then self.git_job = nil; return end
   local git = {}
-  backend.run_git(folder, {"status", "--porcelain=v2", "--branch", "-z"}, {low_priority = true}, function(result)
+  backend.run_git(folder, {"status", "--porcelain=v2", "--branch", "--untracked-files=all", "-z"}, {low_priority = true}, function(result)
     if self.closed then return end
     if not result then self.git, self.git_job = nil, nil; return end
     git.branch = result.stdout:match("# branch%.head ([^%z]+)")
@@ -1127,6 +1200,9 @@ local function button_size() return ui.metrics().control_xs_h end
 local function footer_h() return ui.role_font("meta"):get_height() + 2 * ui.metrics().gap + 2 * ui.metrics().text_gap end
 Conversation.sizes = {row = row_h, button = button_size, footer = footer_h}
 
+-- Only a whole message can take the place of the old one.
+local function editable(block) return not is_cut(block.message) end
+
 -- The room for the send button at the right of a message. A sent message keeps it, so its text does not wrap anew.
 local function trail_w() return button_size() + ui.metrics().gap end
 
@@ -1139,7 +1215,7 @@ function Conversation:text_for(key, text)
   local entry = self.texts[key]
   if not entry then
     entry = {view = MessageText(text, function() self:changed() end)}
-    entry.view.markdown_path_links = function(path) return self:is_file(path) end
+    self:show_paths(entry.view)
     self.texts[key] = entry
   else
     entry.view:set_text(text)
@@ -1228,9 +1304,9 @@ function Conversation:layout(width)
   end
   for index, block in ipairs(self.blocks) do
     if block.kind == "user" then
-      add_card({kind = "user", block = block, author = block.author, editable = true}, block.key, block.text)
+      add_card({kind = "user", block = block, author = block.author, editable = editable(block)}, block.key, block.text)
     elseif block.kind == "assistant" then
-      add_text({kind = "assistant", block = block, editable = true}, block.key, block.text, 0, width, 0, m.section_gap)
+      add_text({kind = "assistant", block = block, editable = editable(block)}, block.key, block.text, 0, width, 0, m.section_gap)
     elseif block.kind == "line" then
       add({kind = "line", key = block.key, block = block}, ui.role_font("meta"):get_height(), m.section_gap)
     elseif block.kind == "summary" then
@@ -1554,38 +1630,37 @@ function Conversation:on_text_input(text)
   return true
 end
 
----What Enter does in `box`: it chooses from a list, or sends. In an answer of Pi it types a new line.
+---True when Enter chooses from a list or sends in `box`. In an answer of Pi it types a new line.
+function Conversation:enter_applies(box)
+  return self.picker ~= nil or not box.block or box.block.kind == "user"
+end
+
 function Conversation:submit(box)
   local picker = self.picker
-  if picker and (box == picker.input or picker.kind == "command" and box == self.box) then
+  if picker then
     local row = picker.list:selected_row()
     if row then self:choose(row) end
-    return true
-  end
-  if box.block and box.block.kind ~= "user" then return false end
-  self:send(box)
-  return true
+  else self:send(box) end
 end
 
----What Tab does: it completes the command, or takes the text that shows after the caret. Returns false without one.
+---What Tab does: it completes the command, or takes the text that shows after the caret.
 function Conversation:complete()
   local picker = self.picker
-  if picker then self:choose(picker.list:selected_row(), picker.kind == "command"); return true end
-  return self:accept_ghost()
+  if picker then self:choose(picker.list:selected_row(), picker.kind == "command") else self:accept_ghost() end
 end
 
----What Escape does. It leaves the innermost thing first, and stops Pi last. Returns false when nothing is left.
-function Conversation:cancel(box)
-  if self.picker then self:close_picker()
-  elseif self.popover then self.popover = nil
+---What Escape does in `box`, as a function, or nil when nothing is left. It leaves the innermost thing first, and stops
+---Pi last.
+function Conversation:escape_action(box)
+  if self.picker then return function() self:close_picker() end
+  elseif self.popover then return function() self.popover = nil end
   -- One caret is left first, as in each Editor.
-  elseif box:has_selection() then return false
-  elseif self.selection.focus or self.selection:selected_text() then self.selection:clear()
-  elseif self.copies then self:stop_editing()
-  elseif self.suggestion and box:get_text() == "" then self.dismissed_suggestion, self.suggestion = self.suggestion, nil
-  else return self:stop() end
-  core.redraw = true
-  return true
+  elseif box:has_selection() then return nil
+  elseif self.selection.focus or self.selection:selected_text() then return function() self.selection:clear() end
+  elseif self.copies then return function() self:stop_editing() end
+  elseif self.suggestion and box:get_text() == "" then
+    return function() self.dismissed_suggestion, self.suggestion = self.suggestion, nil end
+  elseif self.working and not self.stopping then return function() self:stop() end end
 end
 
 ---Copies the messages that the user selected or clicked. Returns false without them.
