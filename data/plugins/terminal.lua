@@ -1603,7 +1603,9 @@ function TerminalView:service_session(include_rows)
         core.log_quiet("Terminal Session %s runs editor:open from %s", self.session_id, pane.id)
         command.perform_with_context("editor:open", { source_pane = pane, placement = "current" })
       else
-        for _, path in ipairs(request.paths) do
+        -- Each new Pane comes first, so the last file opens first to keep the files in order.
+        for index = #request.paths, 1, -1 do
+          local path = request.paths[index]
           core.log_quiet("Terminal Session %s opens file: %s", self.session_id, path)
           local opened, err = core.open_file(path, { pane = pane, placement = "new", reason = "terminal-open" })
           if opened == nil then core.error("Cannot open %s: %s", path, tostring(err)) end

@@ -18,8 +18,14 @@ function FakeTerminal:new(session)
 end
 function FakeTerminal:get_name() return self.session_id end
 
-local function file() return panes.create {factory = function() return View() end} end
-local function terminal(session) return panes.create {factory = function() return FakeTerminal(session) end} end
+-- Panes in the order of their creation. A new Pane comes first without this.
+local function append(opts)
+  opts.after_group = panes.groups[#panes.groups]
+  return panes.create(opts)
+end
+
+local function file() return append {factory = function() return View() end} end
+local function terminal(session) return append {factory = function() return FakeTerminal(session) end} end
 
 -- Seam: shell requests delivered through the public event handler.
 local function request(value, x, y)

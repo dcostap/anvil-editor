@@ -47,6 +47,12 @@ local function names(values)
   return result
 end
 
+-- Panes in the order of their creation. A new Pane comes first without this.
+local function append(opts)
+  opts.after_group = panes.groups[#panes.groups]
+  return panes.create(opts)
+end
+
 test.describe("Pane manager", function()
   local set_active_view
   local global_prompt_enter
@@ -97,13 +103,20 @@ test.describe("Pane manager", function()
     test.ok(panes.validate())
   end)
 
-  test.it("appends each new Pane as a singleton group", function()
+  test.it("puts each new Pane first, as a singleton group", function()
     local one = panes.create { factory = factory("one") }
     local two = panes.create { factory = factory("two") }
-    test.same(names(panes.ordered()), { "one", "two" })
-    test.equal(panes.number(one), 1)
-    test.equal(panes.number(two), 2)
+    test.same(names(panes.ordered()), { "two", "one" })
+    test.equal(panes.number(two), 1)
+    test.equal(panes.number(one), 2)
     test.not_equal(one.group, two.group)
+    -- A Pane that leaves its Pane Group for a new one is a new Tab too.
+    local split = panes.split(one, "right", { factory = factory("split") })
+    panes.detach(split)
+    test.same(names(panes.ordered()), { "split", "two", "one" })
+    panes.present(FakeView("moved"), { pane = one })
+    panes.move_current_view_to_new_group(one)
+    test.same(names(panes.ordered()), { "moved", "split", "two", "one" })
   end)
 
   test.it("splits next to the source in deterministic order", function()
@@ -292,8 +305,8 @@ test.describe("Pane manager", function()
   end)
 
   test.it("copies the Current View to a numbered destination Pane", function()
-    local destination = panes.create { factory = factory("destination") }
-    local source = panes.create { factory = factory("source") }
+    local destination = append { factory = factory("destination") }
+    local source = append { factory = factory("source") }
     source.current_view.copy_name = "source copy"
     local prompt
     core.global_prompt_bar.enter = function(_, _, options)
@@ -402,12 +415,12 @@ test.describe("Pane manager", function()
   end)
 
   test.it("moves a complete Pane to an existing Pane through the destination prompt", function()
-    local destination = panes.create { factory = factory("X") }
+    local destination = append { factory = factory("X") }
     panes.present(FakeView("Y"), { pane = destination })
     panes.present(FakeView("Z"), { pane = destination })
     panes.back(destination)
 
-    local source = panes.create { factory = factory("A") }
+    local source = append { factory = factory("A") }
     panes.present(FakeView("B"), { pane = source })
     panes.present(FakeView("C"), { pane = source })
     panes.present(FakeView("D"), { pane = source })
@@ -471,9 +484,9 @@ test.describe("Pane manager", function()
   end)
 
   test.it("renumbers after closing and permits zero Panes", function()
-    local one = panes.create { factory = factory("one") }
-    local two = panes.create { factory = factory("two") }
-    local three = panes.create { factory = factory("three") }
+    local one = append { factory = factory("one") }
+    local two = append { factory = factory("two") }
+    local three = append { factory = factory("three") }
     test.ok(panes.close(two))
     test.same(names(panes.ordered()), { "one", "three" })
     test.equal(panes.number(three), 2)
@@ -530,10 +543,10 @@ test.describe("Pane manager", function()
   end)
 
   test.it("shows the Launcher after a close leaves only attention marks and Snoozed Panes", function()
-    local closing = panes.create { factory = factory("closing") }
-    local parked = panes.create { factory = factory("parked") }
+    local closing = append { factory = factory("closing") }
+    local parked = append { factory = factory("parked") }
     panes.snooze(parked)
-    local unread = panes.create { factory = factory("unread") }
+    local unread = append { factory = factory("unread") }
     unread.current_view.terminal_view, unread.current_view.session_id = true, "last-unread"
     unread.current_view.state, unread.current_view.bell_at = "running", os.time()
     panes.focus(closing)

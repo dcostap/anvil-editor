@@ -448,7 +448,7 @@ function M:launch(args, caller, pi)
   local view, err = require("plugins.terminal").open(options)
   assert(view, err)
   view.input_used = true
-  if args.tab_group then assert(panes.set_tab_group({panes.pane_for_view(view)}, args.tab_group)) end
+  if args.tab_group then assert(panes.set_tab_group({panes.pane_for_view(view)}, args.tab_group, true)) end
   if pi then view:begin_pi_launch(nil, args.model) end
   local result = watch_terminal(self, view, {command = command, pi = pi, task = args.task,
     caller = caller, provider = args.provider, model = args.model, thinking = args.thinking})

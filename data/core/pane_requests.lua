@@ -305,7 +305,7 @@ local function execute(request, x, y)
     if request.tab_group then
       local opened = {}
       for _, open in ipairs(panes.ordered()) do if not before[open] then opened[#opened + 1] = open end end
-      local grouped, err = panes.set_tab_group(opened, request.tab_group)
+      local grouped, err = panes.set_tab_group(opened, request.tab_group, true)
       if not grouped then return nil, err end
     end
     core.log_quiet("Sidebar command: %s Pane=%s performed=%s", request.command, tostring(request.pane),
@@ -314,7 +314,9 @@ local function execute(request, x, y)
   end
   -- An external launch names files, including new ones. Each opens in a new Pane, as from a Terminal.
   if action == "launch" then
-    for _, path in ipairs(request.files) do
+    -- Each new Pane comes first, so the last file opens first to keep the files in order.
+    for index = #request.files, 1, -1 do
+      local path = request.files[index]
       local opened, err = core.open_file(path, { placement = "new", reason = "launch" })
       core.log_quiet("Pane request: launch opened %s: %s", path, opened and "yes" or tostring(err))
       if opened == nil then core.error("Cannot open %s: %s", path, tostring(err)) end

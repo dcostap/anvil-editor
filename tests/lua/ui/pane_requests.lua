@@ -16,7 +16,8 @@ local function request(value, x, y)
   core.on_event("panerequest", common.serialize(value, {escape = true}), x or -1, y or -1, 0)
 end
 local function create()
-  return panes.create {factory = function() return View() end}
+  -- In the order of creation. A new Pane comes first without this.
+  return panes.create {factory = function() return View() end, after_group = panes.groups[#panes.groups]}
 end
 local function move(pane, mode, anchor, side)
   request {action = "move", pane = pane.id,
@@ -241,7 +242,8 @@ test.describe("Pane requests", function()
       if pane ~= a then opened[#opened + 1] = pane.current_view.buffer.abs_filename end
     end
     test.same(opened, {system.absolute_path(existing), common.normalize_path(new)})
-    test.equal(panes.active().current_view.buffer.abs_filename, common.normalize_path(new))
+    test.equal(panes.ordered()[3], a)
+    test.equal(panes.active(), panes.ordered()[1])
     test.is_nil(system.get_file_info(new), "opening a new file does not create it")
   end)
 

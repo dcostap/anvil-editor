@@ -1034,7 +1034,11 @@ function RootPanel:on_drop_complete()
     return
   end
   local opened, failed = 0, 0
-  for _, filename in ipairs(drop.files) do
+  -- Each new Pane comes first, so the last file opens first to keep the files in order.
+  local first, last, step = 1, #drop.files, 1
+  if target.kind == "new" then first, last, step = last, first, -1 end
+  for index = first, last, step do
+    local filename = drop.files[index]
     if self:open_dropped_file(filename, drop.x, drop.y, target) then
       opened = opened + 1
     else

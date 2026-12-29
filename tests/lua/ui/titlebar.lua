@@ -44,6 +44,12 @@ local function settle(title)
   test.equal(title.tab_scroll, title.tab_scroll_target, "the Tab lane must finish scrolling")
 end
 
+-- Panes in the order of their creation. A new Pane comes first without this.
+local function append(opts)
+  opts.after_group = panes.groups[#panes.groups]
+  return panes.create(opts)
+end
+
 test.describe("Global title bar Pane entries", function()
   local set_active_view, projects, window, window_mode, set_window_mode,
     set_window_hit_test, quit, zoom, set_clip_rect, transitions, scroll_transition, fps,
@@ -123,9 +129,9 @@ test.describe("Global title bar Pane entries", function()
   test.it("keeps Tab order while numbering pending Panes newest first", function()
     local numbered, hold = require "core.numbered_panes", require("core.numbered_panes").HOLD
     numbered.HOLD = 0
-    local one = panes.create { factory = factory("alpha.lua") }
+    local one = append { factory = factory("alpha.lua") }
     local two = panes.split(one, "right", { factory = factory("beta.lua") })
-    local three = panes.create { factory = factory("settings") }
+    local three = append { factory = factory("settings") }
     for index, pane in ipairs {three, one} do
       pane.current_view.terminal_view = true
       pane.current_view.session_id = "title-number-" .. index
@@ -158,9 +164,9 @@ test.describe("Global title bar Pane entries", function()
   end)
 
   test.it("clusters Tabs by Pane Group", function()
-    local one = panes.create { factory = factory("one") }
+    local one = append { factory = factory("one") }
     panes.split(one, "right", { factory = factory("two") })
-    panes.create { factory = factory("three") }
+    append { factory = factory("three") }
     local title = TitleBar()
     title.size.x = 900
     title:update()
@@ -171,9 +177,9 @@ test.describe("Global title bar Pane entries", function()
   end)
 
   test.it("does not paint inactive Tabs specially", function()
-    local one = panes.create { factory = factory("one") }
+    local one = append { factory = factory("one") }
     panes.split(one, "right", { factory = factory("two") })
-    panes.create { factory = factory("three") }
+    append { factory = factory("three") }
     panes.focus(one)
     local title = TitleBar()
     title.size.x = 900
@@ -285,8 +291,8 @@ test.describe("Global title bar Pane entries", function()
   end)
 
   test.it("focuses a Pane from its global entry", function()
-    local one = panes.create { factory = factory("one") }
-    local two = panes.create { factory = factory("two") }
+    local one = append { factory = factory("one") }
+    local two = append { factory = factory("two") }
     local title = TitleBar()
     title.size.x = 900
     title:update()
@@ -299,8 +305,8 @@ test.describe("Global title bar Pane entries", function()
 
   test.it("closes the right-clicked Tab's Pane from its Context Menu", function()
     local context_menu = require "core.context_menu"
-    local one = panes.create { factory = factory("one") }
-    local two = panes.create { factory = factory("two") }
+    local one = append { factory = factory("one") }
+    local two = append { factory = factory("two") }
     local title = TitleBar()
     title.size.x = 900
     title:update()
@@ -317,9 +323,9 @@ test.describe("Global title bar Pane entries", function()
 
   test.it("keeps the right-clicked Tab's Pane when its Context Menu closes the others", function()
     local context_menu = require "core.context_menu"
-    local one = panes.create { factory = factory("one") }
-    panes.create { factory = factory("two") }
-    panes.create { factory = factory("three") }
+    local one = append { factory = factory("one") }
+    append { factory = factory("two") }
+    append { factory = factory("three") }
     local title = TitleBar()
     title.size.x = 900
     title:update()
@@ -340,9 +346,9 @@ test.describe("Global title bar Pane entries", function()
         return view
       end
     end
-    local one = panes.create { factory = file_factory(path) }
-    panes.create { factory = factory("no file") }
-    local three = panes.create { factory = file_factory(core.root_project().path .. PATHSEP .. "active.txt") }
+    local one = append { factory = file_factory(path) }
+    append { factory = factory("no file") }
+    local three = append { factory = file_factory(core.root_project().path .. PATHSEP .. "active.txt") }
     local title = TitleBar()
     title.size.x = 900
     title:update()
@@ -367,10 +373,10 @@ test.describe("Global title bar Pane entries", function()
 
   test.it("copies the right-clicked Pi Tab's stable agent address", function()
     local context_menu = require "core.context_menu"
-    local one = panes.create { factory = factory("Pi") }
+    local one = append { factory = factory("Pi") }
     local view = one.current_view
     view.terminal_view, view.session_id, view.state, view.agent_app = true, "pi-terminal", "running", "pi"
-    panes.create { factory = factory("other") }
+    append { factory = factory("other") }
     local title = TitleBar()
     title.size.x = 900
     title:update()
@@ -409,8 +415,8 @@ test.describe("Global title bar Pane entries", function()
   end)
 
   test.it("uses the full Tab surface to focus its Pane", function()
-    local one = panes.create { factory = factory("one") }
-    panes.create { factory = factory("two") }
+    local one = append { factory = factory("one") }
+    append { factory = factory("two") }
     local title = TitleBar()
     title.size.x = 900
     title:update()
@@ -442,8 +448,8 @@ test.describe("Global title bar Pane entries", function()
   end)
 
   test.it("drags a hidden Pane onto a visible work-area edge", function()
-    local source_pane = panes.create { factory = factory("source") }
-    local target_pane = panes.create { factory = factory("target") }
+    local source_pane = append { factory = factory("source") }
+    local target_pane = append { factory = factory("target") }
     layout.update_rects(target_pane.group.root, { x = 0, y = 50, w = 200, h = 100 })
     local title = TitleBar()
     title.size.x = 900
@@ -481,9 +487,9 @@ test.describe("Global title bar Pane entries", function()
   end)
 
   test.it("drags a Pane to a title boundary as a singleton group", function()
-    local one = panes.create { factory = factory("one") }
+    local one = append { factory = factory("one") }
     local two = panes.split(one, "right", { factory = factory("two") })
-    local three = panes.create { factory = factory("three") }
+    local three = append { factory = factory("three") }
     local title = TitleBar()
     title.size.x = 900
     title:update()
@@ -558,7 +564,7 @@ test.describe("Global title bar Pane entries", function()
   test.it("scrolls hidden Tabs when a Pane drag reaches the lane edge", function()
     local first
     for i = 1, 7 do
-      local pane = panes.create { factory = factory("long-view-name-" .. i) }
+      local pane = append { factory = factory("long-view-name-" .. i) }
       first = first or pane
     end
     panes.focus(first)
@@ -578,9 +584,9 @@ test.describe("Global title bar Pane entries", function()
   end)
 
   test.it("marks Pane Group boundaries and closes a Tab with middle-click", function()
-    local one = panes.create { factory = factory("one") }
+    local one = append { factory = factory("one") }
     panes.split(one, "right", { factory = factory("two") })
-    panes.create { factory = factory("three") }
+    append { factory = factory("three") }
     local title = TitleBar()
     title.size.x = 900
     title:update()
@@ -595,7 +601,7 @@ test.describe("Global title bar Pane entries", function()
   test.it("smoothly scrolls the Tab lane with fractional wheel input", function()
     local first
     for i = 1, 6 do
-      local pane = panes.create { factory = factory("view-" .. i) }
+      local pane = append { factory = factory("view-" .. i) }
       first = first or pane
     end
     panes.focus(first)
@@ -655,7 +661,7 @@ test.describe("Global title bar Pane entries", function()
   test.it("clamps horizontal scrolling and reveals the focused Tab", function()
     local first, last
     for i = 1, 6 do
-      last = panes.create { factory = factory("view-" .. i) }
+      last = append { factory = factory("view-" .. i) }
       first = first or last
     end
     panes.focus(first)

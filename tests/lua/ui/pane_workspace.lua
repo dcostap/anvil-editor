@@ -30,6 +30,12 @@ local function names()
   return result
 end
 
+-- Panes in the order of their creation. A new Pane comes first without this.
+local function append(opts)
+  opts.after_group = panes.groups[#panes.groups]
+  return panes.create(opts)
+end
+
 test.describe("Pane Workspace state", function()
   local set_active_view
 
@@ -54,10 +60,10 @@ test.describe("Pane Workspace state", function()
   end)
 
   test.it("round-trips ordered groups and split ratios", function()
-    local one = panes.create { factory = factory("one") }
+    local one = append { factory = factory("one") }
     local two = panes.split(one, "right", { factory = factory("two") })
     one.group.root.ratio = 0.3
-    local three = panes.create { factory = factory("three") }
+    local three = append { factory = factory("three") }
     panes.focus(two)
     local state = panes.save_workspace_state(save_view)
 
@@ -201,7 +207,7 @@ test.describe("Pane Workspace state", function()
       return SavedView("good")
     end))
     test.same(names(), { "good" })
-    local new = panes.create { factory = factory("new") }
+    local new = append { factory = factory("new") }
     test.not_equal(new.id, "pane-2"); test.not_equal(new.id, "pane-3")
     local saved = panes.save_workspace_state(save_view)
     test.ok(panes.restore_workspace_state(saved, load_view))
@@ -212,9 +218,9 @@ test.describe("Pane Workspace state", function()
   end)
 
   test.it("restores every Pane when the saved location of one View cannot restore", function()
-    panes.create { factory = factory("one") }
-    panes.create { factory = factory("bad") }
-    panes.create { factory = factory("three") }
+    append { factory = factory("one") }
+    append { factory = factory("bad") }
+    append { factory = factory("three") }
     local state = panes.save_workspace_state(save_view)
     local ok, restored = pcall(panes.restore_workspace_state, state, function(saved)
       local view = load_view(saved)

@@ -18,6 +18,12 @@ local function names()
   return result
 end
 
+-- Panes in the order of their creation. A new Pane comes first without this.
+local function append(opts)
+  opts.after_group = panes.groups[#panes.groups]
+  return panes.create(opts)
+end
+
 test.describe("Pane navigation and movement", function()
   local set_active_view
 
@@ -128,7 +134,7 @@ test.describe("Pane navigation and movement", function()
     panes.detach(one)
     test.equal(#panes.groups, 2)
     test.not_equal(one.group, two.group)
-    test.same(names(), { "two", "one" })
+    test.same(names(), { "one", "two" })
   end)
 
   test.it("uses edge drop zones to move a Pane", function()
@@ -179,8 +185,8 @@ test.describe("Pane navigation and movement", function()
   end)
 
   test.it("swaps complete Panes across Pane Groups through the work-area center", function()
-    local one = panes.create { factory = factory("one") }
-    local two = panes.create { factory = factory("two") }
+    local one = append { factory = factory("one") }
+    local two = append { factory = factory("two") }
     local one_group, two_group = one.group, two.group
     panes.focus(one)
     layout.update_rects(one.group.root, { x = 0, y = 0, w = 200, h = 100 })
@@ -198,9 +204,9 @@ test.describe("Pane navigation and movement", function()
   end)
 
   test.it("moves a Pane to a Pane Group boundary as a singleton", function()
-    local one = panes.create { factory = factory("one") }
+    local one = append { factory = factory("one") }
     local two = panes.split(one, "right", { factory = factory("two") })
-    local three = panes.create { factory = factory("three") }
+    local three = append { factory = factory("three") }
 
     test.equal(panes.move_to_group_boundary(two, three, "before"), two)
     test.same(names(), { "one", "two", "three" })

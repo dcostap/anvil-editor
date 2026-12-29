@@ -55,7 +55,7 @@ function tab_groups.members(id)
   return result
 end
 
----Adds a Tab Group with the Panes in `members`, at the place of the first one, or else at the end of the Project.
+---Adds a Tab Group with the Panes in `members`, at the place of the first one, or else first in the Project.
 function tab_groups.create(fields, members)
   if #panes.tab_groups >= tab_groups.LIMIT then return nil, "This Project has too many Tab Groups" end
   local value = {id = "tabs-" .. require("net").random_token():sub(1, 12)}
@@ -64,7 +64,8 @@ function tab_groups.create(fields, members)
   if value.prompt and not tab_groups.can_prompt() then return nil, NO_PROMPT end
   local group, err = tab_groups.valid(value)
   if not group then return nil, err end
-  panes.tab_groups[#panes.tab_groups + 1] = group
+  group.before = panes.groups[1] and panes.groups[1].id
+  table.insert(panes.tab_groups, 1, group)
   panes.tab_groups_changed("created Tab Group " .. group.id)
   if members and #members > 0 then
     local moved, reason = panes.move_tab_group(group.id, members[1], "before")

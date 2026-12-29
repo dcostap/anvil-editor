@@ -1,4 +1,5 @@
 local core = require "core"
+local command = require "core.command"
 local common = require "core.common"
 local panes = require "core.panes"
 local pane_report = require "core.pane_report"
@@ -72,11 +73,32 @@ test.describe("Tab Groups", function()
   end)
 
   local function filled()
-    local a, b, c, d = open "a", open "b", open "c", open "d"
+    local d, c, b, a = open "d", open "c", open "b", open "a"
     local work = test.ok(tab_groups.create {name = "work"})
     test.ok(panes.set_tab_group({b, c}, work.id))
+    test.ok(panes.move_tab_group(work.id))
     return work, a, b, c, d
   end
+
+  test.it("comes first in the Project, and so does a new Tab in it", function()
+    local work = filled()
+    test.ok(tab_groups.create {name = "idle"})
+    test.equal(shown(), "[idle] a d [work: b c]")
+    open "e"
+    test.equal(shown(), "e [idle] a d [work: b c]")
+    command.add(nil, {["test:open_tab"] = function() open "new" end})
+    request {action = "perform", command = "test:open_tab", tab_group = work.id}
+    test.equal(shown(), "e [idle] a d [work: new b c]")
+    test.ok(tab_groups.create {name = "last"})
+    test.equal(shown(), "[last] e [idle] a d [work: new b c]")
+    for _, group in ipairs(tab_groups.list()) do
+      if group.name == "idle" then
+        request {action = "perform", command = "test:open_tab", tab_group = group.id}
+      end
+    end
+    test.equal(shown(), "[last] e [idle: new] a d [work: new b c]")
+    command.map["test:open_tab"] = nil
+  end)
 
   test.it("keeps its Tabs together and stays when it is empty", function()
     local work, a, b, c, d = filled()
@@ -86,9 +108,9 @@ test.describe("Tab Groups", function()
     for _, pane in ipairs {a, b, c} do panes.close(pane, {force = true}) end
     test.equal(shown(), "d [work]")
     open "e"
-    test.equal(shown(), "d e [work]")
+    test.equal(shown(), "e d [work]")
     test.ok(tab_groups.remove(work.id))
-    test.equal(shown(), "d e")
+    test.equal(shown(), "e d")
   end)
 
   test.it("leaves its Tabs in place when the user removes it", function()
@@ -121,6 +143,8 @@ test.describe("Tab Groups", function()
     local work, a, b, c, d = filled()
     local home = test.ok(tab_groups.create {name = "home"})
     panes.set_tab_group({a, d}, home.id)
+    test.equal(shown(), "[home: a d] [work: b c]")
+    request {action = "tab_group", op = "move", id = home.id}
     test.equal(shown(), "[work: b c] [home: a d]")
     request {action = "tab_group", op = "move", id = home.id, anchor = c.id, side = "before"}
     test.equal(shown(), "[home: a d] [work: b c]")
@@ -131,9 +155,9 @@ test.describe("Tab Groups", function()
   end)
 
   test.it("moves an empty group and keeps its place", function()
-    local a, b = open "a", open "b"
+    local b, a = open "b", open "a"
     local idle = test.ok(tab_groups.create {name = "idle"})
-    test.equal(shown(), "a b [idle]")
+    test.equal(shown(), "[idle] a b")
     request {action = "tab_group", op = "move", id = idle.id, anchor = b.id, side = "before"}
     test.equal(shown(), "a [idle] b")
     panes.close(a, {force = true})
@@ -226,7 +250,7 @@ test.describe("Tab Groups", function()
   end)
 
   test.it("starts with a Tab in its place and asks for the name", function()
-    local a, b, c = open "a", open "b", open "c"
+    local c, b, a = open "c", open "b", open "a"
     request {action = "tab_group", op = "create", tab = b.id}
     local shown_dialog = test.ok(dialog.current())
     test.equal(shown(), "a [New Group: b] c")

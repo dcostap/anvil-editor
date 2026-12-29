@@ -356,6 +356,7 @@ function M.unregister_focus_target(child_view)
   return owner
 end
 
+---Opens a Pane in a new Pane Group: after `after_group`, or else first in `tab_group` or in the Project.
 function M.create(opts)
   opts = opts or {}
   local view, err = make_view(opts)
@@ -368,11 +369,12 @@ function M.create(opts)
   end
   local pane = create_identity(view, opts)
   local after = opts.after_group and group_index(opts.after_group)
-  local group = create_group(pane, after and after + 1, opts.tab_group or after and opts.after_group.tab_group)
+  local group = create_group(pane, after and after + 1 or 1, after and opts.after_group.tab_group)
   M.active_pane = pane
   M.visible_group_value = group
   if opts.focus ~= false then focus_view(pane) end
   after_mutation("created " .. pane.id)
+  if opts.tab_group then M.set_tab_group({pane}, opts.tab_group, true) end
   return pane
 end
 
@@ -654,12 +656,13 @@ function M.detach(target)
   if not pane then return nil, "invalid Pane" end
   if #layout.leaves(pane.group.root) == 1 then return pane end
   local old_group = remove_from_group(pane)
-  local group = create_group(pane, nil, old_group.tab_group)
+  local group = create_group(pane, 1)
   group.snoozed = old_group.snoozed
   M.active_pane = pane
   M.visible_group_value = group
   focus_view(pane)
   after_mutation("detached " .. pane.id)
+  if old_group.tab_group then M.set_tab_group({pane}, old_group.tab_group, true) end
   return pane
 end
 
@@ -715,9 +718,9 @@ end
 
 function M.tab_groups_changed(reason) after_mutation(reason) end
 
--- Moves Pane Groups to the end of the Tab Group `id`, or for nil out of theirs, to the place after it. The splits
--- stay. Focus does not change.
-function M.set_tab_group(targets, id)
+-- Moves Pane Groups to the end of the Tab Group `id`, or to its start with `first`, or for nil out of theirs, to the
+-- place after it. The splits stay. Focus does not change.
+function M.set_tab_group(targets, id, first)
   local blocks, moving = tab_blocks(), {}
   local destination
   for _, block in ipairs(blocks) do if id and block.tab_group and block.tab_group.id == id then destination = block end end
@@ -745,10 +748,12 @@ function M.set_tab_group(targets, id)
   end
   if id then
     -- In Tab order, whatever block each one came from.
+    local place = first and 1 or #destination.groups + 1
     for _, group in ipairs(M.groups) do
       if moving[group] then
         group.tab_group = id
-        destination.groups[#destination.groups + 1] = group
+        table.insert(destination.groups, place, group)
+        place = place + 1
       end
     end
   end
@@ -1563,12 +1568,13 @@ function M.move_current_view_to_new_group(source_target, opts)
   local transfer = detach_current_view_for_move(source)
   local moved = transfer.view
   local destination = create_identity_from_transfer(transfer, opts)
-  local group = create_group(destination, nil, tab_group)
+  local group = create_group(destination, 1)
   M.active_pane = destination
   M.visible_group_value = group
   call_lifecycle(moved, "on_resume")
   if opts.focus ~= false then focus_view(destination) end
   after_mutation(string.format("moved Current View from %s into %s", source.id, destination.id))
+  if tab_group then M.set_tab_group({destination}, tab_group, true) end
   return destination
 end
 

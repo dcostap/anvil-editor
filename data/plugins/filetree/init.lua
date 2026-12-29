@@ -2970,8 +2970,9 @@ function FileTreeView:open_selected_files()
   end
 
   if #files <= 1 then return false end
-  for _, entry in ipairs(files) do
-    core.open_file(entry.abs, { placement = "new", focus = false, reason = "filetree-multi-open" })
+  -- Each new Pane comes first, so the last file opens first to keep the files in order.
+  for index = #files, 1, -1 do
+    core.open_file(files[index].abs, { placement = "new", focus = false, reason = "filetree-multi-open" })
   end
   return true
 end

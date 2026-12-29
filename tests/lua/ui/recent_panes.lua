@@ -17,6 +17,12 @@ local function factory(name)
   return function() return NamedView(name) end
 end
 
+-- Panes in the order of their creation. A new Pane comes first without this.
+local function append(opts)
+  opts.after_group = panes.groups[#panes.groups]
+  return panes.create(opts)
+end
+
 test.describe("Recent Pane numbers", function()
   test.it("numbers recent Panes across Projects without numbering the current Pane", function()
     local numbers = recent_panes.numbers({
@@ -80,9 +86,9 @@ test.describe("Recent Panes in a Project", function()
   end
 
   test.it("stamps a Pane when it takes focus while the Project has keyboard focus", function()
-    local one = panes.create { factory = factory("one") }
-    local two = panes.create { factory = factory("two") }
-    local three = panes.create { factory = factory("three") }
+    local one = append { factory = factory("one") }
+    local two = append { factory = factory("two") }
+    local three = append { factory = factory("three") }
     focus(one)
     focus(two)
     focused = false

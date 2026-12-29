@@ -17,6 +17,12 @@ local function factory(name)
   return function() return NamedView(name) end
 end
 
+-- Panes in the order of their creation. A new Pane comes first without this.
+local function append(opts)
+  opts.after_group = panes.groups[#panes.groups]
+  return panes.create(opts)
+end
+
 test.describe("Pane report", function()
   local saved, reports
   test.before_each(function()
@@ -51,9 +57,9 @@ test.describe("Pane report", function()
   end)
 
   test.it("reports Tabs in Pane order with their groups, the active Pane, and the visible group", function()
-    local one = panes.create { factory = factory("one.lua") }
+    local one = append { factory = factory("one.lua") }
     panes.split(one, "right", { factory = factory("two.lua") })
-    local three = panes.create { factory = factory("three.lua") }
+    local three = append { factory = factory("three.lua") }
     panes.focus(three)
     pane_report.publish()
     local report = last_report()
