@@ -141,15 +141,19 @@ function MessageText:get_selected_text()
   return self.buffer:get_text(line1, col1, line2, col2)
 end
 
+---Starts a selection at (line, col). The next moves of the pointer extend it.
+function MessageText:start_selection(line, col, snap)
+  self.buffer:set_selection(self:mouse_selection(self.buffer, snap, line, col, line, col))
+  self:begin_line_render_interaction("mouse-selection")
+  self.mouse_selecting = { line, col, snap }
+end
+
 ---Starts a selection from a press at (x, y).
 function MessageText:press(button, x, y, clicks)
   if self:on_mouse_pressed(button, x, y, clicks) then return end
   -- Normal Editors start selection through the keymap. This embedded Editor has no keymap focus.
   local line, col = self:resolve_screen_position(x, y)
-  local snap = clicks == 2 and "word" or clicks == 3 and "lines" or nil
-  self.buffer:set_selection(self:mouse_selection(self.buffer, snap, line, col, line, col))
-  self:begin_line_render_interaction("mouse-selection")
-  self.mouse_selecting = { line, col, snap }
+  self:start_selection(line, col, clicks == 2 and "word" or clicks == 3 and "lines" or nil)
 end
 
 function MessageText:clear_selection()

@@ -1393,8 +1393,9 @@ local function scenario_is_ready()
     return false
   end
   if benchmark.scenario:find("^pi%-conversation") then
-    -- Pi's Conversation with fixed messages. "-working" shows a live answer and an attached file, "-commands" the
-    -- command list, and the other one an open run, a context that is nearly full, and a saved prompt that Tab completes. No scene has a Pi.
+    -- Pi's Conversation with fixed messages. "-working" shows tools that run and a draft with the path of an image,
+    -- "-commands" the command list, "-usage" the context details, "-edit" an answer that the user edits, and the other one an open
+    -- run, a context that is nearly full, and a saved prompt that Tab completes. No scene has a Pi.
     if benchmark.conversation_open then return true end
     benchmark.conversation_open = true
     config.transitions = false
@@ -1403,14 +1404,16 @@ local function scenario_is_ready()
     local Conversation = require "plugins.pi_conversation.view"
     local view = Conversation {terminal = function() end, project = function() return "" end,
       client = function() return nil, "No Pi in this scene" end, cwd = function() return "D:\\Projects\\garden" end,
-      shown = function() return false end, open_terminal = function() end}
+      shown = function() return false end, open_terminal = function() end,
+      on_this_pc = function() return true end, add_box = function() end, remove_box = function() end}
     view.closed = true
     require("core.panes").place(function() return view end, {placement = "new", focus = true, reason = "benchmark"})
     local function call(name, arguments) return "\u{2192} " .. name .. " " .. json.encode(arguments) end
     view:receive({instance = "scene", active_turn = working, next_before = nil,
       context = {tokens = working and 86000 or 373000, window = 400000, percent = working and 21.5 or 93.2, auto = true,
-        usage = {input = 1200, output = 48000, cache_read = 9400000, cache_write = 310000, cost = 0, cache_hit = 96.4}},
-      partial_message = working and {text = "The parser keeps **one** state for both quotes, so `it's` never closes. I'll split them:\n\n1. Track the opening quote.\n2. Close only on the same one."} or nil,
+        usage = {input = 1200, output = 48000, cache_read = 9400000, cache_write = 310000, cost = 0, cache_hit = 96.4},
+        limits = {name = "Claude", session = 86, sessionResetAt = (os.time() + 11400) * 1000, weekly = 41, weeklyResetAt = 0}},
+      background = working and {{id = "bg-1", title = "Full test run", elapsed_ms = 56000}} or nil,
       messages = {
         {id = "u1", role = "user", text = "Why does the parser hang on this file? Check `quotes.txt` too."},
         {id = "a1", role = "assistant", text = "I'll reproduce it first.\n" .. call("bash", {command = "make test FILTER=parser"}) .. "\n"
@@ -1426,7 +1429,9 @@ local function scenario_is_ready()
         {id = "u2", role = "user", text = "Add a test for nested quotes."},
         {id = "a4", role = "assistant", text = call("bash", {command = "rg -n \"quotes\" tests/"}), tool_call_ids = {"c4"}},
         {id = "r4", role = "toolResult", tool_name = "bash", tool_call_id = "c4", text = "tests/parser.c:88: quotes", duration_ms = 90},
-        {id = "a5", role = "assistant", text = call("edit", {path = "tests/parser.c"}), tool_call_ids = {"c5"}},
+        {id = "a5", role = "assistant", text = call("bash", {command = "cd tests\nfor f in quotes nested empty; do\n  ./run.sh $f\ndone"}) .. "\n"
+          .. call("read", {path = "tests/parser.c"}) .. "\n" .. call("grep", {pattern = "open_quote"}), tool_call_ids = {"c5", "c6", "c7"}},
+        {id = "r6", role = "toolResult", tool_name = "read", tool_call_id = "c6", text = "int main", duration_ms = 40},
       }})
     view.loaded, view.model, view.thinking = true, {provider = "local", id = "claude-opus-5-6"}, "high"
     view.git, view.git_next, view.commands = {branch = "master", files = 3, added = 48, removed = 12}, math.huge, {
@@ -1435,9 +1440,15 @@ local function scenario_is_ready()
       {name = "usage", source = "extension", description = "Show the usage of the account"}}
     if benchmark.scenario:find("commands") then
       view:on_text_input("/")
+    elseif benchmark.scenario:find("usage") then
+      view:show_usage()
+    elseif benchmark.scenario:find("edit") then
+      view:edit_message("a3:0", function() return 1, 25 end)
+      view:on_text_input("twice ")
     elseif working then
-      view.phase, view.phase_since = "writing", nil
-      view.attachments = {{name = "clipboard-20261229.png", path = "scene"}}
+      view.phase, view.running = "running_tools", {c5 = {name = "bash"}, c7 = {name = "grep"}}
+      view.files["D:\\shots\\quotes.png"] = {exists = true}
+      view:on_text_input("Compare it with D:\\shots\\quotes.png and keep the **old** names.\nThen stop.")
     else
       view.open["a1:call:1:run"], view.open["a2:call:1"] = true, true
       view:on_text_input("Now the docs. Get w")

@@ -479,6 +479,15 @@ local function reveal_units_for_line(view, line, state)
             type = best.type, id = best.id, col1 = unit_col1, col2 = unit_col2,
             line1 = best.source.line1, line2 = best.source.line2,
           }
+        elseif not best and line == line1 and view.markdown_path_links and live._path_spans(view, line)[1] then
+          -- A path shows its text only around the caret, so its link stays while the user types beside it.
+          for _, span in ipairs(live._path_spans(view, line)) do
+            if col1 > span.col1 and col1 < span.col2 then
+              units[#units + 1] = {
+                type = "path", id = span.semantic_id, col1 = span.col1, col2 = span.col2, line1 = line, line2 = line,
+              }
+            end
+          end
         elseif not best and not list_marker and not has_localized_reveal and line == line1 then
           units[#units + 1] = { type = "line", col1 = 1, col2 = line_length + 1, whole_line = true }
         end
@@ -1401,8 +1410,40 @@ build_semantic_link_spans = function(view, line_text, line, nodes)
   end
   local spans = {}
   for _, span in pairs(by_range) do spans[#spans + 1] = span end
+  if nodes and view.markdown_path_links then live._add_path_spans(view, line_text, line, nodes, spans) end
   table.sort(spans, function(a, b) return a.col1 < b.col1 end)
   return spans
+end
+
+---A View with `markdown_path_links(path)` shows each absolute path in its prose as a link when the function accepts it.
+function live._add_path_spans(view, line_text, line, nodes, spans)
+  local blocked = {}
+  for _, span in ipairs(spans) do blocked[#blocked + 1] = { span.col1, span.col2 } end
+  for _, node in ipairs(nodes) do
+    if node.type == "code" or node.type == "comment" or node.type == "html" or node.type == "math" then
+      local source = node.source
+      blocked[#blocked + 1] = { line == source.line1 and source.col1 or 1, line == source.line2 and source.col2 or math.huge }
+    end
+  end
+  for _, found in ipairs(require("core.path_links").find(line_text, view.markdown_path_links)) do
+    local free = true
+    for _, range in ipairs(blocked) do free = free and (found.col2 <= range[1] or found.col1 >= range[2]) end
+    if free then
+      spans[#spans + 1] = {
+        type = "link", line = line, col1 = found.col1, col2 = found.col2, text = found.name,
+        link = { kind = "path", path = found.path, raw_target = found.path, display = found.name },
+        semantic_id = table.concat({ "path-link", line, found.col1, found.col2 }, ":"),
+      }
+    end
+  end
+end
+
+function live._path_spans(view, line)
+  local paths = {}
+  for _, span in ipairs(semantic_link_spans(view, source_line_text(view, line), line)) do
+    if span.link and span.link.kind == "path" then paths[#paths + 1] = span end
+  end
+  return paths
 end
 
 local function semantic_comment_overlaps(view, line, col1, col2)
@@ -1495,6 +1536,9 @@ local function image_only_render_line(view, text, line, span, active)
 end
 
 resolve_live_link = function(view, link)
+  if link.kind == "path" then
+    return { status = "resolved", kind = "attachment", target = link.path, path = link.path }
+  end
   local owner = view.__markdown_live_owner
   local index = owner and owner.link_index
   local target = link.raw_target or link.path or ""
@@ -1516,6 +1560,7 @@ local function decorate_link_fragment(view, line, span, fragment, opts, formatte
   fragment.cursor = "hand"
   fragment.on_mouse_pressed = function(self, owner, _, button, x, y)
     if button ~= "left" then return false end
+    if self.link.kind == "path" then return live.open_path(self.link.path, x, y) end
     owner:set_selection_state({
       selections = { line, span.col1, line, span.col1 },
       last_selection = 1,
@@ -1753,20 +1798,41 @@ function live._image_attachment_link(view, line, span, opts)
       if button ~= "left" then return false end
       return image_controls.press_link(owner, { line = line, col1 = span.col1, col2 = span.col2 }, x, y)
     end
-    local font = fragment.font or live_fonts.body(view)
-    local icon = file_icons.prepare("image.png", font:get_height(), font:get_size())
-    if icon then
-      local width = font:get_width(label)
-      fragment.width = icon.width + width
-      -- Separate runs keep all of the label's font fallbacks.
-      fragment.text_lines = {{ runs = {
-        { text = icon.glyph, font = icon.font, x = icon.x_offset, width = icon.width },
-        { text = label, font = font, x = icon.width, width = width,
-          underline = fragment.underline, strikethrough = fragment.strikethrough },
-      } }}
-    end
+    live._add_file_icon(view, fragment, "image.png")
   end
   return fragment
+end
+
+function live._add_file_icon(view, fragment, filename)
+  local label, font = fragment.text, fragment.font or live_fonts.body(view)
+  local icon = file_icons.prepare(filename, font:get_height(), font:get_size())
+  if not icon then return end
+  local width = font:get_width(label)
+  fragment.width = icon.width + width
+  -- Separate runs keep all of the label's font fallbacks.
+  fragment.text_lines = {{ runs = {
+    { text = icon.glyph, font = icon.font, x = icon.x_offset, width = icon.width },
+    { text = label, font = font, x = icon.width, width = width,
+      underline = fragment.underline, strikethrough = fragment.strikethrough },
+  } }}
+end
+
+-- A path in the prose shows as its file's name.
+function live._path_link(view, line, span, opts)
+  local fragment = decorate_link_fragment(view, line, span, {
+    source_col1 = span.col1, source_col2 = span.col2, text = span.text,
+    background = style.markdown_live_attachment_bg, attachment_chip = true, select_whole = true,
+  }, opts)
+  if fragment then live._add_file_icon(view, fragment, span.text) end
+  return fragment
+end
+
+---Opens an image in the Image Overlay. Another file or a folder shows its menu at (x, y).
+function live.open_path(path, x, y)
+  if require("core.image_formats").is_supported(path) and require("core.image_overlay").open(path) then return true end
+  local items = require("core.file_link_menu").items(path)
+  if items then require("core.context_menu").open(x, y, items) end
+  return true
 end
 
 local function semantic_link_fragments(view, line_text, line, reveal_units, opts)
@@ -1801,6 +1867,8 @@ local function semantic_link_fragments(view, line_text, line, reveal_units, opts
       for _, fragment in ipairs(label_fragments) do
         fragments[#fragments + 1] = fragment
       end
+    elseif span.link and span.link.kind == "path" then
+      fragments[#fragments + 1] = live._path_link(view, line, span, opts)
     elseif span.link then
       local fragment = image_fragment(view, span, image_link and { block = true } or nil)
       local image = image_link and fragment and fragment.widget and fragment

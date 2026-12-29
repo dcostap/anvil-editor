@@ -25,6 +25,18 @@ local function sorted_keys(values)
   return keys
 end
 
+-- The most telling text of a call, or nil.
+local function telling(values)
+  for _, key in ipairs(TELLING) do
+    local value = values[key]
+    if type(value) == "string" and value:find("%S") then return value end
+  end
+  for _, key in ipairs(sorted_keys(values)) do
+    local value = values[key]
+    if type(value) == "string" and value:find("%S") then return value end
+  end
+end
+
 -- The path without the conversation's folder.
 local function inside(path, root)
   if not root or root == "" then return path end
@@ -41,15 +53,27 @@ local function summary(arguments, root)
     text = text and text:gsub('","[%w_]+":.*$', ""):gsub("\\[nrt]", " "):gsub('\\(["\\/])', "%1") or arguments
     return one_line(inside(text, root))
   end
-  for _, key in ipairs(TELLING) do
-    local value = values[key]
-    if type(value) == "string" and value:find("%S") then return one_line(inside(value, root)) end
+  local text = telling(values)
+  return text and one_line(inside(text, root)) or next(values) and one_line(arguments) or ""
+end
+
+---The lines of a call's most telling text, such as its command, up to `max`. The last one says when there are more.
+function M.call_lines(step, max)
+  local values, lines = step.arguments and decode(step.arguments), {}
+  local text = values and telling(values)
+  -- Pi cut the arguments, so they are no longer JSON.
+  if not values and step.arguments then
+    text = (step.arguments:match('^{"[^"]*":"(.*)$') or ""):gsub("\\n", "\n"):gsub('\\(["\\/])', "%1")
   end
-  for _, key in ipairs(sorted_keys(values)) do
-    local value = values[key]
-    if type(value) == "string" and value:find("%S") then return one_line(value) end
+  for line in (text or ""):gmatch("[^\r\n]+") do
+    if line:find("%S") then lines[#lines + 1] = (line:gsub("\t", "  ")) end
   end
-  return next(values) and one_line(arguments) or ""
+  if #lines == 0 then lines[1] = step.summary end
+  if #lines > max then
+    lines[max] = lines[max] .. " …"
+    for i = #lines, max + 1, -1 do lines[i] = nil end
+  end
+  return lines
 end
 
 -- "mcp__anvil__agent_read" as "agent_read".
@@ -79,11 +103,13 @@ local LINES = {model = "Model", thinking_level = "Thinking"}
 
 ---The blocks of `messages`, in order. `root` is the conversation's folder. Each block has a stable `key` and a `kind`:
 ---  "user"       a message to Pi, with `text` and `message`. `author` names another sender.
----  "assistant"  text from Pi, with `text` and `message`
+---  "assistant"  text from Pi, with `text`, `message` and `part`: its number among the texts of that message
 ---  "run"        tool calls and notices in a row, with `steps`. Each step has `key`, `name`, `summary`, `failed`,
 ---               `running`, `seconds`, `arguments`, `output` and `entries`: the entries to load when Pi cut them.
+---               A call also has its `id`, and `batch`: the ID of the message that made it.
 ---  "summary"    Pi's summary of earlier turns, with `title` and `text`
 ---  "line"       a change of model or thinking level, or a cache miss, with `text` and `tone`
+---Blocks and steps have the `time` of their entry, as Pi writes it.
 function M.blocks(messages, root)
   local blocks, calls, shown = {}, {}, {}
   local run
@@ -100,7 +126,7 @@ function M.blocks(messages, root)
   for _, message in ipairs(messages) do
     local role, id, text = message.role, message.id, (message.text or ""):gsub("\r\n", "\n")
     if role == "user" then
-      add {kind = "user", key = id, text = text, message = message}
+      add {kind = "user", key = id, text = text, message = message, time = message.timestamp}
     elseif role == "assistant" then
       local miss = message.cache_miss
       if type(miss) == "table" then add {kind = "line", key = id .. ":cache", text = M.cache_miss(miss), tone = "warning"} end
@@ -109,7 +135,7 @@ function M.blocks(messages, root)
         local body = table.concat(prose, "\n"):gsub("^%s*\n", ""):gsub("%s+$", "")
         prose = {}
         if body:find("%S") then
-          add {kind = "assistant", key = id .. ":" .. part, text = body, message = message}
+          add {kind = "assistant", key = id .. ":" .. part, text = body, message = message, part = part, time = message.timestamp}
           part = part + 1
         end
       end
@@ -120,7 +146,7 @@ function M.blocks(messages, root)
           flush()
           call_index = call_index + 1
           local call = step {key = id .. ":call:" .. call_index, name = tool_name(name), summary = summary(arguments, root),
-            arguments = arguments, running = true, entries = message.capped and {message} or {}}
+            arguments = arguments, running = true, id = ids[call_index], batch = id, time = message.timestamp, entries = message.capped and {message} or {}}
           calls[ids[call_index]] = call
         else
           prose[#prose + 1] = line
@@ -130,7 +156,7 @@ function M.blocks(messages, root)
     elseif role == "toolResult" then
       local call = calls[message.tool_call_id]
       if not call then
-        call = step {key = id, name = tool_name(message.tool_name), summary = first_line(text), entries = {}}
+        call = step {key = id, name = tool_name(message.tool_name), summary = first_line(text), time = message.timestamp, entries = {}}
       end
       call.output, call.running, call.failed = text, nil, failed(message) or nil
       call.seconds = type(message.duration_ms) == "number" and message.duration_ms / 1000 or nil
@@ -138,15 +164,15 @@ function M.blocks(messages, root)
     elseif role == "custom" then
       local author, body = sent_by_agent(message)
       if author then
-        add {kind = "user", key = id, text = body, author = author, message = message}
+        add {kind = "user", key = id, text = body, author = author, message = message, time = message.timestamp}
       else
         step {key = id, name = (message.custom_type or "notice"):gsub("[-_]", " "), summary = first_line(text), output = text,
-          notice = true, entries = message.truncated and {message} or {}}
+          notice = true, time = message.timestamp, entries = message.truncated and {message} or {}}
       end
     elseif role == "compaction_summary" or role == "branch_summary" then
       local title = role == "branch_summary" and "Summary of the other branch" or "Compacted context"
       if type(message.tokens_before) == "number" then title = title .. " · " .. M.tokens(message.tokens_before) .. " tokens" end
-      add {kind = "summary", key = id, title = title, text = M.summary_markdown(text), message = message}
+      add {kind = "summary", key = id, title = title, text = M.summary_markdown(text), message = message, time = message.timestamp}
     elseif LINES[role] and shown[role] ~= text then
       -- A new conversation starts with its model and its level. Only a change is news.
       local changed = shown[role] ~= nil
@@ -163,9 +189,11 @@ function M.blocks(messages, root)
 end
 
 ---What a folded run says: its tools by use, such as "8 bash · 3 read", and how many steps failed.
-function M.run_summary(run)
+---`count` limits it to the first steps.
+function M.run_summary(run, count)
   local counts, order, failures = {}, {}, 0
-  for _, step in ipairs(run.steps) do
+  for i = 1, count or #run.steps do
+    local step = run.steps[i]
     if not counts[step.name] then order[#order + 1] = step.name; counts[step.name] = 0 end
     counts[step.name] = counts[step.name] + 1
     if step.failed then failures = failures + 1 end
@@ -286,6 +314,35 @@ function M.summary_preview(markdown)
     if line:find("%S") and not line:find("^%s*#") then return one_line((line:gsub("^%s*[%-%*]%s+", ""):gsub("^%s*%d+%.%s+", ""))) end
   end
   return ""
+end
+
+---A running time in whole seconds: "4s", "3m 20s", "2h 5m".
+function M.elapsed(seconds)
+  seconds = math.max(0, math.floor(seconds))
+  return seconds < 60 and seconds .. "s" or M.duration(seconds)
+end
+
+---The time until or since something, rounded to minutes: "45m", "3h 20m", "2d 4h".
+function M.span(seconds)
+  local minutes = math.max(1, math.floor(seconds / 60))
+  if minutes < 60 then return minutes .. "m" end
+  local hours, days = math.floor(minutes / 60), math.floor(minutes / 1440)
+  if days == 0 then return hours .. "h" .. (minutes % 60 > 0 and " " .. minutes % 60 .. "m" or "") end
+  return days .. "d" .. (hours % 24 > 0 and " " .. hours % 24 .. "h" or "")
+end
+
+---The local time of an entry, "14:32", with its date when that is not today. Nil without a valid time.
+function M.clock(timestamp, now)
+  local year, month, day, hour, min, sec = tostring(timestamp or ""):match("^(%d+)%-(%d+)%-(%d+)T(%d+):(%d+):(%d+)")
+  if not year then return nil end
+  now = now or os.time()
+  -- Pi writes UTC. `os.time` reads its table as local time, so move it by the offset of that day.
+  local as_local = os.time {year = year, month = month, day = day, hour = hour, min = min, sec = sec}
+  local utc = os.date("!*t", as_local)
+  utc.isdst = os.date("*t", as_local).isdst
+  local time = as_local + os.difftime(as_local, os.time(utc))
+  local today = os.date("%Y%m%d", time) == os.date("%Y%m%d", now)
+  return (os.date(today and "%H:%M" or "%b %d, %H:%M", time))
 end
 
 ---A time span: "0.4s", "12s", "3m 20s", "2h 5m".

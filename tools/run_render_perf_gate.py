@@ -174,7 +174,7 @@ for _page in ("buttons", "choices", "pickers", "status"):
 SCENARIOS["keyboard-map"] = dict(SCENARIOS["image-viewer"])
 SCENARIOS["external-agent-view"] = dict(SCENARIOS["image-viewer"])
 SCENARIOS["project-chat"] = dict(SCENARIOS["external-agent-view"])
-for _name in ("pi-conversation", "pi-conversation-working", "pi-conversation-commands"):
+for _name in ("pi-conversation", "pi-conversation-working", "pi-conversation-commands", "pi-conversation-usage", "pi-conversation-edit"):
     SCENARIOS[_name] = dict(SCENARIOS["image-viewer"])
     SCENARIOS[_name + "-light"] = dict(SCENARIOS["image-viewer"], theme="light")
 SCENARIOS["project-launcher"] = dict(SCENARIOS["image-viewer"])

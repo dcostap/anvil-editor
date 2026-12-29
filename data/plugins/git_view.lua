@@ -461,6 +461,31 @@ function git_view.restore_state(project, state, opts)
   return git_view.open_log(project, opts)
 end
 
+local function open_local_changes(view, filename)
+  when_model_ready(view, function(v)
+    local repo = v.model.repo
+    local path = filename and repo and common.path_belongs_to(filename, repo.root)
+      and common.relative_path(common.normalize_path(repo.root), filename)
+    local tab, err = v.model:open_working_tree_diff(function(_, _, ready)
+      local opened = git_view.ensure_tab_view(v.git_session, ready, false)
+      if ready.selected_file_path then
+        opened:select_changed_file_point({
+          index = ready.selected_file, record = ready.changed_files[ready.selected_file],
+        })
+      end
+      git_view.ensure_tab_view(v.git_session, ready, true)
+      core.redraw = true
+    end, { selected_file_path = path })
+    if not tab and err then core.warn("Git View: Cannot open the Local Changes Diff: %s", err.message or err.kind) end
+  end)
+end
+
+---Open the Local Changes Diff of `project` at the file `filename`.
+function git_view.open_local_changes(project, filename)
+  local _, view = git_view.open_log(project, { focus = false })
+  open_local_changes(view, filename)
+end
+
 command.add(nil, {
   ["git:open_log"] = command.palette(function()
     git_view.open_log()
@@ -495,23 +520,8 @@ command.add(nil, {
 
   ["git:open_working_tree_diff"] = command.palette(function()
     local filename = active_file_path()
-    local session, view = active_or_open_view({ focus = false })
-    when_model_ready(view, function(v)
-      local repo = v.model.repo
-      local path = filename and repo and common.path_belongs_to(filename, repo.root)
-        and common.relative_path(common.normalize_path(repo.root), filename)
-      local tab, err = v.model:open_working_tree_diff(function(_, _, ready)
-        local opened = git_view.ensure_tab_view(v.git_session, ready, false)
-        if ready.selected_file_path then
-          opened:select_changed_file_point({
-            index = ready.selected_file, record = ready.changed_files[ready.selected_file],
-          })
-        end
-        git_view.ensure_tab_view(v.git_session, ready, true)
-        core.redraw = true
-      end, { selected_file_path = path })
-      if not tab and err then core.warn("Git View: Cannot open the Local Changes Diff: %s", err.message or err.kind) end
-    end)
+    local _, view = active_or_open_view({ focus = false })
+    open_local_changes(view, filename)
   end, { opens_view = true }),
 
   ["git:show_file_history"] = command.palette(function()

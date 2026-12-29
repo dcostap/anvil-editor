@@ -35,7 +35,7 @@ local function fake_pi()
       if params.overview then
         return nil, {commands = {{name = "mean", source = "prompt", text = "Get what I mean?"},
           {name = "simple", source = "prompt", description = "Simplicity"},
-          {name = "usage", source = "extension", description = "Show usage"}}}
+          {name = "limits", source = "extension", description = "Show the limits"}}}
       elseif params.entry_id then
         return nil, {messages = {{id = params.entry_id, text = self.full[params.entry_id]}}}
       end
@@ -54,20 +54,27 @@ local function fake_pi()
       end
       return nil, {instance = "i1", messages = messages, active_turn = self.working, context = self.context,
         next_before = not params.after and first > 1 and self.entries[first].id or nil,
-        partial_message = self.partial and {text = self.partial}, prompt_suggestion = self.suggestion}
+        partial_message = self.partial and {text = self.partial}, prompt_suggestion = self.suggestion,
+        draft = params.draft and self.draft or nil}
     elseif method == "agent_read" then
       return nil, {model = self.model, thinking = self.thinking, waiting_for_user = self.question ~= nil,
-        activity = {phase = self.working and "thinking" or "idle", since = os.time() * 1000, tools = {},
+        activity = {phase = self.working and "thinking" or "idle", since = os.time() * 1000, tools = self.tools or {},
           prompt = self.question and {title = self.question}}}
     elseif method == "pi.models" then
-      return nil, {models = {{provider = "local", id = "deep", name = "Deep", levels = {"low", "high"}},
+      return nil, {models = {{provider = "local", id = "deep", name = "Deep", levels = {"low", "high"}, level = "high"},
         {provider = "local", id = "fast", name = "Fast", levels = {"off"}}}}
     elseif method == "files.put_temp" then
       return nil, {path = "C:/temp/anvil-pastes/1/" .. params.name}
     end
+    if method == "pi.draft" and self.draft then
+      if params.base ~= self.draft then return {code = "failed", message = "The draft changed in Pi's Terminal"} end
+      self.draft = params.text
+      return nil, {}
+    end
     self.sent[#self.sent + 1] = {method = method, params = params}
     if self.refuse then return {code = "failed", message = self.refuse} end
-    if method == "pi.rewind" then
+    if method == "pi.dequeue" then self.draft = "Queued\n\n" .. self.draft
+    elseif method == "pi.rewind" then
       for i = #self.entries, index_of(params.entry), -1 do table.remove(self.entries, i) end
     end
     return nil, {}
@@ -159,8 +166,8 @@ test.describe("Pi Conversation", function()
 
   test.it("shows Pi's messages in the Terminal's Pane, and switches back with the same command", function(context)
     local conversation, view = open(context, talk())
-    test.equal(core.active_view, conversation)
-    test.equal(panes.pane_for_view(conversation).current_view, view, "The Pane must keep its Terminal View")
+    test.equal(core.active_view, conversation.box)
+    test.equal(panes.pane_for_view(conversation.box).current_view, view, "The Pane must keep its Terminal View")
     wait_until(function() return #conversation.items == 3 end, "The messages did not show")
     test.same({conversation.items[1].kind, conversation.items[2].kind, conversation.items[3].kind}, {"user", "run", "assistant"})
     test.ok(command.perform("terminal:toggle_conversation"))
@@ -200,14 +207,20 @@ test.describe("Pi Conversation", function()
     core.on_event("textinput", "Run the tests")
     context.pi.working = true
     test.ok(press("return"))
-    test.equal(conversation.field:get_text(), "")
-    test.equal(conversation.outbox[1].shown, "Run the tests")
+    test.equal(conversation.box:get_text(), "")
+    test.equal(conversation.outbox[1].text, "Run the tests")
+    local typed = conversation.outbox[1].key
     wait_until(function() return #context.pi.sent == 1 end, "The message did not reach Pi")
     test.same({context.pi.sent[1].method, context.pi.sent[1].params.text}, {"chat.send", "Run the tests"})
     test.equal(context.pi.sent[1].params.recipient.instance, "i1")
     context.pi.entries = {{id = "u1", role = "user", text = "Run the tests"}}
     context.pi.partial = "All"
+    local card
+    wait_until(function()
+      for _, item in ipairs(conversation.items) do if item.key == typed then card = item.text; return true end end
+    end, "The sent message did not show")
     wait_until(function() return #conversation.outbox == 0 and conversation.texts.partial end, "The live answer did not show")
+    test.equal(conversation.texts.u1.view, card, "The message must stay the text that the user sent")
     local live = conversation.texts.partial.view
     context.pi.partial = "All green"
     wait_until(function() return live:get_text() == "All green" end, "The live answer did not grow")
@@ -223,26 +236,20 @@ test.describe("Pi Conversation", function()
     context.pi.refuse = "Conversation changed"
     core.on_event("textinput", "Hello")
     press("return")
-    wait_until(function() return conversation.field.error end, "The refusal did not show")
-    test.same({conversation.field:get_text(), conversation.field.error, #conversation.outbox}, {"Hello", "Conversation changed", 0})
+    wait_until(function() return conversation.error end, "The refusal did not show")
+    test.same({conversation.box:get_text(), conversation.error, #conversation.outbox}, {"Hello", "Conversation changed", 0})
   end)
 
-  test.it("goes back to before a message from its button, and with /undo", function(context)
+  test.it("goes back to before a message with /undo", function(context)
     local entries = talk()
     entries[6] = {id = "u2", role = "user", text = "Now the tests"}
     entries[7] = {id = "a3", role = "assistant", text = "Done"}
-    local conversation, view = open(context, entries)
+    local conversation = open(context, entries)
     core.on_event("textinput", "/undo")
     press("return")
-    wait_until(function() return conversation.field:get_text() == "Now the tests" end, "/undo did not bring the message back")
+    wait_until(function() return conversation.box:get_text() == "Now the tests" end, "/undo did not bring the message back")
     test.same({context.pi.sent[1].method, context.pi.sent[1].params.entry}, {"pi.rewind", "u2"})
     wait_until(function() return #conversation.messages == 5 and not conversation.rewound end, "The later messages did not go")
-    local item = conversation.items[1]
-    local x, width = conversation:column()
-    view:on_mouse_moved(x + width / 2, conversation.position.y - conversation.scroll.y + item.y + 2, 0, 0)
-    click(view, zone(conversation, "edit:u1"))
-    wait_until(function() return conversation.field:get_text() == "Fix the build" and #conversation.items == 0 end,
-      "The button did not go back")
   end)
 
   test.it("completes a saved prompt and Pi's predicted prompt with Tab", function(context)
@@ -250,15 +257,15 @@ test.describe("Pi Conversation", function()
     local conversation = open(context)
     wait_until(function() return conversation:ghost() == "run the tests" end, "The prediction did not show")
     press("tab")
-    test.equal(conversation.field:get_text(), "run the tests")
-    conversation:set_draft("")
+    test.equal(conversation.box:get_text(), "run the tests")
+    conversation.box:set_text("")
     core.on_event("textinput", "Hm. ge")
     test.is_nil(conversation:ghost())
     core.on_event("textinput", "t w")
     test.equal(conversation:ghost(), "hat I mean?")
     press("tab")
-    test.equal(conversation.field:get_text(), "Hm. Get what I mean?")
-    conversation:set_draft("")
+    test.equal(conversation.box:get_text(), "Hm. Get what I mean?")
+    conversation.box:set_text("")
     press("escape")
     test.is_nil(conversation:ghost(), "Escape must dismiss the prediction")
   end)
@@ -269,6 +276,7 @@ test.describe("Pi Conversation", function()
     test.equal(conversation.picker.list:selected_row().text, "model")
     press("return")
     test.equal(conversation.picker.title, "Model")
+    test.equal(core.active_view, conversation.picker.input)
     test.equal(conversation.picker.list:selected_row().text, "Deep", "The list must start at the current model")
     core.on_event("textinput", "fas")
     press("return")
@@ -276,35 +284,46 @@ test.describe("Pi Conversation", function()
     test.same({context.pi.sent[1].method, context.pi.sent[1].params.model}, {"pi.configure", "fast"})
     context.pi.model = {provider = "local", id = "deep"}
     wait_until(function() return conversation.model.id == "deep" end, "The status did not update")
-    conversation:set_draft("half a draft")
+    conversation.box:set_text("half a draft")
     click(view, zone(conversation, "thinking"))
     test.same({conversation.picker.title, conversation.picker.list:selected_row().text}, {"Thinking level", "high"})
     press("escape")
     test.is_nil(conversation.picker)
-    test.equal(conversation.field:get_text(), "half a draft", "A closed list must give the draft back")
+    test.equal(conversation.box:get_text(), "half a draft", "A closed list must give the draft back")
   end)
 
   test.it("runs a command that needs the Terminal there", function(context)
     local conversation, view = open(context)
-    core.on_event("textinput", "/usage")
+    core.on_event("textinput", "/limits")
     press("return")
-    test.equal(core.active_view, view)
+    wait_until(function() return core.active_view == view end, "The Terminal did not show")
     wait_until(function() return #context.session.writes == 2 end, "The command did not run")
-    test.same(context.session.writes, {"/usage", "\r"})
-    test.equal(conversation.field:get_text(), "")
+    test.same(context.session.writes, {"/limits", "\r"})
+    test.equal(conversation.box:get_text(), "")
   end)
 
-  test.it("sends a dropped file by its path", function(context)
+  test.it("puts the path of a dropped file at the caret, and shows it as a link", function(context)
     local conversation, view = open(context)
     local path = USERDIR .. PATHSEP .. "conversation-drop.txt"
     local file = assert(io.open(path, "wb")); file:write("data"); file:close()
+    core.on_event("textinput", "Look at and tell")
+    conversation.box.buffer:set_selection(1, 8)
     test.ok(view:on_drop {files = {path}, text = ""})
-    test.ok(os.remove(path))
-    wait_until(function() return conversation.attachments[1] and conversation.attachments[1].path end, "The file did not reach the Machine")
-    core.on_event("textinput", "Look")
+    test.equal(conversation.box:get_text(), "Look at " .. path .. " and tell")
+    conversation.box.buffer:set_selection(1, 1)
+    local function link()
+      local render = conversation.box:get_line_render(1)
+      for _, fragment in ipairs(render and render.fragments or {}) do
+        if fragment.link and fragment.link.path == path then return fragment.text == "conversation-drop.txt" end
+      end
+    end
+    wait_until(link, "The path does not show as a link")
+    conversation.box.buffer:set_selection(1, 12)
+    wait_until(function() return not link() end, "A caret in the path must show its text")
     press("return")
     wait_until(function() return context.pi.sent[1] end, "The message did not reach Pi")
-    test.equal(context.pi.sent[1].params.text, "Look\n\nC:/temp/anvil-pastes/1/conversation-drop.txt")
+    test.equal(context.pi.sent[1].params.text, "Look at " .. path .. " and tell")
+    test.ok(os.remove(path))
   end)
 
   test.it("stops Pi with Escape, and copies the conversation", function(context)
@@ -340,6 +359,62 @@ test.describe("Pi Conversation", function()
     test.ok(math.abs(top()) < conversation.size.y, "The message that the user read left the View")
   end)
 
+  -- A long talk, scrolled to its end. Each message is one line, "Message <n>", between blank space.
+  local function long_talk(context)
+    local entries = {}
+    for i = 1, 40 do entries[i] = {id = "m" .. i, role = i % 2 == 1 and "user" or "assistant", text = "Message " .. i} end
+    local conversation, view = open(context, entries)
+    wait_until(function() return conversation.scroll.y > 0 and conversation.scroll.y == conversation.scroll.to.y end, "The end does not show")
+    return conversation, view
+  end
+
+  -- The middle of the text of message `key` on the screen, and its left and right edges.
+  local function text_place(conversation, key)
+    for _, item in ipairs(conversation.items) do
+      if item.key and item.key:match("^m%d+") == key then
+        local x = conversation:column() + item.x
+        local y = conversation.position.y - conversation.scroll.y + item.y + (item.head or 0) + item.pad
+        return y + item.text:get_line_height() / 2, x, x + item.w
+      end
+    end
+  end
+
+  test.it("scrolls with the mouse wheel", function(context)
+    local conversation = long_talk(context)
+    local x, width = conversation:column()
+    core.on_event("mousemoved", x + width / 2, conversation.position.y + 40, 1, 1)
+    local before = conversation.scroll.y
+    core.on_event("mousewheel", 1, 0)
+    wait_until(function() return conversation.scroll.y < before end, "The wheel did not scroll the messages")
+  end)
+
+  test.it("selects across messages, scrolls at the edge, and copies the selection", function(context)
+    local conversation, view = long_talk(context)
+    local y, x = text_place(conversation, "m39")
+    local y2, _, right = text_place(conversation, "m40")
+    view:on_mouse_pressed("left", x, y, 1)
+    view:on_mouse_moved(right - 1, y2, 1, 1)
+    view:on_mouse_released("left", right - 1, y2)
+    test.ok(command.perform("conversation:copy_messages"))
+    test.equal(system.get_clipboard(), "Message 39\n\nMessage 40")
+
+    -- Upwards from the blank space below the last message, with the pointer above the View.
+    local start = conversation.scroll.y
+    local below = text_place(conversation, "m40") + conversation.items[#conversation.items].text:get_line_height()
+    view:on_mouse_pressed("left", x, below, 1)
+    view:on_mouse_moved(x, conversation.position.y - 60, 0, -1)
+    wait_until(function() return conversation.scroll.y < start / 2 end, "The drag did not scroll")
+    view:on_mouse_released("left", x, conversation.position.y - 60)
+    command.perform("conversation:copy_messages")
+    local copied = system.get_clipboard()
+    test.ok(copied:find("Message 20\n\nMessage 21\n\n", 1, true) and copied:find("Message 40$"), copied)
+
+    -- A click takes the selection away.
+    view:on_mouse_pressed("left", x, conversation.position.y + 1, 1)
+    view:on_mouse_released("left", x, conversation.position.y + 1)
+    test.is_nil(conversation.selection:selected_text())
+  end)
+
   test.it("keeps its draft in the Workspace, and shows Pi's question", function(context)
     local conversation, view = open(context)
     core.on_event("textinput", "later")
@@ -352,8 +427,133 @@ test.describe("Pi Conversation", function()
     test.equal(core.active_view, view)
     local restored = terminal.from_state(state)
     test.equal(restored.conversation:get_draft(), "later")
-    test.equal(restored:get_focus_view(), restored.conversation)
+    test.equal(restored:get_focus_view(), restored.conversation.box)
     restored:on_close()
+  end)
+
+  test.it("shares one draft with Pi's editor, both ways", function(context)
+    context.pi.draft = "from the Terminal"
+    local conversation, view = open(context)
+    wait_until(function() return conversation.box:get_text() == "from the Terminal" end, "The draft of Pi did not show")
+    core.on_event("textinput", ", and here")
+    command.perform("terminal:toggle_conversation")
+    test.equal(core.active_view, view)
+    wait_until(function() return context.pi.draft == "from the Terminal, and here" end, "The draft did not reach Pi")
+    context.pi.draft = "changed there"
+    command.perform("terminal:toggle_conversation")
+    wait_until(function() return conversation.box:get_text() == "changed there" end, "The change in Pi did not show")
+    -- Both sides change at once.
+    core.on_event("textinput", " and here")
+    context.pi.draft = "another text"
+    wait_until(function() return conversation.box:get_text() == "another text\n\nchanged there and here" end, "A text got lost")
+    wait_until(function() return context.pi.draft == conversation.box:get_text() end, "The two drafts differ")
+  end)
+
+  test.it("sends to the queue, and takes the queue back", function(context)
+    context.pi.working, context.pi.draft = true, ""
+    local conversation = open(context, talk())
+    wait_until(function() return conversation.working end, "Pi does not work")
+    core.on_event("textinput", "Later")
+    test.ok(command.perform("conversation:send_after_work"))
+    wait_until(function() return context.pi.sent[1] end, "The message did not reach Pi")
+    test.equal(context.pi.sent[1].params.queue, true)
+    core.on_event("textinput", "half")
+    test.ok(command.perform("conversation:take_queue_back"))
+    wait_until(function() return conversation.box:get_text() == "Queued\n\nhalf" end, "The queue did not come back")
+  end)
+
+  test.it("edits messages in their place, and drops the changes on Escape", function(context)
+    local entries = talk()
+    entries[6] = {id = "u2", role = "user", text = "Now the tests"}
+    entries[7] = {id = "a3", role = "assistant", text = "Done\nand more"}
+    local conversation = open(context, entries)
+    core.on_event("textinput", "draft")
+    test.ok(command.perform("conversation:edit_messages"))
+    local function editing() return core.active_view.block and core.active_view.block.key end
+    test.equal(editing(), "a3:0")
+    core.on_event("textinput", "!")
+    test.equal(core.active_view:get_text(), "Done\nand more!")
+    command.perform("core:move_to_previous_line")
+    test.equal(editing(), "a3:0", "The caret goes through the lines of a message first")
+    command.perform("core:move_to_previous_line")
+    test.equal(editing(), "u2")
+    command.perform("core:move_to_previous_line")
+    test.equal(editing(), "a2:0")
+    command.perform("core:move_to_previous_line")
+    test.equal(editing(), "u1", "The caret skips the tool calls")
+    for _ = 1, 5 do command.perform("core:move_to_next_line") end
+    test.equal(core.active_view, conversation.box, "Down goes back to the draft")
+    test.ok(command.perform("conversation:edit_messages"))
+    test.is_nil(conversation.copies)
+    command.perform("conversation:edit_messages")
+    test.ok(press("escape"))
+    test.same({core.active_view, conversation.box:get_text(), #context.pi.sent}, {conversation.box, "draft", 0})
+  end)
+
+  test.it("sends an edited message in place of the old one", function(context)
+    local entries = talk()
+    entries[6] = {id = "u2", role = "user", text = "Now the tests"}
+    entries[7] = {id = "a3", role = "assistant", text = "Done"}
+    local conversation, view = open(context, entries)
+    wait_until(function() return #conversation.items == 5 end, "The messages did not show")
+    local item = conversation.items[4]
+    local x, width = conversation:column()
+    view:on_mouse_moved(x + width / 2, conversation.position.y - conversation.scroll.y + item.y + 2, 0, 0)
+    click(view, zone(conversation, "edit:u2"))
+    core.on_event("textinput", " and docs")
+    press("return")
+    wait_until(function() return context.pi.sent[1] end, "The message did not reach Pi")
+    test.same({context.pi.sent[1].method, context.pi.sent[1].params.entry, context.pi.sent[1].params.text},
+      {"pi.rewind", "u2", "Now the tests and docs"})
+    wait_until(function() return #conversation.messages == 5 end, "The later messages did not go")
+    test.same({conversation.copies == nil, core.active_view, conversation.outbox[1].text}, {true, conversation.box, "Now the tests and docs"})
+  end)
+
+  test.it("goes on from an answer of Pi that the user changed", function(context)
+    local conversation = open(context, talk())
+    command.perform("conversation:edit_messages")
+    test.not_ok(command.perform("conversation:send_edited"), "The old text sends nothing")
+    core.on_event("textinput", " Not the tests.")
+    press("return")
+    test.equal(#context.pi.sent, 0, "Enter types a new line in an answer")
+    test.ok(command.perform("conversation:send_edited"))
+    wait_until(function() return context.pi.sent[1] end, "The answer did not reach Pi")
+    local sent = context.pi.sent[1].params
+    test.same({sent.entry, sent.part, sent.text}, {"a2", 0, "Fixed the **build**. Not the tests."})
+    test.is_nil(conversation.copies)
+  end)
+
+  test.it("shows each running tool with its command, and folds them when Pi goes on", function(context)
+    local entries = talk()
+    entries[6] = {id = "a3", role = "assistant", tool_call_ids = {"c3", "c4"},
+      text = tool("bash", {command = "cd src\nmake"}) .. "\n" .. tool("read", {path = "b.c"})}
+    context.pi.working, context.pi.tools = true, {{id = "c3", name = "bash", started_at = os.time() * 1000}}
+    local conversation = open(context, entries)
+    local function kinds()
+      local list = {}
+      for i = 4, #conversation.items do list[#list + 1] = conversation.items[i].kind end
+      return table.concat(list, " ")
+    end
+    wait_until(function() return conversation.running.c3 and kinds() == "step call step" end, "The running tools did not show")
+    test.equal(conversation.items[5].lines[1], "make")
+    context.pi.working, context.pi.tools = false, {}
+    wait_until(function() return kinds() == "run" end, "The tools did not fold")
+  end)
+
+  test.it("inserts a model's ID at the caret, and shows the context and the limits", function(context)
+    context.pi.context.limits = {name = "Claude", session = 86, weekly = 20}
+    local conversation, view = open(context)
+    core.on_event("textinput", "Use for this")
+    conversation.box.buffer:set_selection(1, 5)
+    command.perform("conversation:insert_model")
+    core.on_event("textinput", "deep")
+    press("return")
+    test.equal(conversation.box:get_text(), "Use local/deep (high reasoning) for this")
+    click(view, zone(conversation, "usage"))
+    test.ok(conversation.popover)
+    click(view, zone(conversation, "compact"))
+    wait_until(function() return context.pi.sent[1] end, "Pi did not compact")
+    test.same({context.pi.sent[1].method, conversation.popover}, {"pi.compact"})
   end)
 
   test.it("shows the shell again when Pi ends", function(context)

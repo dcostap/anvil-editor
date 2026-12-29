@@ -1691,9 +1691,8 @@ function update_suggestions()
 end
 
 local function get_active_view()
-  if core.active_view and core.active_view:extends(Editor) then
-    return core.active_view
-  end
+  local view = core.active_view
+  if view and view:extends(Editor) and not view.completion_disabled then return view end
 end
 
 local function request_lsp_completion(av, opts)

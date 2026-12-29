@@ -24,6 +24,9 @@ local function new_conversation(view)
       return external_agents.client()
     end,
     cwd = function() return view:get_cwd() end,
+    on_this_pc = function() return not view.host end,
+    add_box = function(box) panes.register_focus_target(view, box) end,
+    remove_box = function(box) panes.unregister_focus_target(box) end,
     shown = function()
       local pane = view.conversation_shown and panes.pane_for_view(view)
       return pane and pane.current_view == view and panes.is_visible(pane) and system.window_should_render(core.window) or false
@@ -42,28 +45,37 @@ local function new_conversation(view)
   return conversation
 end
 
----Shows Pi's Conversation in `view`, or its Terminal when `on` is false.
-function M.show(view, on)
-  local focused = core.active_view == view or view.conversation ~= nil and core.active_view == view.conversation
-  if on and not view.conversation then view.conversation = new_conversation(view) end
-  view.conversation_shown = on or nil
-  if view.conversation then view.conversation.hurry = on end
-  view:clear_point_hover()
-  if on then panes.register_focus_target(view, view.conversation) end
-  if focused then core.set_active_view(on and view.conversation or view) end
-  core.redraw = true
-end
-
 ---The Conversation that `view` shows, or nil.
 local function shown(view) return view.conversation_shown and view.conversation or nil end
 
+-- A Conversation has the focus through the box that takes its keys.
+local function has_focus(conversation)
+  return conversation ~= nil and core.active_view ~= nil and core.active_view.conversation == conversation
+end
+
+---Shows Pi's Conversation in `view`, or its Terminal when `on` is false.
+function M.show(view, on)
+  local focused = core.active_view == view or has_focus(view.conversation)
+  if on and not view.conversation then view.conversation = new_conversation(view) end
+  view.conversation_shown = on or nil
+  -- The draft goes to the side that shows now, without a wait for the next read.
+  if view.conversation then view.conversation.hurry = true end
+  view:clear_point_hover()
+  if on then panes.register_focus_target(view, view.conversation) end
+  if focused then core.set_active_view(on and view.conversation.focused or view) end
+  core.redraw = true
+end
+
 -- The Terminal View gives its place, its input and its focus to the Conversation while it shows one.
-function TerminalView:get_focus_view() return shown(self) end
+function TerminalView:get_focus_view()
+  local conversation = shown(self)
+  return conversation and conversation.focused
+end
 
 local get_surface_focus_targets = TerminalView.get_surface_focus_targets
 function TerminalView:get_surface_focus_targets()
   local conversation = shown(self)
-  if conversation then return {conversation} end
+  if conversation then return {conversation.focused} end
   return get_surface_focus_targets(self)
 end
 
@@ -79,7 +91,7 @@ function TerminalView:update()
     conversation.had_pi = nil
     return M.show(self, false)
   end
-  if core.active_view == self then core.set_active_view(conversation) end
+  if core.active_view == self then core.set_active_view(conversation.focused) end
   conversation.position.x, conversation.position.y = self.position.x, self.position.y
   conversation.size.x, conversation.size.y = self.size.x, self.size.y
   conversation:update()
@@ -98,7 +110,7 @@ for _, method in ipairs {"on_mouse_pressed", "on_mouse_moved", "on_mouse_release
   TerminalView[method] = function(self, ...)
     local conversation = shown(self)
     if not conversation then return original(self, ...) end
-    if method == "on_mouse_pressed" and core.active_view ~= conversation then core.set_active_view(conversation) end
+    if method == "on_mouse_pressed" and not has_focus(conversation) then core.set_active_view(conversation.focused) end
     local result = conversation[method](conversation, ...)
     self.cursor = conversation.cursor
     return result
@@ -133,7 +145,7 @@ function TerminalView.from_state(state, ...)
     M.show(view, saved.shown == true)
     if type(saved.draft) == "string" then
       view.conversation = view.conversation or new_conversation(view)
-      view.conversation:set_draft(saved.draft)
+      view.conversation:restore_draft(saved.draft)
     end
   end
   return view
@@ -149,14 +161,67 @@ end, {
     {keywords = {"pi", "agent", "chat", "messages", "view", "terminal", "switch"}}),
 })
 
-command.add(function()
-  local owner = panes.owner_for_view(core.active_view)
-  local conversation = owner and owner.terminal_view and shown(owner)
-  return conversation ~= nil and conversation == core.active_view, conversation
-end, {
-  ["terminal:paste_image_in_conversation"] = function(conversation) return conversation:paste_image() end,
+-- The commands of a box, before those of text editing with the same keys. Each applies only while it has something to do.
+local function in_box(applies)
+  return function()
+    local box = core.active_view
+    local conversation = box and box.conversation
+    if not conversation or not conversation.submit then return false end
+    if applies and not applies(conversation, box) then return false end
+    return true, conversation, box
+  end
+end
+
+command.add(in_box(), {
+  ["conversation:send"] = function(conversation, box) return conversation:submit(box) end,
+  ["conversation:cancel"] = function(conversation, box) return conversation:cancel(box) end,
+  ["conversation:complete"] = function(conversation) return conversation:complete() end,
+  ["conversation:insert_new_line"] = function() return command.perform("core:newline") end,
+  ["conversation:paste_image"] = function(conversation) return conversation:paste_image(conversation:text_box()) end,
+  ["conversation:insert_model"] = command.palette(function(conversation) conversation:insert_model() end,
+    {keywords = {"pi", "agent", "id", "thinking"}}),
+  ["conversation:edit_messages"] = command.palette(function(conversation)
+    if not conversation:stop_editing() then conversation:edit_messages() end
+  end, {keywords = {"pi", "agent", "text", "copy", "branch", "previous"}}),
+  ["conversation:show_usage"] = command.palette(function(conversation) conversation:show_usage() end,
+    {keywords = {"pi", "agent", "context", "tokens", "limits", "cost"}}),
 })
 
-keymap.add {["alt+t"] = "terminal:toggle_conversation", ["alt+v"] = "terminal:paste_image_in_conversation"}
+command.add(in_box(function(conversation, box) return conversation:can_send(box) end), {
+  ["conversation:send_edited"] = function(conversation, box) conversation:send(box) end,
+  ["conversation:send_after_work"] = function(conversation, box) conversation:send(box, true) end,
+})
+
+command.add(in_box(function(conversation) return conversation.working end), {
+  ["conversation:take_queue_back"] = function(conversation) conversation:take_queue() end,
+})
+
+command.add(in_box(function(conversation) return conversation.selection:copy_text() ~= nil end), {
+  ["conversation:copy_messages"] = function(conversation) conversation:copy_selection() end,
+})
+
+command.add(in_box(function(conversation, box) return box:caret_at_end() and conversation:ghost() ~= nil end), {
+  ["conversation:accept_completion"] = function(conversation) conversation:accept_ghost() end,
+})
+
+keymap.add {
+  ["alt+t"] = "terminal:toggle_conversation",
+  ["return"] = "conversation:send",
+  ["keypad enter"] = "conversation:send",
+  ["shift+return"] = "conversation:insert_new_line",
+  ["ctrl+return"] = "conversation:send_edited",
+  -- Pi's own keys for the same.
+  ["alt+q"] = "conversation:send_after_work",
+  ["ctrl+q"] = "conversation:send_after_work",
+  ["alt+up"] = "conversation:take_queue_back",
+  ["ctrl+g"] = "conversation:insert_model",
+  ["tab"] = "conversation:complete",
+  ["right"] = "conversation:accept_completion",
+  ["escape"] = "conversation:cancel",
+  ["f2"] = "conversation:edit_messages",
+  ["alt+v"] = "conversation:paste_image",
+  ["ctrl+c"] = "conversation:copy_messages",
+  ["ctrl+insert"] = "conversation:copy_messages",
+}
 
 return M
