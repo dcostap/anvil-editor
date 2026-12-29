@@ -134,6 +134,7 @@ plugin_defaults("centered_editor", {
 plugin_defaults("terminal", {
   prepare_session = true,
   prepare_pi = true,
+  open_pi_as_conversation = false,
   shell = nil,
   cwd_mode = "project",
   scrollback_lines = 10000,

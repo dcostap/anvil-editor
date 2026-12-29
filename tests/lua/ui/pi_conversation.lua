@@ -112,6 +112,7 @@ test.describe("Pi Conversation", function()
   end)
 
   test.after_each(function(context)
+    if context.finish then context.finish() end
     for _, view in ipairs(terminal.open_views()) do
       local pane = panes.pane_for_view(view)
       if pane then panes.close(pane, {force = true}) else view:on_close() end
@@ -561,11 +562,15 @@ test.describe("Pi Conversation", function()
     test.equal(editing(), "u1", "The caret skips the tool calls")
     for _ = 1, 5 do command.perform("core:move_to_next_line") end
     test.equal(core.active_view, conversation.box, "Down goes back to the draft")
+    command.perform("core:move_to_previous_line")
+    test.ok(core.active_view == conversation.box, "Up stays in the draft")
     test.ok(command.perform("conversation:edit_messages"))
-    test.is_nil(conversation.copies)
-    command.perform("conversation:edit_messages")
+    test.equal(core.active_view:get_text(), "Done\nand more!", "F2 resumes the unsent edit")
     test.ok(press("escape"))
     test.same({core.active_view, conversation.box:get_text(), #context.pi.sent}, {conversation.box, "draft", 0})
+    command.perform("conversation:edit_messages")
+    command.perform("core:move_to_next_line")
+    test.is_nil(conversation.copies, "Returning to the prompt finishes an unchanged edit")
   end)
 
   test.it("keeps lines around the caret visible, as other Editors do", function(context)
@@ -716,9 +721,30 @@ test.describe("Pi Conversation", function()
     test.ok(os.remove(path))
   end)
 
+  test.it("opens Pi as a Conversation when the setting is on, but keeps the user's choice", function(context)
+    local settings = require("core.config").plugins.terminal
+    test.equal(settings.open_pi_as_conversation, false)
+    settings.open_pi_as_conversation = true
+    context.finish = function() settings.open_pi_as_conversation = false end
+    local view = terminal.open {cwd = "C:/work/demo", focus = true, placement = "new"}
+    wait_until(function() return view.conversation_shown end, "The Conversation did not show")
+    test.equal(core.active_view, view.conversation.box)
+    command.perform("terminal:toggle_conversation")
+    coroutine.yield(0.2)
+    test.is_nil(view.conversation_shown, "The user's choice stays")
+    local restored = terminal.from_state(view:get_state())
+    restored:update()
+    test.is_nil(restored.conversation_shown, "The Workspace keeps the choice")
+    restored:on_close()
+    context.session.status = {kind = "running", revision = 2}
+    wait_until(function() return not view.agent_app end, "Pi did not end")
+    context.session.status = {kind = "running", revision = 3, agent_app = "pi", agent_state = "idle"}
+    wait_until(function() return view.conversation_shown end, "The next Pi did not show as a Conversation")
+  end)
+
   test.it("shows the shell again when Pi ends", function(context)
     local _, view = open(context, talk())
-    wait_until(function() return view.conversation.had_pi end, "The View did not see Pi")
+    test.equal(view.agent_app, "pi")
     context.session.status = {kind = "running", revision = 2}
     wait_until(function() return view.conversation_shown == nil end, "The Conversation stayed without Pi")
     test.equal(core.active_view, view)

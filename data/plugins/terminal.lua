@@ -70,6 +70,13 @@ terminal_config.config_spec = {
     default = terminal_config.prepare_pi,
   },
   {
+    label = "Open Pi in Conversation View",
+    description = "Show new Pi sessions in Anvil’s GUI instead of the Terminal.",
+    path = "open_pi_as_conversation",
+    type = "toggle",
+    default = terminal_config.open_pi_as_conversation,
+  },
+  {
     label = "Shell Command",
     description = "Command that starts new terminal sessions. Empty uses PowerShell.",
     path = "shell",

@@ -777,7 +777,7 @@ function Conversation:toggle(key, step)
 end
 
 ------------------------------------------------------------------------------------------------------------------
--- Messages as text: the user edits copies of them in their place. The copies go when the user leaves this mode.
+-- Messages as text: the user edits copies of them in their place.
 
 ---Puts the caret into the message `key`. `place(box)` returns its line and column; without it, the caret goes to the end.
 function Conversation:edit_message(key, place)
@@ -805,10 +805,12 @@ end
 
 ---Starts to edit messages, at the last one that shows.
 function Conversation:edit_messages()
-  local last
+  local last, changed
   for _, item in ipairs(self.items) do
     if item.editable and (not last or item.y - self.scroll.y < self:messages_bottom() - self.position.y) then last = item end
+    if self.copies and self.copies[item.key] then changed = item end
   end
+  last = changed or last
   return last ~= nil and self:edit_message(last.key)
 end
 
@@ -821,6 +823,19 @@ function Conversation:stop_editing()
   for _, box in pairs(copies) do self:close_box(box) end
   self:changed()
   return true
+end
+
+-- Returning to the prompt ends message navigation. Keep unsent changes for F2 or Escape.
+local function return_to_prompt(self)
+  self:focus(self.box)
+  for key, box in pairs(self.copies) do
+    if box:get_text() == box.original then
+      self.copies[key] = nil
+      self:close_box(box)
+      self:changed()
+    end
+  end
+  if not next(self.copies) then self.copies = nil end
 end
 
 -- Moves the caret out of `box`, to the text before (-1) or after (1) it. Up and Down keep its place on the row.
@@ -841,8 +856,8 @@ local function leave(self, box, direction, keep_x)
     return target:resolve_screen_position(x, y + target:get_line_height() / 2)
   end
   if list[at] then return self:edit_message(list[at].key, place) end
-  if direction < 0 or box == self.box then return false end
-  self:focus(self.box)
+  if direction < 0 then return false end
+  return_to_prompt(self)
   self.box:set_caret(place(self.box))
   self.stick = true
   return true
@@ -862,7 +877,7 @@ function Conversation:on_move(box, name)
     local page = math.max(1, self:messages_bottom() - self.position.y) * 0.9
     self:scroll_by(name:find("previous") and -page or page)
     return true
-  elseif not self.copies or box:has_selection() then return false
+  elseif box == self.box or not self.copies or box:has_selection() then return false
   elseif name == "move_to_previous_line" then return box:caret_on_first_row() and leave(self, box, -1, true)
   elseif name == "move_to_next_line" then return box:caret_on_last_row() and leave(self, box, 1, true)
   elseif name == "move_to_next_char" then return box:caret_at_end() and leave(self, box, 1)
@@ -1553,10 +1568,13 @@ function Conversation:on_mouse_pressed(button, x, y, clicks)
     return true
   end
   if popup then return true end
-  if self:over_box(x, y) then return press_box(self, self.box, button, x, y, clicks) end
+  if self:over_box(x, y) then
+    if self.copies then return_to_prompt(self) end
+    return press_box(self, self.box, button, x, y, clicks)
+  end
   if button ~= "left" then return true end
   local text, item = self:text_at(x, y)
-  if self.copies and text and item.editable then
+  if self.copies and text and item.editable and (self.focused ~= self.box or self.copies[item.key]) then
     if text ~= self.copies[item.key] then
       self:edit_message(item.key, function(box) return box:resolve_screen_position(x, y) end)
     end

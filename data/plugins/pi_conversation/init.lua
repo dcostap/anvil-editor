@@ -3,6 +3,7 @@
 -- the same View in the same Pane: Pi, its Tab and its Snooze do not change. One command switches between the two.
 local core = require "core"
 local command = require "core.command"
+local config = require "core.config"
 local keymap = require "core.keymap"
 local panes = require "core.panes"
 local external_agents = require "plugins.external_agents"
@@ -54,6 +55,7 @@ local function has_focus(conversation) return conversation ~= nil and core.activ
 
 ---Shows Pi's Conversation in `view`, or its Terminal when `on` is false.
 function M.show(view, on)
+  view.conversation_chosen = true
   local focused = core.active_view == view or has_focus(view.conversation)
   if on and not view.conversation then view.conversation = new_conversation(view) end
   view.conversation_shown = on or nil
@@ -82,14 +84,17 @@ local update = TerminalView.update
 function TerminalView:update()
   -- The Terminal keeps its size and its output, so a switch back shows it at once.
   update(self)
+  -- Wait for Pi's identity, not just a launch: the shell can still be asking for project trust.
+  if self.agent_app == "pi" and self.conversation_chosen ~= true then
+    local use_default = not self.conversation_chosen and config.plugins.terminal.open_pi_as_conversation
+    self.conversation_chosen = true
+    if use_default then M.show(self, true) end
+  elseif self.conversation_chosen == true and self.state == "running" and not runs_pi(self) then
+    if self.conversation_shown then M.show(self, false) end
+    self.conversation_chosen = nil
+  end
   local conversation = shown(self)
   if not conversation then return end
-  if runs_pi(self) then conversation.had_pi = true
-  elseif conversation.had_pi and self.state == "running" then
-    -- Pi ended. The shell that is left has no conversation.
-    conversation.had_pi = nil
-    return M.show(self, false)
-  end
   if core.active_view == self then core.set_active_view(conversation.focused) end
   conversation.position.x, conversation.position.y = self.position.x, self.position.y
   conversation.size.x, conversation.size.y = self.size.x, self.size.y
@@ -142,6 +147,8 @@ function TerminalView.from_state(state, ...)
   local saved = view and view.terminal_view and type(state.conversation) == "table" and state.conversation
   if saved then
     M.show(view, saved.shown == true)
+    -- Revival can show a shell before the saved Pi reports its identity.
+    view.conversation_chosen = "restoring"
     if type(saved.draft) == "string" then
       view.conversation = view.conversation or new_conversation(view)
       view.conversation:restore_draft(saved.draft)
@@ -189,7 +196,7 @@ command.add(in_box(), {
   ["conversation:insert_model"] = command.palette(function(conversation) conversation:insert_model() end,
     {keywords = {"pi", "agent", "id", "thinking"}}),
   ["conversation:edit_messages"] = command.palette(function(conversation)
-    if not conversation:stop_editing() then conversation:edit_messages() end
+    if conversation.focused == conversation.box or not conversation:stop_editing() then conversation:edit_messages() end
   end, {keywords = {"pi", "agent", "text", "copy", "branch", "previous"}}),
   ["conversation:show_usage"] = command.palette(function(conversation) conversation:show_usage() end,
     {keywords = {"pi", "agent", "context", "tokens", "limits", "cost"}}),

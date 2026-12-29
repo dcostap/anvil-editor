@@ -2,6 +2,8 @@
 
 A Terminal View with Pi can show Pi's Conversation instead of its Terminal. `terminal:toggle_conversation` switches between the two. Pi keeps running in the Terminal Session, so its Pane, Tab, Snooze and agent tools do not change.
 
+Settings → Terminal → Open Pi in Conversation View (`config.plugins.terminal.open_pi_as_conversation`) is off by default. When on, the View switches once Pi identifies itself. A manual switch or a saved Workspace choice takes precedence. A new Pi in the same shell gets the default again.
+
 | File | Purpose |
 | --- | --- |
 | `data/plugins/pi_conversation/init.lua` | Connects the Conversation to its Terminal View: place, focus, input, Workspace state and commands |
@@ -41,6 +43,8 @@ Alt+Up takes the messages that wait back into the box. Pi puts them in its edito
 ## Editing messages
 
 F2 turns the messages into boxes, and the caret moves between them past the tool calls. Nothing of this is saved, and Escape drops it. A sent message replaces the old one on a new branch of Pi's session. A changed answer needs Ctrl+Enter or its button, because Enter types a new line there; Pi then goes on from the new text.
+
+Moving or clicking back into the prompt ends message navigation. Up stays in the prompt. F2 resumes an unsent edit, or starts again at the last visible message.
 
 A failed `pi.rewind` leaves the box open with its text.
 
