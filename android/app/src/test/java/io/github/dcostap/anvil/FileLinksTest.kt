@@ -36,6 +36,15 @@ class FileLinksTest {
     }
 
     @Test
+    fun namesAPathFromItsProjectOnly() {
+        assertEquals("tmp\\demo.mp4", relativePath("D:\\p\\roses", "D:\\p\\roses\\tmp\\demo.mp4"))
+        assertEquals("src/a.c", relativePath("/", "/src/a.c"))
+        assertEquals("", relativePath("D:\\p\\roses", "D:\\p\\roses"))
+        // A worktree beside the Project, whose name starts with the Project's name.
+        assertEquals("", relativePath("D:\\p\\roses", "D:\\p\\roses-tooltips\\tmp\\demo.mp4"))
+    }
+
+    @Test
     fun keepsALineNumberWithItsPath() {
         assertEquals(listOf("notes.md:3", "notes.md"), shown("See notes.md:3 and notes.md", "notes.md", "notes.md:3"))
     }

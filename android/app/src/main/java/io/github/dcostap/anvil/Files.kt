@@ -128,21 +128,22 @@ internal fun MachineLink.child(folder: String, name: String) = folder.trimEnd('/
 internal fun fileName(path: String) = path.substringAfterLast('/').substringAfterLast('\\')
 
 // A path that a text names, which the Machine found with `files.locate`. `text` is the path as written, or the path
-// that a Markdown link names (see `linkedPath`).
-class FileLink(val text: String, val path: String, val entry: FileEntry)
+// that a Markdown link names (see `linkedPath`). A file `outside` the Projects can only be read.
+class FileLink(val text: String, val path: String, val entry: FileEntry, val outside: Boolean = false)
 
-// The paths in `text` that exist in the Machine's Projects. A relative path is in `root`. The Machine finds them with
+// The paths in `text` that exist in the Machine's Projects, and with Full control also files elsewhere, such as in a
+// worktree. A relative path is in `root`. The Machine finds them with
 // the rule of desktop Terminal text, so the phone and the desktop link the same paths. That rule reads no Markdown, so
 // the paths of Markdown links go first, each quoted on its own line.
 internal suspend fun MachineLink.locate(root: String, text: String): List<FileLink> {
     val linked = withContext(Dispatchers.Default) { linkedPaths(text) }
     val asked = (linked.map { "\"$it\"" } + text).joinToString("\n")
-    val reply = call("files.locate", JSONObject().put("root", root).put("text", fitRequest(asked)))
+    val reply = call("files.locate", JSONObject().put("root", root).put("text", fitRequest(asked)).put("outside", true))
     val list = JSONArray(reply.bytes.toString(Charsets.UTF_8))
     return (0 until list.length()).map { list.getJSONObject(it) }.map {
         val path = it.getString("path")
         FileLink(it.getString("text"), path,
-            FileEntry(fileName(path), it.optString("type") == "dir", it.optLong("size"), it.optDouble("modified", 0.0).toLong()))
+            FileEntry(fileName(path), it.optString("type") == "dir", it.optLong("size"), it.optDouble("modified", 0.0).toLong()), it.optBoolean("outside"))
     }
 }
 
@@ -166,7 +167,17 @@ private suspend fun MachineLink.listFolder(path: String): List<FileEntry> {
     }
 }
 
-private suspend fun MachineLink.readFile(path: String): ByteArray = call("files.read", JSONObject().put("path", path)).bytes
+// The request for a file that a link can name, also outside the Projects.
+internal fun readRequest(path: String): JSONObject = JSONObject().put("path", path).put("outside", true)
+
+internal suspend fun MachineLink.readFile(path: String): ByteArray = call("files.read", readRequest(path)).bytes
+
+// The path from `root`, or empty for `root` itself and for a path outside it.
+internal fun relativePath(root: String, path: String): String {
+    val base = root.trimEnd('/', '\\')
+    if (!path.startsWith(base) || path.getOrNull(base.length) !in listOf('/', '\\')) return ""
+    return path.substring(base.length).trimStart('/', '\\')
+}
 
 // The actions on a file or folder that do not change it: open it in another app, share it, save it on this phone,
 // and copy its path. Open With streams the file from a Machine with `files.read.range`. Otherwise, and for Share and
@@ -175,7 +186,7 @@ internal class FileTools(private val context: Context, private val scope: Corout
     private val link: MachineLink, private val root: String) {
     fun tell(text: String) = Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
 
-    fun relative(path: String) = path.removePrefix(root.trimEnd('/', '\\')).trimStart('/', '\\')
+    fun relative(path: String) = relativePath(root, path)
 
     fun copy(text: String, done: String) = scope.launch {
         clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Anvil", text)))
@@ -229,7 +240,7 @@ internal class FileTools(private val context: Context, private val scope: Corout
         try {
             var offset = 0L
             while (true) {
-                val reply = link.call("files.read", JSONObject().put("path", path).put("offset", offset).put("length", PART))
+                val reply = link.call("files.read", readRequest(path).put("offset", offset).put("length", PART))
                 val size = reply.result.optLong("size")
                 withContext(Dispatchers.IO) { out.write(reply.bytes) }
                 offset += reply.bytes.size

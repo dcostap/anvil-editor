@@ -322,11 +322,12 @@ private fun Companion(swarm: Swarm) {
                     swarm.shared = null
                     val index = stack.indexOf(screen)
                     if (index >= 0) stack[index] = screen.copy(incoming = null)
-                }, browse = { path, folder ->
+                }, browse = { found ->
                     val root = screen.project.path
+                    val path = found.path
                     open(when {
-                        folder -> Screen.Folder(screen.link, root, path, fileName(path))
-                        isNote(path) -> Screen.Note(swarm.notes.open(screen.link, path))
+                        found.entry.folder -> Screen.Folder(screen.link, root, path, fileName(path))
+                        isNote(path) && !found.outside -> Screen.Note(swarm.notes.open(screen.link, path))
                         else -> Screen.Text(screen.link, root, path)
                     })
                 }, actions = {

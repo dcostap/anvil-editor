@@ -11,8 +11,8 @@ local locations = require "core.text_poi_locations"
 local files = {}
 local MAX_STAT_PATHS, MAX_CHANGE_BATCHES, MAX_CHANGE_PATHS, MAX_LOCATE = 4096, 64, 4096, 1000
 
--- `server` gives: reply, fail, check_path (path -> path or nil, code, message), disk_path, project_root,
--- holds_project, on_close and log.
+-- `server` gives: reply, fail, check_path (path, outside -> path or nil, code, message), reads_outside, disk_path,
+-- project_root, holds_project, on_close and log.
 function files.new(server)
   local roots = {}
 
@@ -165,7 +165,8 @@ function files.new(server)
 
   -- `files.locate {root, text}` finds the paths that a text names, with the rule of desktop Terminal text. It gives
   -- `{text, path, type, size, modified, line}` for each path that exists in a Project, as JSON in the bytes. `text` is
-  -- the path as written, so a Client can find it in the text that it shows. A relative path is in `root`.
+  -- the path as written, so a Client can find it in the text that it shows. A relative path is in `root`. With
+  -- `outside = true`, a Client with Full control also gets files outside the Projects, each with `outside = true`.
   local function locate(client, id, params)
     local root = server.content_root(params.root)
     if not root then return server.fail(client, id, "not_a_project", "The root is not a Project of this Machine") end
@@ -173,6 +174,7 @@ function files.new(server)
     local lines = {}
     for line in (params.text .. "\n"):gmatch("(.-)\r?\n") do lines[#lines + 1] = line end
     local links, seen, found = {}, {}, {}
+    local reads_outside = server.reads_outside(client, params)
     for _, candidate in ipairs(locations.extract_candidates(params.text, MAX_LOCATE, {plain_paths = true})) do
       local written = lines[candidate.line]:sub(candidate.col, candidate.col2 - 1)
         :gsub("^[%(%[\"'`]+", ""):gsub("[%.%]%),;:\"'`]+$", "")
@@ -181,12 +183,16 @@ function files.new(server)
       if path then
         if found[path] == nil then
           local info = system.get_file_info(server.disk_path(path))
-          found[path] = info and server.check_path(path) and info or false
+          if info and not server.check_path(path) then
+            info.outside = true
+            if not reads_outside or info.type ~= "file" or not server.check_path(path, true) then info = nil end
+          end
+          found[path] = info or false
         end
         local info = found[path]
         if info then
           links[#links + 1] = {text = written, path = path, type = info.type, size = info.size, modified = info.modified,
-            line = candidate.target_line}
+            line = candidate.target_line, outside = info.outside}
         end
       end
     end

@@ -519,8 +519,9 @@ local function valid_path(path)
   return path
 end
 
--- Returns the absolute Machine path, or nil, an error code and a message.
-local function check_path(path)
+-- Returns the absolute Machine path, or nil, an error code and a message. `outside` also allows a path outside the
+-- Projects, but never the credential folders.
+local function check_path(path, outside)
   local code, message
   path, code, message = valid_path(path)
   if not path then return nil, code, message end
@@ -533,6 +534,12 @@ local function check_path(path)
       end
       if contains(machine.final_path(disk_path(root)), disk) then return path, nil, nil, disk end
     end
+  end
+  if outside then
+    local disk = resolved_disk(disk_path(path))
+    if not disk then return nil, "invalid_path", "Cannot resolve the path" end
+    if is_private(disk) then return nil, "private", "The path holds the credentials of this Machine" end
+    return path, nil, nil, disk
   end
   return nil, "outside_project", "The path is not in a Project of this Machine"
 end
@@ -566,9 +573,15 @@ local function project_root(path)
   end
 end
 
+-- A Client with Full control can ask to read files outside the Projects. It can already run any command, so this gives
+-- no new access.
+local function reads_outside(client, params)
+  return params.outside == true and client.level == "full"
+end
+
 -- Returns the absolute Machine path of a request, or nothing after it sends the error.
-local function request_path(client, id, params)
-  local path, code, message = check_path(params.path)
+local function request_path(client, id, params, outside)
+  local path, code, message = check_path(params.path, outside)
   if not path then return fail(client, id, code, message) end
   return path
 end
@@ -607,7 +620,7 @@ local function read_range(client, id, path, params)
 end
 
 local function read_file(client, id, params)
-  local path = request_path(client, id, params)
+  local path = request_path(client, id, params, reads_outside(client, params))
   if not path then return end
   if params.offset ~= nil then return read_range(client, id, path, params) end
   local bytes, code, message = load_file(disk_path(path))
@@ -1100,6 +1113,7 @@ local function start(listed)
     end
   end
   local service_context = {reply = reply, fail = fail, check_path = check_path, check_folder = check_folder,
+    reads_outside = reads_outside,
     disk_path = disk_path,
     content_root = function(path)
       if type(path) ~= "string" then return end

@@ -284,7 +284,7 @@ Anvil's file access is synchronous and path-based. VS Code was asynchronous and 
 
 - `core.fs` holds the Project content functions for a Machine. Each Project content call site moves to it when its service exists.
 - **The Machine guard** (`core.machine_guard`) protects a Project process on a Machine. The raw file functions refuse a relative path and a path inside the Project's roots. All other absolute paths are local state, such as `USERDIR`, `DATADIR`, `TEMP` and system fonts.
-- This rule is safe because a Machine serves only paths inside its Projects (`outside_project`). A Client has no correct reason to name another Machine path.
+- This rule is safe because a Machine serves only paths inside its Projects (`outside_project`), except a file read that asks for `outside`, which only the Companion does. A desktop Client has no correct reason to name another Machine path.
 - Local state needs no change. A Machine path with the same spelling as a local folder is inside the Project's roots, so the guard refuses it. An example is the Machine's Scratch Project under a `USERDIR` path.
 - The guard wraps `io`, `os`, `dofile`, `loadfile`, the path functions of `system`, `process.start` (its working folder and arguments), `encoding.detect`, image loading and saving, font loading and the Terminal's working folder.
 - Worker jobs, Lua or native, are refused when their payload names a Project path. Workers get their paths from the payload, so this covers the native indexes and `src/worker_pool.c`.

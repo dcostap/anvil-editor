@@ -338,6 +338,33 @@ class MachinesTest {
         }
     }
 
+    // A file outside the Projects, such as in a worktree, also links. A note there opens as text, because the Machine
+    // takes no change to it.
+    @Test
+    fun opensAFileOutsideTheProjects() = fakeMachine {
+        val asked = java.util.concurrent.atomic.AtomicBoolean()
+        repeated["files.locate"] = "{\"count\":1}"
+        pages["files.locate"] = { params ->
+            asked.set(params.optBoolean("outside"))
+            "[{\"text\":\"D:\\\\roses-tooltips\\\\plan.md\",\"path\":\"D:\\\\roses-tooltips\\\\plan.md\",\"type\":\"file\",\"size\":9,\"outside\":true}]"
+        }
+        openPi("[{\"id\":\"m1\",\"role\":\"assistant\",\"text\":\"`D:\\\\roses-tooltips\\\\plan.md`\"}]", "\"terminal.list\",\"files.locate\"")
+        val path = "D:\\roses-tooltips\\plan.md"
+        rule.waitUntil(20_000) { asked.get() && rule.onAllNodes(hasText(path)).fetchSemanticsNodes().isNotEmpty() }
+        rule.waitUntil(10_000) {
+            rule.onAllNodes(hasText(path))[0].performClick()
+            rule.onAllNodes(hasText("Open With")).fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.onNodeWithText("Copy Relative Path").assertDoesNotExist()
+        rule.onNodeWithText("Open").performClick()
+        val read = request("files.read")
+        assertEquals(path, params.getString("path"))
+        assertEquals(true, params.getBoolean("outside"))
+        reply(read, "{\"size\":9}", "Red roses")
+        rule.waitUntil(5_000) { rule.onAllNodes(hasText("Red roses")).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNode(androidx.compose.ui.test.hasSetTextAction()).assertDoesNotExist()
+    }
+
     // A web link opens in the browser, also from a Machine without `files.locate`.
     @Test
     fun opensAWebLink() = fakeMachine {
