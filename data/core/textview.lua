@@ -1220,10 +1220,12 @@ end
 
 ---Get the normal caret scroll context that can fit above and below the caret.
 ---@return integer count Context line count
-function TextView:get_visible_scroll_context_lines()
+---@param height? number Height of the viewport, when an owner scrolls this View
+function TextView:get_visible_scroll_context_lines(height)
   local lh = self:get_line_height()
   if lh <= 0 then return 0 end
-  local visible_span = math.max(0, math.floor((self:get_vertical_viewport_height() - style.padding.y) / lh))
+  height = height or self:get_vertical_viewport_height()
+  local visible_span = math.max(0, math.floor((height - style.padding.y) / lh))
   return math.min(normalize_scroll_context_lines(self), math.floor(visible_span / 2))
 end
 

@@ -130,7 +130,12 @@ function MessageBox:place(x, top, width, max_h)
 end
 
 function MessageBox:get_scrollable_size() return self:measure(self.size.x) + 2 * style.padding.y end
-function MessageBox:get_visible_scroll_context_lines() return 0 end
+
+-- A text that fits its box does not scroll. The Conversation scrolls a message that the user edits, and gives its `height`.
+function MessageBox:get_visible_scroll_context_lines(height)
+  if not height and self:get_scrollable_size() <= self.size.y + 1 then return 0 end
+  return MessageBox.super.get_visible_scroll_context_lines(self, height)
+end
 
 ---Scrolls the text. Returns false when all of it shows.
 function MessageBox:scroll_lines(lines)

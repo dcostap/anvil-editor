@@ -568,6 +568,37 @@ test.describe("Pi Conversation", function()
     test.same({core.active_view, conversation.box:get_text(), #context.pi.sent}, {conversation.box, "draft", 0})
   end)
 
+  test.it("keeps lines around the caret visible, as other Editors do", function(context)
+    local lines = {}
+    for i = 1, 200 do lines[i] = "Line " .. i .. "  " end
+    local text = table.concat(lines, "\n")
+    local conversation = open(context, {{id = "a1", role = "assistant", text = text}})
+    test.ok(command.perform("conversation:edit_messages"))
+    local box = core.active_view
+    local function around()
+      local y, h = box:row_top() + conversation.scroll.y - conversation.scroll.to.y, box:get_line_height()
+      return (y - conversation.position.y) / h, (conversation:messages_bottom() - y) / h
+    end
+    local function move(name, count)
+      for _ = 1, count do command.perform(name) end
+      wait_until(function() return (conversation.caret or ""):match("^(%d+):") == tostring((box:caret())) end, "The View did not follow the caret")
+    end
+    move("core:move_to_previous_line", 100)
+    local above = around()
+    test.ok(above > 4, "Only " .. above .. " lines show above the caret")
+    move("core:move_to_next_line", 60)
+    local _, below = around()
+    test.ok(below > 5, "Only " .. below .. " lines show below the caret")
+    command.perform("conversation:cancel")
+    -- A draft that is taller than the box scrolls in it.
+    conversation.box:set_text(text)
+    conversation.box:set_caret(100, 1)
+    local own = conversation.box
+    wait_until(function() return own:get_visible_scroll_context_lines() > 2 end, "The box keeps no lines around the caret")
+    conversation.box:set_text("One line")
+    wait_until(function() return own:get_visible_scroll_context_lines() == 0 end, "A text that fits must not scroll")
+  end)
+
   test.it("sends an edited message in place of the old one", function(context)
     local entries = talk()
     entries[6] = {id = "u2", role = "user", text = "Now the tests"}

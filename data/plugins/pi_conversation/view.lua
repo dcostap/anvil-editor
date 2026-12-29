@@ -1394,8 +1394,11 @@ local function follow_caret(self)
   local h = box:get_line_height()
   -- The place after the scroll that is under way.
   local y = box:row_top() + self.scroll.y - self.scroll.to.y
-  local top, bottom = self.position.y + h, self:messages_bottom() - 2 * h
-  if y < top then self:scroll_by(y - top) elseif y > bottom then self:scroll_by(y - bottom) end
+  local top, bottom = self.position.y, self:messages_bottom()
+  local pad = box:get_visible_scroll_context_lines(bottom - top)
+  -- A click must not move the text under the pointer.
+  if box.mouse_selecting then pad = math.min(pad, 1) end
+  self:scroll_by(common.clamp(0, y + (1 + pad) * h - bottom, y - pad * h - top))
 end
 
 function Conversation:update()
