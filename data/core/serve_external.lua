@@ -247,10 +247,10 @@ function M.new(server, directory)
     server.reply(client, id, {result = {agent = agent.name, seq = message.seq, request = message.request}})
   end
 
-  local function send_pi(client, id, state, target, text, parent)
+  local function send_pi(client, id, state, target, text, parent, queue)
     if not server.chat_deliver then return server.fail(client, id, "not_connected", "Pi is not connected") end
     local request = net.random_token()
-    local ok, err = pcall(server.chat_deliver, state.root, target, request, text, parent and parent.time,
+    local ok, err = pcall(server.chat_deliver, state.root, target, request, text, parent and parent.time, queue,
       function(accepted, reason)
         if not accepted then return server.fail(client, id, "not_connected", reason) end
         append(state, {kind = "user", from = clean_from(nil, client), request = request, text = text,
@@ -344,7 +344,7 @@ function M.new(server, directory)
           return post(client, id, {project = root, agent = target.external, text = params.text})
         end
         if target.external == nil and valid_id(target.terminal) and valid_id(target.instance) then
-          return send_pi(client, id, project(root), target, params.text)
+          return send_pi(client, id, project(root), target, params.text, nil, params.queue == true)
         end
       end
       return server.fail(client, id, "invalid_request", "Choose a chat recipient")

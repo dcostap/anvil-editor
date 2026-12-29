@@ -93,13 +93,13 @@ function M.new(server, live_record, open_ids, saved_session, wakeup_terminal)
       end
     end
   end
-  server.chat_deliver = function(project, target, request, text, answer_time, finish)
+  server.chat_deliver = function(project, target, request, text, answer_time, queue, finish)
     local record, item = live_record(target.terminal), registered[target.terminal]
     assert(record and item and common.path_equals(record.project_path, project)
       and common.path_equals(item.control.project, project), "The original Pi conversation is not connected")
     local control = item.control
     control:queue_agent_command(target, {action = "human", id = request, instance = target.instance,
-      text = text, answer_time = answer_time})
+      text = text, answer_time = answer_time, queue = queue or nil})
     pending[request] = {terminal = target.terminal, instance = target.instance, finish = finish,
       control = control, deadline = system.get_time() + 10}
   end
@@ -204,8 +204,8 @@ function M.new(server, live_record, open_ids, saved_session, wakeup_terminal)
         args.sender, args.sender_info = nil, nil
         -- Device-only transcript options, not part of the MCP tool.
         local images = method == "agent_transcript" and args.images == true
-        local background = args.background
-        args.images, args.background = nil, nil
+        local background, draft = args.background, args.draft == true
+        args.images, args.background, args.draft = nil, nil, nil
         local value = control:call(method, args, sender, info)
         -- The sending Pi gets an explicit reply, as for its own `agent_send`.
         local peer = origin and origin.control.peers[origin_id]
@@ -217,6 +217,7 @@ function M.new(server, live_record, open_ids, saved_session, wakeup_terminal)
         if method == "agent_transcript" then
           local query = value
           query.options.images = images or nil
+          query.options.draft = draft or nil
           if type(background) == "string" and #background <= 15 and (background == "" or background:match("^bg%-%d+$")) then
             query.options.background = background
           end
@@ -467,6 +468,9 @@ function M.new(server, live_record, open_ids, saved_session, wakeup_terminal)
     if not ok then return server.fail(client, id, "failed", tostring(err)) end
     pending[request] = {terminal = params.terminal, instance = params.instance, control = control,
       deadline = system.get_time() + 10, late = late, finish = function(accepted, why)
+        -- A draft changes often. Its receipt has no more use.
+        local peer = command.action == "draft" and control.peers[params.terminal]
+        if peer then peer.receipts[request] = nil end
         if client.dead then return end
         if accepted then server.reply(client, id, {result = {}}) else server.fail(client, id, "failed", why) end
       end}
@@ -478,6 +482,21 @@ function M.new(server, live_record, open_ids, saved_session, wakeup_terminal)
       return server.fail(client, id, "invalid_request", "Name the conversation and a message")
     end
     pi_command(client, id, params, {action = "rewind", entry = params.entry}, "Pi did not go back")
+  end
+  -- `pi.dequeue {project, terminal, instance}` takes the messages that wait for Pi back into its editor, as Pi's own
+  -- key does. It fails when no message waits.
+  methods["pi.dequeue"] = function(client, id, params)
+    if type(params.instance) ~= "string" then return server.fail(client, id, "invalid_request", "Name the conversation") end
+    pi_command(client, id, params, {action = "dequeue"}, "Pi did not give the messages back")
+  end
+  -- `pi.draft {project, terminal, instance, text, base}` changes the draft in Pi's editor from `base` to `text`.
+  -- `agent_transcript` with `draft` reads it.
+  methods["pi.draft"] = function(client, id, params)
+    local text, base = params.text, params.base
+    if type(params.instance) ~= "string" or type(text) ~= "string" or type(base) ~= "string" or #text > 32768 or #base > 32768 then
+      return server.fail(client, id, "invalid_request", "Name the conversation, and a draft of at most 32768 bytes")
+    end
+    pi_command(client, id, params, {action = "draft", text = text, base = base}, "Pi did not take the draft")
   end
   -- `pi.compact {project, terminal, instance, provider, model, instructions}` compacts Pi's context while Pi is idle.
   -- With a model, a Pi extension compacts with that model. The reply comes when Pi starts the compaction; the

@@ -342,14 +342,14 @@ function readTranscript(ctx, options = {}, partial, save, busy) {
 }
 
 module.exports = function inspection(pi, save) {
-  let phase = "idle", since = Date.now(), prompt, partial, compacting = false, usage;
+  let phase = "idle", since = Date.now(), turnSince, prompt, partial, compacting = false, usage;
   const tools = new Map();
   const setPhase = value => {
     if (phase !== value) { phase = value; since = Date.now(); }
   };
   const resume = ctx => setPhase(tools.size ? "running_tools" : compacting ? "compacting" : ctx.isIdle() ? "idle" : "waiting_model");
   pi.on("session_start", () => { tools.clear(); prompt = partial = undefined; compacting = false; setPhase("idle"); });
-  pi.on("agent_start", () => setPhase("waiting_model"));
+  pi.on("agent_start", () => { turnSince = Date.now(); setPhase("waiting_model"); });
   pi.on("turn_start", () => { partial = undefined; if (!prompt) setPhase(tools.size ? "running_tools" : "waiting_model"); });
   pi.on("message_update", event => {
     partial = event.message;
@@ -391,6 +391,8 @@ module.exports = function inspection(pi, save) {
     },
     transcript: (ctx, options, busy) => readTranscript(ctx, options, partial, save, busy),
     compacting: () => compacting,
+    // When Pi started the work that it does now, or undefined while it is idle.
+    turnSince: () => phase === "idle" ? undefined : turnSince,
     // Devices read this about each second, so the scan runs only after the session changes.
     usage(ctx) {
       const entries = ctx.sessionManager.getEntries?.();

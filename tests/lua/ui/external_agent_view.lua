@@ -453,6 +453,11 @@ test.describe("External Agent View on a Machine", function()
     test.same(texts(""), { "" })
     test.same(texts("ab cd\n\nef"), { "ab cd", "", "ef" })
     test.same(texts("abc defgh"), { "abc ", "defgh" })
+    -- Each line takes as many words as fit it.
+    local words = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen"
+    local wide = font:get_width("one two three four five six seven")
+    local first = external_agents.break_lines(font, words, wide)[1]
+    test.equal(words:sub(first[1] + 1, first[2]):gsub("%s+$", ""), "one two three four five six seven")
     local long = string.rep("\u{00e9}", 40)
     for _, line in ipairs(texts(long)) do
       test.ok(utf8.len(line), "A line must hold whole UTF-8 characters")

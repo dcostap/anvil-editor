@@ -30,6 +30,7 @@ const TERMINAL_COMMANDS = new Set(["settings", "model", "tree", "thinking", "sco
 const REMOTE_SOURCES = new Set(["prompt", "skill"]);
 // Goes back to before a message of the user. Pi moves in its session tree only for a command.
 const REWIND = "anvil-rewind";
+const DEQUEUE = "app.message.dequeue";
 // An extension that compacts with a chosen model listens for this on Pi's event bus. See docs/agent-control.md.
 const COMPACT_WITH_MODEL = "compaction:with-model";
 // An extension that tracks the account's usage limits sends them on Pi's event bus. See docs/agent-control.md.
@@ -338,7 +339,7 @@ module.exports = function (pi) {
     const usage = ctx.getContextUsage?.();
     return {tokens: usage?.tokens ?? null, window: usage?.contextWindow ?? ctx.model?.contextWindow ?? 0,
       percent: usage?.percent ?? null, auto: pi.getSettings?.()?.compaction?.enabled !== false,
-      compacting: compacting(), usage: inspect.usage(ctx), ...(compactionError ? {error: compactionError} : {}), ...(limits ? {limits} : {})};
+      compacting: compacting(), turn_since: inspect.turnSince(), usage: inspect.usage(ctx), ...(compactionError ? {error: compactionError} : {}), ...(limits ? {limits} : {})};
   }
   // Only a live Companion read asks the optional extension. Reading must not consume a completion or run a tool.
   function background(id) {
@@ -494,6 +495,38 @@ module.exports = function (pi) {
     }
   }
 
+  // Takes the messages that wait for Pi back into its editor, before the draft there: those in Pi's queues, and those
+  // that wait here for a compaction. Pi gives extensions no function for its queues, so this runs the action of its
+  // editor, as the user's key does.
+  function takeQueue() {
+    let tui;
+    ctx.ui.setWidget("anvil-queue", screen => { tui = screen; return {render: () => [], invalidate() {}}; });
+    ctx.ui.setWidget("anvil-queue", undefined);
+    const find = part => part?.actionHandlers instanceof Map && part.actionHandlers.has(DEQUEUE) ? part
+      : (part?.children || []).reduce((found, child) => found || find(child), undefined);
+    const editor = find(tui);
+    if (!editor) throw new Error("Take the queued messages back in Pi's Terminal");
+    const held = deferred.filter(item => item.command.action === "human");
+    const before = ctx.ui.getEditorText();
+    editor.actionHandlers.get(DEQUEUE)();
+    if (!held.length && ctx.ui.getEditorText() === before) throw new Error("No message waits for Pi");
+    if (!held.length) return;
+    for (const item of held) deferred.splice(deferred.indexOf(item), 1);
+    ctx.ui.setEditorText([...held.map(item => item.command.text), ctx.ui.getEditorText()].filter(text => text.trim()).join("\n\n"));
+  }
+
+  // Anvil's Conversation and Pi's editor share one draft. `base` is the draft that both had before the user changed it
+  // in Anvil. What the user typed in Pi's editor since then stays, after the new text.
+  let lastDraft;
+  function setDraft({text, base}) {
+    const current = ctx.ui.getEditorText();
+    if (current !== base) {
+      if (!current.startsWith(base)) throw new Error("The draft changed in Pi's Terminal");
+      text += current.slice(base.length);
+    }
+    if (text !== current) ctx.ui.setEditorText(text);
+  }
+
   function receive(command, endpoint) {
     if (!command || typeof command.id !== "string" || command.id.length > 128) return;
     // The move has copied the old file. Leave the command in the server queue for the moved conversation.
@@ -538,10 +571,22 @@ module.exports = function (pi) {
         const context = command.answer_time ? `In reply to your answer at ${new Date(command.answer_time * 1000).toISOString()}:\n\n` : "";
         const steering = !ctx.isIdle();
         if (!steering) starting = Date.now();
-        pi.sendUserMessage(withPastedImages(context + command.text, ctx.model, pastes), {deliverAs: "steer"});
+        pi.sendUserMessage(withPastedImages(context + command.text, ctx.model, pastes), {deliverAs: command.queue ? "followUp" : "steer"});
         request = command.id; // Project Chat posted this message itself.
         // A typed steer ends a tool's wait through Pi's input event. This message does not fire it.
-        if (steering) pi.events.emit("anvil:agent-steer", undefined);
+        if (steering && !command.queue) pi.events.emit("anvil:agent-steer", undefined);
+      } else if (command.action === "dequeue") {
+        if (command.instance !== instance || endpoint !== hostDiscovery) throw new Error("Conversation changed");
+        takeQueue();
+        saveReceipt(receipt);
+      } else if (command.action === "draft") {
+        if (command.instance !== instance || endpoint !== hostDiscovery) throw new Error("Conversation changed");
+        if (typeof command.text !== "string" || typeof command.base !== "string") throw new Error("Invalid draft");
+        setDraft(command);
+        // A draft changes with each pause in the typing, so the conversation does not keep these receipts.
+        receipts.delete(lastDraft);
+        lastDraft = receipt.id;
+        reportReceipt(receipt);
       } else if (command.action === "compact") {
         if (command.instance !== instance || endpoint !== hostDiscovery) throw new Error("Conversation changed");
         if (command.model !== undefined && (typeof command.model !== "string" || typeof command.provider !== "string")) {
@@ -742,6 +787,10 @@ module.exports = function (pi) {
             if (request.options?.format === "json" && !request.options.overview) {
               result.context = contextStatus();
               if (request.options.include_partial && !busy()) result.prompt_suggestion = promptSuggestion();
+              if (request.options.draft) {
+                const draft = ctx.ui.getEditorText();
+                if (Buffer.byteLength(draft) <= 32768) result.draft = draft;
+              }
               if (request.options.include_partial && typeof request.options.background === "string") {
                 result.background = background(request.options.background);
               }

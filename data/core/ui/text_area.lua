@@ -20,8 +20,8 @@ local function fit(font, text, first, stop, width)
   while low < high do
     local mid = math.floor((low + high + 1) / 2)
     while mid > low and continuation(text, mid) do mid = mid - 1 end
-    if mid > low and font:get_width(text:sub(first + 1, mid)) <= width then low = mid else high = mid - 1 end
     if mid == low then break end
+    if font:get_width(text:sub(first + 1, mid)) <= width then low = mid else high = mid - 1 end
   end
   -- Spaces after the last word that fits stay on its line.
   if text:byte(low + 1) == 32 then

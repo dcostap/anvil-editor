@@ -1059,8 +1059,14 @@ test("Pi gives Anvil's Conversation its commands, usage and live text, and goes 
     message("tool", {role: "toolResult", content: [], usage: usage(2, 2, 0, 0, 0)}),
     {id: "warm", type: "usage", kind: "cache_warm", usage: usage(3, 0, 0, 0, 0)}, ...branch];
   const oneLine = path.join(dir, "mean.md"), long = path.join(dir, "long.md");
+  // Pi's editor on its screen, with the action that takes the queue back.
+  const queue = [], sentAs = [];
+  const field = {getText: () => editor, setText(text) { editor = text; }, actionHandlers: new Map([["app.message.dequeue",
+    () => { if (queue.length) editor = [...queue.splice(0), editor].filter(Boolean).join("\n\n"); }]])};
   const ctx = {mode: "tui", isIdle: () => idle, abort() { steps.push("abort"); idle = true; }, model: {provider: "local", id: "deep"},
-    ui: {getEditorText: () => editor, setEditorText(text) { editor = text; }},
+    signal: new AbortController().signal, hasPendingMessages: () => queue.length > 0,
+    ui: {getEditorText: () => editor, setEditorText(text) { editor = text; },
+      setWidget(_key, content) { content?.({children: [{}, {children: [field]}]}); }},
     sessionManager: {getSessionFile: () => "talk.jsonl", getBranch: () => branch, getEntries: () => entries, getLeafId: () => "answer",
       getEntry: id => entries.find(entry => entry.id === id)}};
   const pi = {on(name, fn) {
@@ -1072,6 +1078,7 @@ test("Pi gives Anvil's Conversation its commands, usage and live text, and goes 
       {name: "long", source: "prompt", sourceInfo: {path: long}}, {name: "usage", description: "Show usage", source: "extension"}],
     getThinkingLevel: () => "high", appendEntry() {}, sendMessage() {},
     async sendUserMessage(text, options) {
+      if (!options.expandPromptTemplates) { queue.push(text); sentAs.push(options.deliverAs); return; }
       const [, name, args] = /^\/(\S+) (.*)$/.exec(text);
       assert.equal(options.expandPromptTemplates, true);
       await registered.get(name).handler(args, {...ctx, async waitForIdle() { steps.push("wait"); },
@@ -1125,6 +1132,44 @@ test("Pi gives Anvil's Conversation its commands, usage and live text, and goes 
     assert.deepEqual(page.context.usage, {input: 16, output: 8, cache_read: 900, cache_write: 90, cost: 0.75, cache_hit: 90});
     assert.equal(page.partial_message.text, live, "A device gets the live text up to its budget");
     assert.ok((await read({include_partial: true, max_chars: 32000})).text.length < 2000, "A model gets a short excerpt");
+
+    // Anvil and Pi's editor share the draft.
+    assert.equal((await read({format: "json", draft: true})).draft, "half a draft");
+    assert.equal((await read({format: "json"})).draft, undefined);
+    const drafted = async (id, base, text) => {
+      commands = [{id, action: "draft", instance: latest.instance, base, text}];
+      return (await receipt(id)).status;
+    };
+    assert.equal(await drafted("draft-1", "half a draft", "a whole draft"), "accepted");
+    assert.equal(editor, "a whole draft");
+    editor = "a whole draft, and more";
+    assert.equal(await drafted("draft-2", "a whole draft", "A draft"), "accepted");
+    assert.equal(editor, "A draft, and more", "What the user typed in Pi stays");
+    assert.equal(await drafted("draft-3", "something else", "lost"), "failed");
+    editor = "half a draft";
+
+    // A message steers Pi or waits for its end, and both come back. Pi's own draft stays.
+    idle = false;
+    commands = [{id: "steer", action: "human", instance: latest.instance, text: "Use tabs"},
+      {id: "later", action: "human", instance: latest.instance, text: "Then the docs", queue: true}];
+    await receipt("later");
+    assert.deepEqual(sentAs, ["steer", "followUp"]);
+    commands = [{id: "take", action: "dequeue", instance: latest.instance}];
+    assert.equal((await receipt("take")).status, "accepted");
+    assert.equal(editor, "Use tabs\n\nThen the docs\n\nhalf a draft");
+    commands = [{id: "none", action: "dequeue", instance: latest.instance}];
+    assert.equal((await receipt("none")).status, "failed");
+    // A message that waits for the end of a compaction comes back too.
+    await handlers.get("session_before_compact")({reason: "manual"}, ctx);
+    ctx.signal = undefined;
+    commands = [{id: "held", action: "human", instance: latest.instance, text: "After it"}];
+    await receipt("held");
+    commands = [{id: "take-held", action: "dequeue", instance: latest.instance}];
+    assert.equal((await receipt("take-held")).status, "accepted");
+    assert.equal(editor.split("\n\n")[0], "After it");
+    ctx.signal = new AbortController().signal;
+    await handlers.get("session_compact")({reason: "manual"}, ctx);
+    editor = "half a draft";
 
     idle = false;
     commands = [{id: "back", action: "rewind", instance: latest.instance, entry: "ask"}];
