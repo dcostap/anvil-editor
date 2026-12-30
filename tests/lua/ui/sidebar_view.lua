@@ -253,6 +253,7 @@ test.describe("Sidebar list actions", function()
     local ok, err = pcall(function()
       view:on_mouse_pressed("right", 100, row_y(view, "tab", 1))
       choose(actions[1][2], "Copy Agent Address")
+      test.equal(actions[1][2][1].detail, require("core.agent_name").for_terminal("pi-terminal"))
       test.same(require("core.json").decode(copied),
         {type="anvil-agent-address",project="C:/Other Project",pane="pi-pane",terminal="pi-terminal",
           name=require("core.agent_name").for_terminal("pi-terminal")})
@@ -264,6 +265,7 @@ test.describe("Sidebar list actions", function()
       end
       local _, shell = row_index(view, function(row) return row.kind == "tab" and row.tab.id == "shell-pane" end)
       choose(view:context_menu(shell), "Copy Terminal Address")
+      test.is_nil(view:context_menu(shell)[1].detail, "A shell shows an Agent Name")
       test.same(require("core.json").decode(copied), {type="anvil-terminal-address",project="C:/Other Project",
         pane="shell-pane",terminal="shell-terminal",title="Pi"})
       test.equal(#actions, 1, "Copy selected a Project or Pane")

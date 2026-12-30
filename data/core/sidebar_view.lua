@@ -453,6 +453,7 @@ function SidebarView:context_menu(row)
         local pi = row.tab.terminal.app == "pi"
         items[#items + 1] = {label = pi and "Copy Agent Address" or "Copy Terminal Address", icon = icons.path,
           command = "sidebar:copy_agent_address",
+          detail = pi and require("core.agent_name").for_terminal(target.session) or nil,
           args = {self, path, pane, target.session, row.tab.terminal.host, not pi and row.tab.name or nil}}
       end
       -- An agent's question needs an answer, not a look.

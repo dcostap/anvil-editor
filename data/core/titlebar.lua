@@ -643,7 +643,8 @@ local function tab_menu(pane)
     { label = "Split Right", icon = icons.split_right, command = "pane:copy_view_to_split_right", args = args },
     { label = "Split Down", icon = icons.split_down, command = "pane:copy_view_to_split_down", args = args },
     "-",
-    { label = "Copy Agent Address", icon = icons.path, command = "pane:copy_agent_address", args = args },
+    { label = "Copy Agent Address", icon = icons.path, command = "pane:copy_agent_address", args = args,
+      detail = require("core.agent_name").for_terminal(view.session_id) },
     { label = "Copy Terminal Address", icon = icons.path, command = "pane:copy_terminal_address", args = args },
   }
   local target = require("core.file_context").view_path_target(view.get_focus_view and view:get_focus_view() or view)
