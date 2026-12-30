@@ -3238,6 +3238,9 @@ function core.step(next_frame_time, options, frame_stats)
     local phase_start = stats and system.get_time()
     if render_enabled then
       core.root_panel:update()
+      -- Settle any quick Markdown parses scheduled during update() before drawing.
+      local md_model = package.loaded["core.markdown.model"]
+      if md_model then core.try(md_model.settle_pending) end
     else
       core.root_panel:update_suspended()
     end

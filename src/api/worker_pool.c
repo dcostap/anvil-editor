@@ -2005,43 +2005,89 @@ static int treesitter_index_result_semantic_nodes_for_lines(lua_State *L) {
     kinds[kind_count++] = "usage";
   }
 
-  uint32_t capacity = limit > 0 ? limit : 1;
-  uint32_t *indices = (uint32_t *)SDL_malloc(sizeof(*indices) * capacity);
-  SemanticCaptureView *captures = (SemanticCaptureView *)SDL_malloc(sizeof(*captures) * capacity);
-  SemanticNodeView *nodes = (SemanticNodeView *)SDL_malloc(sizeof(*nodes) * capacity);
-  if (!indices || !captures || !nodes) {
-    SDL_free(indices); SDL_free(captures); SDL_free(nodes);
-    return luaL_error(L, "out of memory normalizing Markdown semantic nodes");
-  }
+  enum { SEMANTIC_STACK_CAP = 64 };
+  uint32_t stack_indices[SEMANTIC_STACK_CAP];
+  SemanticCaptureView stack_captures[SEMANTIC_STACK_CAP];
+  SemanticNodeView stack_nodes[SEMANTIC_STACK_CAP];
+  uint32_t *heap_indices = NULL;
+  SemanticCaptureView *heap_captures = NULL;
+  SemanticNodeView *heap_nodes = NULL;
+  SemanticCaptureView *captures = stack_captures;
+  uint32_t capture_capacity = SEMANTIC_STACK_CAP;
   uint32_t capture_count = 0, total = 0;
   bool truncated = false;
+  bool has_extension_parent = false;
   for (uint32_t kind_index = 0; kind_index < kind_count; kind_index++) {
     uint32_t remaining = capture_count < limit ? limit - capture_count : 0;
+    uint32_t query_cap = remaining < SEMANTIC_STACK_CAP ? remaining : SEMANTIC_STACK_CAP;
+    uint32_t *indices = stack_indices;
     uint32_t matches = anvil_worker_treesitter_index_result_captures_for_lines(
       result, kinds[kind_index], (uint32_t)raw_line1, (uint32_t)raw_line2,
-      indices, remaining
+      indices, query_cap
     );
-    total += matches;
     uint32_t emitted = matches < remaining ? matches : remaining;
+    if (emitted > query_cap) {
+      SDL_free(heap_indices);
+      heap_indices = (uint32_t *)SDL_malloc(sizeof(*heap_indices) * emitted);
+      if (!heap_indices) {
+        SDL_free(heap_captures);
+        return luaL_error(L, "out of memory normalizing Markdown semantic nodes");
+      }
+      indices = heap_indices;
+      anvil_worker_treesitter_index_result_captures_for_lines(
+        result, kinds[kind_index], (uint32_t)raw_line1, (uint32_t)raw_line2,
+        indices, emitted
+      );
+    }
+    if (capture_count + emitted > capture_capacity) {
+      uint32_t next_cap = capture_count + emitted;
+      SemanticCaptureView *next = (SemanticCaptureView *)SDL_malloc(sizeof(*next) * next_cap);
+      if (!next) {
+        SDL_free(heap_indices); SDL_free(heap_captures);
+        return luaL_error(L, "out of memory normalizing Markdown semantic nodes");
+      }
+      if (capture_count > 0) memcpy(next, captures, sizeof(*next) * capture_count);
+      SDL_free(heap_captures);
+      heap_captures = next;
+      captures = next;
+      capture_capacity = next_cap;
+    }
+    total += matches;
     for (uint32_t index = 0; index < emitted; index++) {
-      if (capture_view_at(result, kinds[kind_index], indices[index], &captures[capture_count]))
+      if (capture_view_at(result, kinds[kind_index], indices[index], &captures[capture_count])) {
+        if (!has_extension_parent && extension_parent(&captures[capture_count]))
+          has_extension_parent = true;
         capture_count++;
+      }
     }
     if (matches > emitted) truncated = true;
+  }
+  SDL_free(heap_indices);
+  heap_indices = NULL;
+
+  if (capture_count == 0) {
+    SDL_free(heap_captures);
+    lua_createtable(L, 0, 2);
+    lua_pushinteger(L, total); lua_setfield(L, -2, "total");
+    lua_pushboolean(L, truncated); lua_setfield(L, -2, "truncated");
+    return 1;
   }
 
   /* Suppress CommonMark captures nested inside first-party extension spans. */
   bool has_inline = kind_count == 2 || strcmp(kinds[0], "usage") == 0;
-  if (has_inline) {
-    SemanticInterval *extension_intervals = (SemanticInterval *)SDL_malloc(
-      sizeof(*extension_intervals) * (capture_count > 0 ? capture_count : 1)
-    );
-    SemanticInterval *comment_intervals = (SemanticInterval *)SDL_malloc(
-      sizeof(*comment_intervals) * (capture_count > 0 ? capture_count : 1)
-    );
+  if (has_inline && has_extension_parent) {
+    SemanticInterval stack_ext[SEMANTIC_STACK_CAP];
+    SemanticInterval stack_cmt[SEMANTIC_STACK_CAP];
+    SemanticInterval *extension_intervals = capture_count <= SEMANTIC_STACK_CAP
+      ? stack_ext
+      : (SemanticInterval *)SDL_malloc(sizeof(*extension_intervals) * capture_count);
+    SemanticInterval *comment_intervals = capture_count <= SEMANTIC_STACK_CAP
+      ? stack_cmt
+      : (SemanticInterval *)SDL_malloc(sizeof(*comment_intervals) * capture_count);
     if (!extension_intervals || !comment_intervals) {
-      SDL_free(extension_intervals); SDL_free(comment_intervals);
-      SDL_free(indices); SDL_free(captures); SDL_free(nodes);
+      if (extension_intervals != stack_ext) SDL_free(extension_intervals);
+      if (comment_intervals != stack_cmt) SDL_free(comment_intervals);
+      SDL_free(heap_captures);
       return luaL_error(L, "out of memory indexing Markdown extension spans");
     }
     uint32_t extension_count = build_semantic_intervals(
@@ -2063,10 +2109,19 @@ static int treesitter_index_result_semantic_nodes_for_lines(lua_State *L) {
         capture->name_len = 0;
       }
     }
-    SDL_free(extension_intervals);
-    SDL_free(comment_intervals);
+    if (extension_intervals != stack_ext) SDL_free(extension_intervals);
+    if (comment_intervals != stack_cmt) SDL_free(comment_intervals);
   }
 
+  SemanticNodeView *nodes = stack_nodes;
+  if (capture_count > SEMANTIC_STACK_CAP) {
+    heap_nodes = (SemanticNodeView *)SDL_malloc(sizeof(*heap_nodes) * capture_count);
+    if (!heap_nodes) {
+      SDL_free(heap_captures);
+      return luaL_error(L, "out of memory normalizing Markdown semantic nodes");
+    }
+    nodes = heap_nodes;
+  }
   uint32_t node_count = 0;
   for (uint32_t index = 0; index < capture_count; index++) {
     SemanticCaptureView *capture = &captures[index];
@@ -2074,7 +2129,7 @@ static int treesitter_index_result_semantic_nodes_for_lines(lua_State *L) {
     if (only_name && !capture_name_equal(capture, only_name)) continue;
     nodes[node_count++].capture = *capture;
   }
-  qsort(nodes, node_count, sizeof(*nodes), semantic_node_compare);
+  if (node_count > 1) qsort(nodes, node_count, sizeof(*nodes), semantic_node_compare);
   uint32_t unique_count = 0;
   for (uint32_t index = 0; index < node_count; index++) {
     if (unique_count == 0 || !same_semantic_node(&nodes[unique_count - 1], &nodes[index].capture))
@@ -2176,7 +2231,7 @@ static int treesitter_index_result_semantic_nodes_for_lines(lua_State *L) {
   }
   lua_pushinteger(L, total); lua_setfield(L, result_table, "total");
   lua_pushboolean(L, truncated); lua_setfield(L, result_table, "truncated");
-  SDL_free(indices); SDL_free(captures); SDL_free(nodes);
+  SDL_free(heap_captures); SDL_free(heap_nodes);
   return 1;
 }
 

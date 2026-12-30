@@ -220,6 +220,25 @@ TSTree *anvil_markdown_tree_copy_inline_tree(const AnvilMarkdownTree *tree, uint
   return copy;
 }
 
+const TSTree *anvil_markdown_tree_borrow_inline_tree(
+  const AnvilMarkdownTree *tree,
+  uint32_t index,
+  TSTree **owned_copy
+) {
+  if (owned_copy) *owned_copy = NULL;
+  if (!tree || index >= tree->inline_count) return NULL;
+  const AnvilMarkdownInlineTree *region = &tree->inline_trees[index];
+  TSRange old = region->source->range, current = region->source_range;
+  if (old.start_byte == current.start_byte &&
+      old.start_point.row == current.start_point.row &&
+      old.start_point.column == current.start_point.column) {
+    return region->source->tree;
+  }
+  TSTree *copy = anvil_markdown_tree_copy_inline_tree(tree, index);
+  if (owned_copy) *owned_copy = copy;
+  return copy;
+}
+
 static bool range_nonempty(TSRange range) {
   return range.end_byte > range.start_byte;
 }
@@ -461,9 +480,18 @@ static bool parse_inline_regions(
   return ok;
 }
 
+void anvil_markdown_parser_cache_destroy(AnvilMarkdownParserCache *cache) {
+  if (!cache) return;
+  if (cache->inline_parser) ts_parser_delete(cache->inline_parser);
+  if (cache->block_parser) ts_parser_delete(cache->block_parser);
+  cache->inline_parser = NULL;
+  cache->block_parser = NULL;
+}
+
 static AnvilMarkdownTree *markdown_tree_parse_internal(
   AnvilTSSnapshot *snapshot,
   const AnvilMarkdownTree *previous,
+  AnvilMarkdownParserCache *cache,
   bool parse_inline,
   uint32_t timeout_ms,
   AnvilMarkdownCancelCallback cancel_callback,
@@ -485,25 +513,43 @@ static AnvilMarkdownTree *markdown_tree_parse_internal(
   }
 
   AnvilMarkdownTree *result = (AnvilMarkdownTree *) calloc(1, sizeof(*result));
-  TSParser *block_parser = ts_parser_new();
-  TSParser *inline_parser = ts_parser_new();
-  if (!result || !block_parser || !inline_parser) {
-    free(result);
-    if (block_parser) ts_parser_delete(block_parser);
-    if (inline_parser) ts_parser_delete(inline_parser);
+  TSParser *block_parser = cache ? cache->block_parser : NULL;
+  TSParser *inline_parser = cache ? cache->inline_parser : NULL;
+  bool owned_parsers = (cache == NULL);
+  if (!result) {
     if (error) *error = parser_strdup("out of memory creating Markdown parsers");
     return NULL;
+  }
+  if (!block_parser) {
+    block_parser = ts_parser_new();
+    if (!block_parser || !ts_parser_set_language(block_parser, anvil_ts_language_ptr(block_language))) {
+      if (block_parser) ts_parser_delete(block_parser);
+      free(result);
+      if (error) *error = parser_strdup("failed to configure Markdown Tree-sitter grammars");
+      return NULL;
+    }
+    if (cache) cache->block_parser = block_parser;
+  } else {
+    ts_parser_reset(block_parser);
+  }
+  if (parse_inline) {
+    if (!inline_parser) {
+      inline_parser = ts_parser_new();
+      if (!inline_parser || !ts_parser_set_language(inline_parser, anvil_ts_language_ptr(inline_language))) {
+        if (inline_parser) ts_parser_delete(inline_parser);
+        if (owned_parsers) ts_parser_delete(block_parser);
+        free(result);
+        if (error) *error = parser_strdup("failed to configure Markdown Tree-sitter grammars");
+        return NULL;
+      }
+      if (cache) cache->inline_parser = inline_parser;
+    } else {
+      ts_parser_reset(inline_parser);
+    }
   }
   result->snapshot = snapshot;
   result->incremental = previous && previous->snapshot && previous->block_tree;
   anvil_ts_snapshot_retain(snapshot);
-
-  bool languages_ok = ts_parser_set_language(block_parser, anvil_ts_language_ptr(block_language)) &&
-    ts_parser_set_language(inline_parser, anvil_ts_language_ptr(inline_language));
-  if (!languages_ok) {
-    if (error) *error = parser_strdup("failed to configure Markdown Tree-sitter grammars");
-    goto fail;
-  }
 
   ParseRun run = {
     .started_ticks = SDL_GetTicks(),
@@ -551,13 +597,20 @@ static AnvilMarkdownTree *markdown_tree_parse_internal(
   )) goto fail;
   result->inline_parse_ms = SDL_GetTicks() - inline_started;
 
-  ts_parser_delete(inline_parser);
-  ts_parser_delete(block_parser);
+  if (owned_parsers) {
+    if (inline_parser) ts_parser_delete(inline_parser);
+    ts_parser_delete(block_parser);
+  }
   return result;
 
 fail:
-  ts_parser_delete(inline_parser);
-  ts_parser_delete(block_parser);
+  if (owned_parsers) {
+    if (inline_parser) ts_parser_delete(inline_parser);
+    ts_parser_delete(block_parser);
+  } else {
+    ts_parser_reset(block_parser);
+    if (inline_parser) ts_parser_reset(inline_parser);
+  }
   anvil_markdown_tree_free(result);
   return NULL;
 }
@@ -570,7 +623,7 @@ AnvilMarkdownTree *anvil_markdown_tree_parse(
   char **error
 ) {
   return markdown_tree_parse_internal(
-    snapshot, NULL, true, timeout_ms, cancel_callback, cancel_payload, error
+    snapshot, NULL, NULL, true, timeout_ms, cancel_callback, cancel_payload, error
   );
 }
 
@@ -581,7 +634,7 @@ AnvilMarkdownTree *anvil_markdown_tree_parse_blocks(
   char **error
 ) {
   return markdown_tree_parse_internal(
-    snapshot, NULL, false, 0, cancel_callback, cancel_payload, error
+    snapshot, NULL, NULL, false, 0, cancel_callback, cancel_payload, error
   );
 }
 
@@ -594,7 +647,21 @@ AnvilMarkdownTree *anvil_markdown_tree_parse_incremental(
   char **error
 ) {
   return markdown_tree_parse_internal(
-    snapshot, previous, true, timeout_ms, cancel_callback, cancel_payload, error
+    snapshot, previous, NULL, true, timeout_ms, cancel_callback, cancel_payload, error
+  );
+}
+
+AnvilMarkdownTree *anvil_markdown_tree_parse_incremental_cached(
+  AnvilTSSnapshot *snapshot,
+  const AnvilMarkdownTree *previous,
+  AnvilMarkdownParserCache *cache,
+  uint32_t timeout_ms,
+  AnvilMarkdownCancelCallback cancel_callback,
+  void *cancel_payload,
+  char **error
+) {
+  return markdown_tree_parse_internal(
+    snapshot, previous, cache, true, timeout_ms, cancel_callback, cancel_payload, error
   );
 }
 

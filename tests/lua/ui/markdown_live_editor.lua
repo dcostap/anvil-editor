@@ -390,6 +390,25 @@ test.describe("Markdown Live Preview", function()
     test.equal(visible_render_text(view, 2), "bold")
   end)
 
+  test.it("updates visible wrapped lines immediately when a long note's first parse publishes", function()
+    local lines = { "# Title", "**bold**", "plain" }
+    for i = 1, 2500 do
+      lines[#lines + 1] = string.format("- Item %d with **strong** and *emphasis* prose for wrapping.", i)
+    end
+    local view, buffer = make_view(table.concat(lines, "\n") .. "\n", "long-first-publish.md")
+    view.size.x, view.size.y = 800, 600
+    buffer:set_selection(3, 1)
+    markdown.live_render.refresh_view(view)
+    view:set_wrapping_enabled(true)
+    view:update()
+    local instance = test.not_nil(markdown_model.peek(buffer))
+    test.ok(wait_status(instance, "ready"), instance.reason)
+    -- Without waiting for offscreen sliced wrapping to finish, the visible
+    -- viewport must already render from the published semantics.
+    test.equal(visible_render_text(view, 1), "Title")
+    test.equal(visible_render_text(view, 2), "bold")
+  end)
+
   test.it("keeps an edited formatted paragraph rendered while semantics are pending", function()
     local view, buffer = make_view("Before **bold** after\nplain", "pending-edit.md")
     buffer:set_selection(2, 1)

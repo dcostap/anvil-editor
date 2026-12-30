@@ -21,10 +21,10 @@ local SETTLE_BUDGET_MS = 8
 -- An opened Buffer's first parse may take longer, once, so its first frame
 -- draws rendered Markdown instead of its raw source.
 local FIRST_PARSE_BUDGET_MS = 20
--- That first frame lays out every rendered line of the Buffer at once. A
--- longer Buffer leaves its first parse to the worker and shows its source
--- until the background layout of its rendered lines is ready.
-local FIRST_PARSE_MAX_LINES = 400
+-- That first frame lays out only the visible viewport when the Buffer exceeds
+-- the sync wrap threshold. A very long Buffer still leaves its first parse to
+-- the worker when it would exceed FIRST_PARSE_BUDGET_MS.
+local FIRST_PARSE_MAX_LINES = 2500
 local settle_queue = setmetatable({}, { __mode = "k" })
 
 local active_perf = perf.active
@@ -690,21 +690,36 @@ function Model:captures_for_lines(kind, line1, line2, opts)
   return captures, captures.truncated and "limit" or nil
 end
 
+local SOURCE_KEY_STRIDE = 67108864
+
 function Model:stabilize_node_ids(nodes)
-  for _, node in ipairs(nodes or {}) do
+  local by_source = self.semantic_id_by_source
+  local by_native = self.semantic_id_by_native
+  local prev_native = self.previous_semantic_id_by_native
+  for i = 1, #(nodes or {}) do
+    local node = nodes[i]
     local native_id = node.id
-    local source_key = table.concat({
-      node.type, node.source.start_byte or 0, node.source.end_byte or 0,
-    }, ":")
-    local stable_id = self.semantic_id_by_source[source_key]
-      or self.semantic_id_by_native[native_id]
+    local node_type = node.type
+    local source = node.source
+    local start_byte = source.start_byte or 0
+    local end_byte = source.end_byte or 0
+    local by_type = by_source[node_type]
+    if not by_type then
+      by_type = {}
+      by_source[node_type] = by_type
+    end
+    local source_key = (start_byte < SOURCE_KEY_STRIDE and end_byte < SOURCE_KEY_STRIDE)
+      and (start_byte * SOURCE_KEY_STRIDE + end_byte)
+      or (tostring(start_byte) .. ":" .. tostring(end_byte))
+    local stable_id = by_type[source_key]
+      or by_native[native_id]
       -- Old source positions can now belong to different nodes after an edit.
       -- Only native identities can link nodes across publications.
-      or self.previous_semantic_id_by_native[native_id]
+      or prev_native[native_id]
       or native_id
     node.id = stable_id
-    self.semantic_id_by_source[source_key] = stable_id
-    self.semantic_id_by_native[native_id] = stable_id
+    by_type[source_key] = stable_id
+    by_native[native_id] = stable_id
   end
   return nodes
 end

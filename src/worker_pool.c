@@ -266,6 +266,7 @@ typedef struct AnvilWorkerContext {
   struct AnvilWorkerPool *pool;
   TSParser *parser;
   TSQueryCursor *query_cursor;
+  AnvilMarkdownParserCache markdown_parsers;
   struct AnvilWorkerContext *diagnostic_next;
   uint64_t diagnostic_job_id;
   SDL_ThreadID diagnostic_thread;
@@ -1558,83 +1559,21 @@ static const TSQuery *cached_treesitter_query(
   return cached.query;
 }
 
-static void skip_simple_query_space(
-  const char *source,
-  uint32_t *position,
-  uint32_t end
-) {
-  while (*position < end) {
-    char byte = source[*position];
-    if (byte == ';') {
-      while (*position < end && source[*position] != '\n') (*position)++;
-    } else if (byte == ' ' || byte == '\t' || byte == '\r' || byte == '\n') {
-      (*position)++;
-    } else {
-      break;
-    }
-  }
-}
-
-static bool simple_query_identifier_byte(char byte) {
-  return (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') ||
-    (byte >= '0' && byte <= '9') || byte == '_' || byte == '-' ||
-    byte == '.' || byte == '?' || byte == '!';
-}
-
-static bool simple_query_token(
-  const char *source,
-  uint32_t *position,
-  uint32_t end,
-  char token
-) {
-  skip_simple_query_space(source, position, end);
-  if (*position >= end || source[*position] != token) return false;
-  (*position)++;
-  return true;
-}
-
-static bool simple_query_identifier(const char *source, uint32_t *position, uint32_t end) {
-  uint32_t start = *position;
-  while (*position < end && simple_query_identifier_byte(source[*position])) (*position)++;
-  return *position > start;
-}
-
-/* Accepts `(node) @capture` and `(parent (child) @capture)`. A match of
- * either depends only on the captured node and its ancestors. Changed ranges
- * cover any change to that chain, so captures outside them stay valid. */
+/* Cached per compiled query in query_cache.c so first parses never recompile
+ * the query just to check incremental reuse eligibility. */
 static bool query_is_capture_local_structural(
   const AnvilTSLanguage *language,
-  const char *source
+  const char *source,
+  uint32_t source_len
 ) {
-  if (!language || !source || !source[0]) return false;
-  uint32_t error_offset = 0;
-  TSQueryError error_type = TSQueryErrorNone;
-  uint32_t source_len = (uint32_t)strlen(source);
-  TSQuery *query = ts_query_new(
-    anvil_ts_language_ptr(language), source, source_len, &error_offset, &error_type
-  );
-  if (!query) return false;
-  bool safe = true;
-  uint32_t pattern_count = ts_query_pattern_count(query);
-  for (uint32_t pattern = 0; safe && pattern < pattern_count; pattern++) {
-    uint32_t position = ts_query_start_byte_for_pattern(query, pattern);
-    uint32_t end = ts_query_end_byte_for_pattern(query, pattern);
-    if (!simple_query_token(source, &position, end, '(') ||
-        !simple_query_identifier(source, &position, end)) {
-      safe = false;
-      break;
-    }
-    bool nested = simple_query_token(source, &position, end, '(');
-    if (nested && !simple_query_identifier(source, &position, end)) { safe = false; break; }
-    safe = simple_query_token(source, &position, end, ')') &&
-      simple_query_token(source, &position, end, '@') &&
-      simple_query_identifier(source, &position, end) &&
-      (!nested || simple_query_token(source, &position, end, ')'));
-    skip_simple_query_space(source, &position, end);
-    if (position != end) safe = false;
+  if (!language || !source || source_len == 0) return false;
+  AnvilTSQueryCacheResult cached;
+  if (!anvil_ts_query_cache_get(
+      anvil_ts_language_ptr(language), "outline", source, source_len, &cached
+    )) {
+    return false;
   }
-  ts_query_delete(query);
-  return safe && pattern_count > 0;
+  return cached.query != NULL && cached.capture_local_structural;
 }
 
 static const char *treesitter_query_status_from_error(const char *error, bool exceeded_match_limit) {
@@ -2402,7 +2341,8 @@ static bool run_markdown_inline_query(
     bool exceeded = false;
     char *query_error = NULL;
     uint32_t remaining_timeout = timeout_ms > 0 ? timeout_ms - (uint32_t) elapsed : 0;
-    TSTree *inline_tree = anvil_markdown_tree_copy_inline_tree(tree, i);
+    TSTree *owned_inline_tree = NULL;
+    const TSTree *inline_tree = anvil_markdown_tree_borrow_inline_tree(tree, i, &owned_inline_tree);
     ok = anvil_ts_query_captures_in_tree_with_cursor(
       inline_tree,
       anvil_markdown_tree_snapshot(tree),
@@ -2420,7 +2360,7 @@ static bool run_markdown_inline_query(
       &exceeded,
       &query_error
     );
-    ts_tree_delete(inline_tree);
+    if (owned_inline_tree) ts_tree_delete(owned_inline_tree);
     exceeded_any = exceeded_any || exceeded;
     if (!ok) {
       query_result->error = query_error ? pool_strdup(query_error) : pool_strdup("Markdown inline query failed");
@@ -2448,6 +2388,7 @@ typedef enum MarkdownParseOutcome {
 static AnvilWorkerTreeSitterIndexResult *execute_markdown_parse(
   AnvilWorkerJob *job,
   TSQueryCursor **query_cursor,
+  AnvilMarkdownParserCache *parser_cache,
   uint64_t deadline_ns,
   MarkdownParseOutcome *outcome,
   char **out_error
@@ -2499,9 +2440,10 @@ static AnvilWorkerTreeSitterIndexResult *execute_markdown_parse(
   run.deadline_ns = deadline_ns;
   run.job = job;
   run.cancel_token = cancel_token;
-  AnvilMarkdownTree *tree = anvil_markdown_tree_parse_incremental(
+  AnvilMarkdownTree *tree = anvil_markdown_tree_parse_incremental_cached(
     snapshot,
     job->previous_result ? job->previous_result->markdown_tree : NULL,
+    parser_cache,
     run.timeout_ms,
     treesitter_cancel_callback,
     &run,
@@ -2558,7 +2500,7 @@ static AnvilWorkerTreeSitterIndexResult *execute_markdown_parse(
     strcmp(job->previous_result->outline_query_source, job->outline_query) == 0;
   index_result->outline_query_reusable = same_outline_query
     ? job->previous_result->outline_query_reusable
-    : query_is_capture_local_structural(block_language, job->outline_query);
+    : query_is_capture_local_structural(block_language, job->outline_query, (uint32_t)job->outline_query_len);
   char *fatal_error = NULL;
   TSInputEdit identity_edit = {0};
   bool have_identity_edit = anvil_markdown_tree_input_edit(tree, &identity_edit);
@@ -2718,7 +2660,7 @@ static void run_markdown_parse(AnvilWorkerContext *context, AnvilWorkerJob *job)
   MarkdownParseOutcome outcome = MARKDOWN_PARSE_FAILED;
   char *error = NULL;
   AnvilWorkerTreeSitterIndexResult *index_result =
-    execute_markdown_parse(job, &context->query_cursor, 0, &outcome, &error);
+    execute_markdown_parse(job, &context->query_cursor, &context->markdown_parsers, 0, &outcome, &error);
   if (outcome == MARKDOWN_PARSE_CANCELLED) {
     SDL_free(error);
     SDL_SetAtomicInt(&job->status, ANVIL_WORKER_STATUS_CANCELLED);
@@ -2744,6 +2686,19 @@ static void run_markdown_parse(AnvilWorkerContext *context, AnvilWorkerJob *job)
   enqueue_result(pool, result);
   SDL_SetAtomicInt(&job->status, ANVIL_WORKER_STATUS_COMPLETE);
   enqueue_simple_result(pool, job, "final");
+}
+
+static SDL_InitState markdown_now_init;
+static SDL_Mutex *markdown_now_mutex;
+static TSQueryCursor *markdown_now_query_cursor;
+static AnvilMarkdownParserCache markdown_now_parsers;
+
+static SDL_Mutex *get_markdown_now_mutex(void) {
+  if (SDL_ShouldInit(&markdown_now_init)) {
+    markdown_now_mutex = SDL_CreateMutex();
+    SDL_SetInitialized(&markdown_now_init, markdown_now_mutex != NULL);
+  }
+  return markdown_now_mutex;
 }
 
 AnvilWorkerTreeSitterIndexResult *anvil_worker_markdown_parse_now(
@@ -2779,7 +2734,6 @@ AnvilWorkerTreeSitterIndexResult *anvil_worker_markdown_parse_now(
     ? spec->result_capabilities
     : (ANVIL_WORKER_TS_CAPTURE_PAGING | ANVIL_WORKER_TS_LINE_RANGE_LOOKUP);
   job.previous_result = spec->previous_result;
-  TSQueryCursor *query_cursor = NULL;
   MarkdownParseOutcome outcome = MARKDOWN_PARSE_FAILED;
   char *parse_error = NULL;
   AnvilWorkerTreeSitterIndexResult *result = NULL;
@@ -2787,9 +2741,19 @@ AnvilWorkerTreeSitterIndexResult *anvil_worker_markdown_parse_now(
       (spec->usage_query && !job.usage_query)) {
     parse_error = pool_strdup("out of memory copying Markdown parse input");
   } else {
-    result = execute_markdown_parse(&job, &query_cursor, deadline_ns, &outcome, &parse_error);
+    SDL_Mutex *mutex = get_markdown_now_mutex();
+    if (mutex) {
+      SDL_LockMutex(mutex);
+      result = execute_markdown_parse(
+        &job, &markdown_now_query_cursor, &markdown_now_parsers, deadline_ns, &outcome, &parse_error
+      );
+      SDL_UnlockMutex(mutex);
+    } else {
+      TSQueryCursor *local_cursor = NULL;
+      result = execute_markdown_parse(&job, &local_cursor, NULL, deadline_ns, &outcome, &parse_error);
+      if (local_cursor) ts_query_cursor_delete(local_cursor);
+    }
   }
-  if (query_cursor) ts_query_cursor_delete(query_cursor);
   free(job.text);
   SDL_free(job.outline_query);
   SDL_free(job.usage_query);
@@ -4343,6 +4307,7 @@ static int worker_main(void *userdata) {
       worker_diag_phase(context, "worker-parser-cleanup", NULL);
       if (context->query_cursor) ts_query_cursor_delete(context->query_cursor);
       if (context->parser) ts_parser_delete(context->parser);
+      anvil_markdown_parser_cache_destroy(&context->markdown_parsers);
       context->query_cursor = NULL;
       context->parser = NULL;
       worker_diag_unregister(context);

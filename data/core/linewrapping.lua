@@ -1334,10 +1334,12 @@ function LineWrapping.reconstruct_breaks_async(textview, default_font, width, op
           if #batch >= 256 then break end
         end
       end
+      textview.__async_wrap_background_pass = true
       local line_breaks, offsets, done = LineWrapping.compute_lines_breaks(
         buffer, default_font, batch, width, token.measurement.mode,
         textview, token.measurement, { deadline = deadline }
       )
+      textview.__async_wrap_background_pass = nil
       for index = 1, done do
         local line = batch[index]
         token.line_breaks[line] = line_breaks[index]
@@ -1364,9 +1366,19 @@ function LineWrapping.reconstruct_breaks_async(textview, default_font, width, op
     return "pending"
   end
 
+  local function awaiting_first_markdown_parse()
+    local owner = textview.__markdown_live_owner
+    local model = owner and owner.semantic_model
+    return model ~= nil and model.status == "pending" and model.result == nil
+  end
+
   -- Each step of a live resize restarts this rebuild, so slices measured
   -- during the resize would be discarded. Measure once the resize stops.
-  local status = core.live_resize_active() and "pending" or advance()
+  -- Likewise, while a Markdown document's first parse is still pending on its
+  -- worker, visible rows are already wrapped; wait briefly so offscreen slices
+  -- measure real semantics instead of raw source that will be discarded.
+  local status = (core.live_resize_active() or awaiting_first_markdown_parse())
+    and "pending" or advance()
   token.advance = advance
   if status == "pending" then
     core.log_quiet(
@@ -1375,9 +1387,9 @@ function LineWrapping.reconstruct_breaks_async(textview, default_font, width, op
     )
     core.add_thread(function()
       while true do
-        if core.live_resize_active() then
+        if core.live_resize_active() or awaiting_first_markdown_parse() then
           if textview.__async_wrap_reconstruction ~= token then return end
-          coroutine.yield(0.02)
+          coroutine.yield(0.01)
         elseif advance() == "pending" then
           coroutine.yield(0)
         else
