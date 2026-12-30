@@ -65,7 +65,7 @@ test.describe("Tabs by branch", function()
     test.equal(panes.branch(d), "side")
     test.equal(pane_report.build()[3].branch, "side")
     -- A drop anywhere lands in the Tab's own branch.
-    request {action = "move", pane = b.id, target = {mode = "group"}}
+    request {action = "move", pane = b.id, target = {mode = "group", anchor = c.id, side = "after"}}
     test.equal(shown(), "e b a d c")
     b.current_view.folder = "C:/shop-fix"
     pane_report.publish()
@@ -77,6 +77,33 @@ test.describe("Tabs by branch", function()
     -- A new Tab goes before the others of its branch, and its branch keeps its place.
     terminal("f", "C:/shop-fix")
     test.equal(shown(), "e a+c d f b")
+  end)
+
+  test.it("puts a Tab that comes back to the main branch on top of it", function()
+    local c, b, a = terminal("c", "C:/shop-fix"), terminal("b", "C:/shop"), terminal("a", "C:/shop")
+    trees()
+    test.equal(shown(), "a b c")
+    c.current_view.folder = "C:/shop/src"
+    panes.sort_branches()
+    test.equal(shown(), "c a b")
+    -- It then keeps the place that the user gives it.
+    request {action = "move", pane = c.id, target = {mode = "group", anchor = a.id, side = "after"}}
+    test.equal(shown(), "a c b")
+  end)
+
+  test.it("puts a Tab first in its branch without moving the branch", function()
+    local d2, d1 = terminal("d2", "C:/shop/trees/side"), terminal("d1", "C:/shop/trees/side")
+    local c, a = terminal("c", "C:/shop-fix"), terminal("a", "C:/shop")
+    trees()
+    test.equal(shown(), "a c d1 d2")
+    request {action = "move", pane = d2.id, target = {mode = "group"}}
+    test.equal(shown(), "a c d2 d1")
+    request {action = "move", pane = d1.id, target = {mode = "join", anchor = d2.id, side = "after"}}
+    panes.detach(d1)
+    test.equal(shown(), "a c d1 d2")
+    panes.snooze(d2)
+    test.equal(panes.wake {d2}, 1)
+    test.equal(shown(), "a c d2 d1")
   end)
 
   test.it("places files, File Trees and Git Views by their folder", function()

@@ -239,18 +239,27 @@ local function first_pane(group) return layout.leaves(group.root)[1] end
 
 local function group_branch(group) return M.branch(first_pane(group)) end
 
+-- Puts `group` first, as a new Tab: with branches, it goes on top of its own branch, and the branch keeps its place.
+local function put_first(group)
+  table.remove(M.groups, group_index(group))
+  table.insert(M.groups, 1, group)
+  first_pane(group).sorted_branch = nil
+end
+
 -- With a known repository, the Pane Groups of the Project's own checkout come first, then those of each other branch.
--- The first group that already was in a branch gives it its place. New ones go before that group, and a new branch goes
--- before the others.
+-- The first group that already was in a branch gives it its place. Groups that come to a branch, or back to the
+-- Project's own checkout, go before the others there, and a new branch goes before the other branches.
 local function sort_by_branch()
   if not M.trees then return end
-  local main, order, settled, new = {}, {}, {}, {}
+  local main, stayed, order, settled, new = {}, {}, {}, {}, {}
   local added = 0
   for _, group in ipairs(M.groups) do
     local pane, branch = first_pane(group), group_branch(group)
     local moved = pane.sorted_branch ~= branch
     pane.sorted_branch = branch
-    if not branch then main[#main + 1] = group
+    if not branch then
+      local list = moved and main or stayed
+      list[#list + 1] = group
     else
       settled[branch], new[branch] = settled[branch] or {}, new[branch] or {}
       local list = moved and new[branch] or settled[branch]
@@ -266,6 +275,7 @@ local function sort_by_branch()
       table.insert(order, added, branch)
     end
   end
+  for _, group in ipairs(stayed) do main[#main + 1] = group end
   for _, branch in ipairs(order) do
     for _, list in ipairs {new[branch], settled[branch]} do
       for _, group in ipairs(list) do main[#main + 1] = group end
@@ -666,18 +676,27 @@ function M.swap(source_target, destination_target)
   return source
 end
 
+---Puts a Pane first in the Project, as a new Tab, and takes it out of its split.
+function M.move_first(target)
+  local pane = M.find(target)
+  if not pane then return nil, "invalid Pane" end
+  if #layout.leaves(pane.group.root) > 1 then
+    local old_group = remove_from_group(pane)
+    create_group(pane).snoozed = old_group.snoozed
+  end
+  put_first(pane.group)
+  M.active_pane = pane
+  M.visible_group_value = pane.group
+  focus_view(pane)
+  after_mutation("moved " .. pane.id .. " first")
+  return pane
+end
+
 function M.detach(target)
   local pane = M.find(target)
   if not pane then return nil, "invalid Pane" end
   if #layout.leaves(pane.group.root) == 1 then return pane end
-  local old_group = remove_from_group(pane)
-  local group = create_group(pane, 1)
-  group.snoozed = old_group.snoozed
-  M.active_pane = pane
-  M.visible_group_value = group
-  focus_view(pane)
-  after_mutation("detached " .. pane.id)
-  return pane
+  return M.move_first(pane)
 end
 
 function M.move_to_group_boundary(source_target, destination_target, placement)
@@ -1822,17 +1841,12 @@ function M.snooze(target, keep_focus)
   return pane
 end
 
-local function move_group_to_end(group)
-  table.remove(M.groups, group_index(group))
-  M.groups[#M.groups + 1] = group
-end
-
 -- Ends the Snooze of each Pane in `list`, which comes oldest Snooze first. A Pane leaves a Pane Group that keeps a
--- Snoozed Pane. A shown group stays where it is. Another hidden group with several Panes keeps its layout and goes to
--- the end. The other Panes go to new Pane Groups at the end, at
--- most three side by side in each. Focus does not change.
+-- Snoozed Pane. A shown one stays where it is. The hidden ones go first in the Project: a group with several Panes keeps
+-- its layout, and then the other Panes come in new Pane Groups, at most three side by side in each. Focus does not
+-- change.
 function M.wake(list)
-  local waking, hidden, woken = {}, {}, {}
+  local waking, hidden, woken, first_groups = {}, {}, {}, {}
   for _, target in ipairs(list) do
     local pane = M.find(target)
     if pane and pane.group.snoozed and not waking[pane] then
@@ -1848,7 +1862,7 @@ function M.wake(list)
     if stays then
       remove_from_group(pane)
       members = {pane}
-      create_group(pane)
+      create_group(pane, group_index(group) + 1)
       if M.active_pane == pane and M.visible_group_value == group then M.visible_group_value = pane.group end
       group = pane.group
     end
@@ -1856,13 +1870,13 @@ function M.wake(list)
     elseif #members == 1 then hidden[#hidden + 1] = pane
     elseif group.snoozed then
       group.snoozed = nil
-      move_group_to_end(group)
+      first_groups[#first_groups + 1] = group
     end
   end
   for first = 1, #hidden, 3 do
     local group = hidden[first].group
     group.snoozed = nil
-    move_group_to_end(group)
+    first_groups[#first_groups + 1] = group
     for index = first + 1, math.min(first + 2, #hidden) do
       local pane = hidden[index]
       remove_from_group(pane)
@@ -1870,6 +1884,7 @@ function M.wake(list)
       group.root = layout.split(group.root, hidden[index - 1], "right", pane)
     end
   end
+  for index = #first_groups, 1, -1 do put_first(first_groups[index]) end
   if #woken > 0 then after_mutation("woke " .. table.concat(woken, ",")) end
   return #woken
 end

@@ -26,7 +26,7 @@ local function positive(value)
   return type(value) == "number" and value >= 1 and value % 1 == 0
 end
 
--- A position without an anchor is the end of the Tab order, so it needs no side.
+-- A position without an anchor is the start of the Tab order, so it needs no side.
 local function position(target)
   if not fields(target, {mode = true, anchor = true, side = true})
     or (target.mode ~= "group" and target.mode ~= "join")
@@ -46,21 +46,18 @@ function M.place(pane, target)
   local anchor = target.anchor and panes.find(target.anchor)
   if target.anchor and not anchor then return fail("anchor Pane not found") end
   local unchanged = false
-  if target.mode == "group" then
-    if not anchor then
-      local ordered = panes.navigable()
-      anchor = ordered[#ordered] or panes.ordered()[1]
-    end
-    local side = target.anchor and target.side or "after"
+  if not anchor then
+    pane, err = panes.move_first(pane)
+  elseif target.mode == "group" then
     if #layout.leaves(pane.group.root) == 1 then
       local source_index, anchor_index
       for i, group in ipairs(panes.groups) do
         if group == pane.group then source_index = i end
         if group == anchor.group then anchor_index = i end
       end
-      unchanged = source_index == anchor_index or source_index == anchor_index + (side == "before" and -1 or 1)
+      unchanged = source_index == anchor_index or source_index == anchor_index + (target.side == "before" and -1 or 1)
     end
-    if not unchanged then pane, err = panes.move_to_group_boundary(pane, anchor, side) end
+    if not unchanged then pane, err = panes.move_to_group_boundary(pane, anchor, target.side) end
   else
     unchanged = pane == anchor
     if pane.group == anchor.group then
