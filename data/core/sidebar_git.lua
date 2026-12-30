@@ -1,5 +1,6 @@
--- The Git table of a Project in the Project Sidebar. Its first line is the branch of the Project's folder, at the right
--- of the Project's name. The branches with work that the main branch does not have hang below that line's icon.
+-- The Git lines of a Project in the Project Sidebar: the branch of the Project's folder, and the branches with work
+-- that the main branch does not have. A collapsed Project shows the first line at the right of its name. In an open
+-- Project each branch is a row above the Tabs that work on it.
 local style = require "core.style"
 local tab = require "core.tab"
 
@@ -8,7 +9,7 @@ local sidebar_git = {}
 local ICON = "\u{F062C}"
 -- The space between the parts of a line, before scaling.
 local GAP = 8
--- The space between a branch icon and its name, before scaling. A connector line ends in it.
+-- The space between a branch icon and its name, before scaling.
 local ICON_GAP = 7
 -- A branch or Project name counts at most this wide when the whole list chooses its layout, so one long name does not
 -- change every Project.
@@ -25,10 +26,50 @@ local function fit_branch(name, width)
   return tab.fit(style.font, name, width)
 end
 
+---The name of a Pi's `place`: its branch, or the repository when that is not the Project's.
+function sidebar_git.place_name(place)
+  return place.repo and place.branch and place.repo .. "/" .. place.branch or place.repo or place.branch
+end
+
+---The sections of an open Project, in their order: the main branch, the other branches with Tabs, the branches with
+---work but without Tabs, and a `fold` of the old ones. `show_old` adds those after the fold. Each section has its Git
+---`item`, the `tabs` in it by their index in `panes`, and its branch `name`, which the main branch does not have. Tabs
+---in Tab Groups and Snoozed Tabs have no section.
+function sidebar_git.sections(panes, show_old)
+  local main = {item = panes.git.root, tabs = {}}
+  local sections, by_name, by_group = {main}, {}, {}
+  for index, item in ipairs(panes) do
+    if not item.tab_group and not item.snoozed then
+      -- A split goes with its first Tab.
+      local section = item.group and by_group[item.group] or item.branch and by_name[item.branch]
+      if not section and item.branch then
+        section = {name = item.branch, tabs = {}}
+        by_name[item.branch], sections[#sections + 1] = section, section
+      end
+      section = section or main
+      if item.group then by_group[item.group] = section end
+      section.tabs[#section.tabs + 1] = index
+    end
+  end
+  local old = {}
+  for _, item in ipairs(panes.git.branches) do
+    if by_name[item.branch] then by_name[item.branch].item = item
+    elseif (item.ahead or 0) > 0 or item.added or item.files or item.unknown then
+      local list = item.old and old or sections
+      list[#list + 1] = {name = item.branch, item = item, tabs = {}}
+    end
+  end
+  if #old > 0 then
+    sections[#sections + 1] = {fold = true, label = #old .. " older", tabs = {}}
+    for _, section in ipairs(show_old and old or {}) do sections[#sections + 1] = section end
+  end
+  return sections
+end
+
 -- One line: the branch, its numbers from left to right and the age of its last commit.
-local function new_line(item, now)
-  local font = style.font
-  local line = {branch = item.branch, parts = {}, numbers_w = 0}
+local function new_line(section, now)
+  local font, item = style.font, section.item or {}
+  local line = {branch = section.name or item.branch, label = section.label, parts = {}, numbers_w = 0}
   local function part(text, color)
     local w = font:get_width(text)
     line.parts[#line.parts + 1] = {text = text, color = color, w = w}
@@ -44,80 +85,50 @@ local function new_line(item, now)
   return line
 end
 
--- The width of a Project's table. With `limit`, a longer branch name counts only that wide.
-local function table_width(entry, icons, ages, limit)
-  local step, width = icon_step(), 0
-  for index, line in ipairs(entry.lines) do
-    local name_w = math.min(style.font:get_width(line.branch or line.label), limit or math.huge)
-    local offset = index == 1 and step or line.branch and icons and 2 * step or step
-    width = math.max(width, offset + name_w + line.numbers_w)
-  end
-  return math.ceil(width + (ages and entry.age_w > 0 and GAP * SCALE + entry.age_w or 0))
+-- The space that the ages of a Project take. They share one column.
+local function age_space(entry, ages)
+  return ages and entry.age_w > 0 and GAP * SCALE + entry.age_w or 0
 end
 
-local function place(entry, x, right, icons, ages)
-  local step = icon_step()
-  local age_w = ages and entry.age_w > 0 and GAP * SCALE + entry.age_w or 0
-  for index, line in ipairs(entry.lines) do
-    line.right, line.numbers_right = right, right - age_w
-    if not ages then line.age = nil end
-    line.trunk_x = #entry.lines > 1 and math.floor(x + (step - ICON_GAP * SCALE) / 2) or nil
-    line.first, line.last = index == 1, index == #entry.lines
-    line.icon_x = index == 1 and x or line.branch and icons and x + step or nil
-    line.text_x = (line.icon_x or x) + step
-    if line.branch then
-      line.label = fit_branch(line.branch, math.max(0, line.numbers_right - line.numbers_w - line.text_x))
-    end
+-- The width of a line. A longer branch name counts only `NAME_LIMIT` wide.
+local function line_width(entry, line, ages)
+  local name_w = math.min(style.font:get_width(line.branch or line.label), NAME_LIMIT * SCALE)
+  return math.ceil(icon_step() + name_w + line.numbers_w + age_space(entry, ages))
+end
+
+local function place(entry, line, x, right, ages)
+  line.right, line.numbers_right = right, right - age_space(entry, ages)
+  if not ages then line.age = nil end
+  line.icon_x, line.text_x = line.branch and x or nil, x + icon_step()
+  if line.branch then
+    line.label = fit_branch(line.branch, math.max(0, line.numbers_right - line.numbers_w - line.text_x))
   end
 end
 
----Lays out the Git tables of the Projects in the list `entries`. Each entry has the Project's `git` status and its
----`name_w`, and `folded` when only the first line shows, or `show_old` when the old branches show. The call adds the
----`lines` of the table, and `below` when the first line has no room beside the name. All tables drop the icons of the
----lower branches first, then the ages, and then move below the names, so the Projects look alike.
-function sidebar_git.layout(entries, name_x, right, now)
-  local gap, limit = 14 * SCALE, NAME_LIMIT * SCALE
-  local function fits(entry, icons, ages)
-    return name_x + math.min(entry.name_w, limit) + gap + table_width(entry, icons, ages, limit) <= right
+---Lays out the Git lines of the Projects in the list `entries`. An open Project's entry has its `sections`; each gets
+---its `line`, from `x` to `right`. A collapsed Project's entry has its `git` status and `name_w`, and gets one `line`
+---after its name, or none when it does not fit. The ages of all Projects give way together.
+function sidebar_git.layout(entries, name_x, x, right, now)
+  local ages = true
+  for _, entry in ipairs(entries) do
+    entry.age_w = 0
+    for _, section in ipairs(entry.sections or {{item = entry.git.root}}) do
+      section.line = new_line(section, now)
+      entry.line, entry.age_w = section.line, math.max(entry.age_w, section.line.age_w)
+    end
+    for _, section in ipairs(entry.sections or {}) do
+      if x + line_width(entry, section.line, true) > right then ages = false end
+    end
   end
   for _, entry in ipairs(entries) do
-    local lines, old = {new_line(entry.git.root, now)}, {}
-    for _, item in ipairs(not entry.folded and entry.git.branches or {}) do
-      local line = new_line(item, now)
-      if item.old then old[#old + 1] = line else lines[#lines + 1] = line end
-    end
-    if #old > 0 then
-      lines[#lines + 1] = {label = #old .. " older", fold = true, parts = {}, numbers_w = 0, age_w = 0}
-      for _, line in ipairs(entry.show_old and old or {}) do lines[#lines + 1] = line end
-    end
-    entry.lines, entry.age_w = lines, 0
-    for _, line in ipairs(lines) do entry.age_w = math.max(entry.age_w, line.age_w) end
-  end
-  local icons, ages, below = true, true, false
-  local function all_fit()
-    for _, entry in ipairs(entries) do
-      if not entry.folded and not fits(entry, icons, ages) then return false end
-    end
-    return true
-  end
-  if not all_fit() then icons = false end
-  if not icons and not all_fit() then ages = false end
-  if not ages and not all_fit() then below = true end
-  for _, entry in ipairs(entries) do
-    if entry.folded then
-      -- A collapsed Project adds no line. Its branch shows when it fits beside the name.
-      local with_age = ages and fits(entry, icons, true)
-      if with_age or fits(entry, icons, false) then
-        place(entry, math.max(right - table_width(entry, icons, with_age), name_x + math.min(entry.name_w, limit) + gap),
-          right, icons, with_age)
-      else entry.lines = {} end
-    elseif below then
-      entry.below = true
-      place(entry, name_x, right, false, name_x + table_width(entry, false, true, limit) <= right)
+    if entry.sections then
+      for _, section in ipairs(entry.sections) do place(entry, section.line, x, right, ages) end
     else
-      -- The Project's name keeps its place, and the table takes the rest when its names are long.
-      place(entry, math.max(right - table_width(entry, icons, ages), name_x + math.min(entry.name_w, limit) + gap),
-        right, icons, ages)
+      local after_name = name_x + math.min(entry.name_w, NAME_LIMIT * SCALE) + 14 * SCALE
+      local with_age = ages and after_name + line_width(entry, entry.line, true) <= right
+      if with_age or after_name + line_width(entry, entry.line, false) <= right then
+        place(entry, entry.line, right - line_width(entry, entry.line, with_age), right, with_age)
+      else entry.line = nil end
     end
   end
 end
@@ -126,27 +137,10 @@ local function draw_text(font, text, x, cy, color)
   renderer.draw_text(font, text, x, math.floor(cy - font:get_height() / 2), color)
 end
 
----Draws a line centred at `cy`, in a row from `top` to `bottom`, moved right by `dx`.
-function sidebar_git.draw(line, top, cy, bottom, dx, hovered)
+---Draws a line centred at `cy`, moved right by `dx`.
+function sidebar_git.draw(line, cy, dx, hovered)
   local font = style.font
   dx = dx or 0
-  if line.trunk_x then
-    local color, stroke = style.sidebar_branch_line, math.max(1, math.floor(SCALE + 0.5))
-    local x, radius = math.floor(line.trunk_x + dx), 4 * SCALE
-    if line.first then
-      local start = math.floor(cy + icon_font():get_height() / 2 + SCALE)
-      renderer.draw_rect(x, start, stroke, bottom - start, color)
-    else
-      local y, stop = math.floor(cy), math.floor((line.icon_x or line.text_x) + dx - 3 * SCALE)
-      if not line.last then renderer.draw_rect(x, top, stroke, bottom - top, color)
-      elseif y - radius > top then renderer.draw_rect(x, top, stroke, y - radius - top, color) end
-      renderer.draw_poly({
-        {x, y - radius, x, y + stroke, x + radius, y + stroke},
-        {stop, y + stroke}, {stop, y},
-        {x + radius, y, x + stroke, y, x + stroke, y - radius},
-      }, color)
-    end
-  end
   if line.icon_x then draw_text(icon_font(), ICON, line.icon_x + dx, cy, style.dim) end
   draw_text(font, line.label, line.text_x + dx, cy, hovered and style.text or style.dim)
   local x = line.numbers_right + dx
@@ -165,13 +159,19 @@ function sidebar_git.tag(place, width)
   width = width - icon_step()
   local label
   if place.repo then
-    label = place.branch and place.repo .. "/" .. place.branch or place.repo
+    label = sidebar_git.place_name(place)
     if style.font:get_width(label) > width + 0.5 then label = tab.fit(style.font, place.repo, width) end
   else
     label = fit_branch(place.branch, width)
   end
   return label, icon_step() + style.font:get_width(label)
 end
+
+---The middle of a branch icon at `x`, where the line down to the branch's Tabs starts.
+function sidebar_git.icon_center(x) return x + icon_font():get_width(ICON) / 2 end
+
+---The height of a branch icon.
+function sidebar_git.icon_height() return icon_font():get_height() end
 
 function sidebar_git.draw_tag(label, x, cy)
   draw_text(icon_font(), ICON, x, cy, style.dim)

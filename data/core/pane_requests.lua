@@ -103,6 +103,8 @@ local schemas = {
   -- Tab Groups. `op` is "create" from an optional Pane, "add" and "leave" for a Pane, "customize", "remove", or "move"
   -- beside `anchor`, a Pane or a Tab Group.
   tab_group = {op = true, id = true, tab = true, anchor = true, side = true},
+  -- Moves the Tabs of the Pane's branch beside those of the branch of `anchor`, a Pane.
+  branch = {pane = true, anchor = true, side = true},
   snooze = {pane = true}, unsnooze = {pane = true}, unload_terminals = {pane = true, shown = true},
   open = {files = true, text = true, target = true},
   launch = {files = true},
@@ -139,6 +141,8 @@ local function validate(request)
     end
     return true
   end
+  if request.action == "branch" and (not identifier(request.anchor)
+      or request.side ~= "before" and request.side ~= "after") then return nil, "invalid branch move" end
   if request.action == "perform" and not identifier(request.command) then return nil, "invalid command" end
   -- A Sidebar item can name the Machine of its command, such as New Pi on a Machine. The command gets it as its
   -- argument.
@@ -338,6 +342,7 @@ local function execute(request, x, y)
     if op == "move" then return panes.move_tab_group(request.id, request.anchor, request.side) end
     return tab_groups.remove(request.id)
   end
+  if action == "branch" then return panes.move_branch(pane, request.anchor, request.side) end
   if action == "close" then panes.close(pane); return true end
   if action == "snooze" then return require("core.snoozed_panes").snooze(pane) end
   if action == "unsnooze" then return require("core.snoozed_panes").wake(pane) end

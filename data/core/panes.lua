@@ -16,6 +16,9 @@ local M = {
   unrestored = {},
   -- The Tab Groups of this Project, in Sidebar order. See `core.tab_groups`.
   tab_groups = {},
+  -- The branch of each agent that works outside the Project's folder, by its Terminal Session ID. The Workspace keeps
+  -- it, so an agent that has not started again stays in its place.
+  branches = {},
 }
 
 core.panes = M
@@ -243,6 +246,37 @@ local function tab_blocks()
   return blocks
 end
 
+---The branch that a Pane's agent works on, or nil on the main branch and for other Views. All Panes give nil while the
+---Project's repository is not known.
+function M.branch(pane)
+  local view = pane.current_view
+  return M.by_branch and view and view.terminal_view and M.branches[view.session_id] or nil
+end
+
+-- The branch of a block outside Tab Groups. A split goes with its first Pane.
+local function block_branch(block)
+  return not block.tab_group and M.branch(layout.leaves(block.groups[1].root)[1]) or nil
+end
+
+-- With a known repository, the blocks of the main branch come first, then those of each other branch, then the Tab
+-- Groups. Its first block gives a branch its place.
+local function sort_by_branch(blocks)
+  if not M.by_branch then return blocks end
+  local main, tab_groups, order, members = {}, {}, {}, {}
+  for _, block in ipairs(blocks) do
+    local branch = block_branch(block)
+    local list = block.tab_group and tab_groups or main
+    if branch then
+      if not members[branch] then members[branch], order[#order + 1] = {}, branch end
+      list = members[branch]
+    end
+    list[#list + 1] = block
+  end
+  for _, branch in ipairs(order) do for _, block in ipairs(members[branch]) do main[#main + 1] = block end end
+  for _, block in ipairs(tab_groups) do main[#main + 1] = block end
+  return main
+end
+
 local function arrange_tabs(blocks)
   local groups, tab_groups, before = {}, {}, nil
   for _, block in ipairs(blocks) do
@@ -259,7 +293,7 @@ local function arrange_tabs(blocks)
 end
 
 local function after_mutation(reason)
-  arrange_tabs(tab_blocks())
+  arrange_tabs(sort_by_branch(tab_blocks()))
   M.validate()
   request_refresh()
   quiet("Pane manager: %s count=%d active=%s", reason, M.count(), M.active_pane and M.active_pane.id or "none")
@@ -795,6 +829,61 @@ function M.move_tab_group(id, anchor, side)
   table.insert(blocks, place, source)
   arrange_tabs(blocks)
   after_mutation("moved Tab Group " .. id)
+  return true
+end
+
+---Sets the branch of each agent in `known`, by its Terminal Session ID, or false for the main branch. An agent that is
+---not in `known` keeps its branch. An agent that moved to a branch with other Tabs goes before them. Nil means that the
+---Project has no known repository.
+function M.set_branches(known)
+  if not known then M.by_branch = nil; return end
+  local changed, moved = not M.by_branch, {}
+  M.by_branch = true
+  for session, branch in pairs(known) do
+    if M.branches[session] ~= (branch or nil) then
+      M.branches[session], moved[session], changed = branch or nil, true, true
+    end
+  end
+  if not changed then return end
+  local blocks, waiting, waits = {}, {}, {}
+  for _, block in ipairs(tab_blocks()) do
+    local first = block.groups[1] and layout.leaves(block.groups[1].root)[1]
+    if block_branch(block) and moved[first.current_view.session_id] then waiting[#waiting + 1], waits[block] = block, true
+    else blocks[#blocks + 1] = block end
+  end
+  -- A branch without other Tabs comes first.
+  local start = 1
+  for _, block in ipairs(waiting) do
+    local place
+    for index = start, #blocks do
+      if not waits[blocks[index]] and block_branch(blocks[index]) == block_branch(block) then place = index; break end
+    end
+    if place then table.insert(blocks, place, block)
+    else table.insert(blocks, start, block); start = start + 1 end
+  end
+  arrange_tabs(blocks)
+  after_mutation("changed branches")
+end
+
+---Moves all Tabs of the branch of `target` before or after those of the branch of `anchor`. The main branch stays first.
+function M.move_branch(target, anchor, side)
+  target, anchor = M.find(target), M.find(anchor)
+  local branch = target and M.branch(target)
+  if not branch or not anchor or M.branch(anchor) == branch then return nil, "invalid branch" end
+  local blocks, source, place = {}, {}, nil
+  for _, block in ipairs(tab_blocks()) do
+    local list = block_branch(block) == branch and source or blocks
+    list[#list + 1] = block
+  end
+  for index, block in ipairs(blocks) do
+    if not block.tab_group and block_branch(block) == M.branch(anchor) then
+      place = side == "after" and index + 1 or place or index
+    end
+  end
+  if not place then return nil, "anchor not found" end
+  for offset, block in ipairs(source) do table.insert(blocks, place + offset - 1, block) end
+  arrange_tabs(blocks)
+  after_mutation("moved branch " .. branch)
   return true
 end
 
@@ -2259,6 +2348,13 @@ function M.save_workspace_state(save_view)
     end
   end
   if #M.tab_groups > 0 then state.tab_groups = copy_saved_data(M.tab_groups) end
+  for _, record in ipairs(state.panes) do
+    local session = type(record.view) == "table" and type(record.view.state) == "table" and record.view.state.session_id
+    if session and M.branches[session] then
+      state.branches = state.branches or {}
+      state.branches[session] = M.branches[session]
+    end
+  end
   if M.visible_group_value and saved_groups[M.visible_group_value] then
     state.visible_group_id = M.visible_group_value.id
   end
@@ -2429,6 +2525,9 @@ function M.restore_workspace_state(state, load_view, omit_current)
     if tab_group then M.tab_groups[#M.tab_groups + 1] = tab_group
     else quiet("Workspace: Tab Group did not restore: %s", tostring(reason)) end
   end
+  for session, branch in pairs(type(state.branches) == "table" and state.branches or {}) do
+    if type(session) == "string" and type(branch) == "string" then M.branches[session] = branch end
+  end
   for _, record in ipairs(state.groups) do
     if type(record) == "table" and type(record.id) == "string" and not group_ids[record.id] then
       local pruned = prune_restored_layout(record.layout, restored, attached)
@@ -2526,7 +2625,7 @@ function M.reset_for_tests()
   M.next_pane_id = 0
   M.next_group_id = 0
   M.unrestored = {}
-  M.tab_groups, arranged = {}, {}
+  M.tab_groups, arranged, M.branches, M.by_branch = {}, {}, {}, nil
 end
 
 function M.validate()

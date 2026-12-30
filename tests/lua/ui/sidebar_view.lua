@@ -3297,7 +3297,7 @@ test.describe("Sidebar Git information", function()
       {row_id=1,id=1,path="C:/Shop",state=state or "ready",window_id=1,exists=true,activity=now,terminals={pi},
         panes={active=1,visible=1,
           {id="pane-1",group=1,name="init.lua"},
-          {id="pane-2",group=2,name=pi.title,terminal={session="a",state="running",busy=false}},
+          {id="pane-2",group=2,name=pi.title,branch="side",terminal={session="a",state="running",busy=false}},
           git={root={branch="master",added=276,removed=5,time=now-16*HOUR},sessions={a={branch="side"}},branches={
             {branch="side",ahead=2,time=now-2*DAY},
             {branch="fix/ledger-totals",ahead=0,added=670,removed=1,time=now-9*DAY},
@@ -3310,11 +3310,13 @@ test.describe("Sidebar Git information", function()
       windows={{id=1,selected_project=1}}}
   end
 
-  local function sidebar(width, state, collapsed)
+  local function sidebar(width, state, collapsed, change)
     local actions, action = recorder()
     local view = SidebarView(action, collapsed)
+    local data = model(state)
+    if change then change(data[1].panes) end
     view:set_size(width, 900)
-    view:set_model(model(state), 1)
+    view:set_model(data, 1)
     return view, actions
   end
 
@@ -3322,13 +3324,28 @@ test.describe("Sidebar Git information", function()
     return test.not_nil(find_text(texts, label), "No " .. label .. " in " .. joined(texts))
   end
 
-  test.it("shows the Project's branch beside its name and the branches with work below it", function()
+  -- The rows below the first Project: "master: pane-1", with ">" before an indented row.
+  local function listed(view)
+    local names = {}
+    for _, row in ipairs(view.rows) do
+      if row.project and row.project.path == "C:/Shop" and row.kind ~= "project" then
+        names[#names + 1] = string.rep(">", (row.depth or 1) - 1) .. (row.tab and row.tab.id
+          or row.tab_group and "[" .. row.tab_group.name .. "]" or row.line and row.line.label or row.label)
+      end
+    end
+    return table.concat(names, " ")
+  end
+
+  test.it("shows each branch above the Tabs that work on it, and then the branches without Tabs", function()
+    test.equal(listed(sidebar(460)), "master >pane-1 side >pane-2 fix/ledger-totals icons 2 older")
     local view = sidebar(460)
     local texts = drawn_texts(view, 460, 900)
     local name, master, side = one(texts, "Shop"), one(texts, "master"), one(texts, "side")
-    test.ok(master.x > name.right and math.abs(master.y - name.y) < 4, "The branch is not on the name's line")
-    test.ok(side.y > master.y and side.x > master.x, "A branch does not hang below the main branch")
-    test.ok(side.y < one(texts, "init.lua").y, "The branches are not the first item")
+    test.ok(master.y > name.y + 8, "The branch is not inside the Project")
+    test.ok(master.y < one(texts, "init.lua").y and one(texts, "init.lua").y < side.y)
+    test.equal(side.x, master.x)
+    test.ok(one(texts, "init.lua").x > one(drawn_texts(sidebar(460, nil, nil, function(panes) panes.git = nil end),
+      460, 900), "init.lua").x, "The Tab is not inside its branch")
     local edge
     for branch, labels in pairs {master = {"+276", "−5", "16h"}, side = {"↑2", "2d"}, icons = {"3 files", "3d"},
       ["fix/ledger-totals"] = {"+670", "−1", "1w"}} do
@@ -3375,22 +3392,102 @@ test.describe("Sidebar Git information", function()
     test.equal(view:get_cursor().kind, "project")
   end)
 
-  test.it("moves the information below the name in a narrow Sidebar and stays inside it", function()
-    local y
+  test.it("stays inside a narrow Sidebar", function()
     for _, width in ipairs {460, 380, 330, 270, 220} do
       local texts = drawn_texts(sidebar(width), width, 900)
       for _, item in ipairs(texts) do test.ok(item.right <= width, width .. ": " .. item.text) end
-      one(texts, "Shop")
-      y = one(texts, "master").y - one(texts, "Shop").y
+      one(texts, "master")
+      one(texts, "+276")
     end
-    test.ok(y > 8, "The branch stays beside the name")
-    -- One rule for the list: the other Project's branch moves too.
-    local texts = drawn_texts(sidebar(220), 220, 900)
-    test.ok(one(texts, "main").y > one(texts, "Notes").y + 8)
+  end)
+
+  test.it("puts Tab Groups after the branches, and a split under the branch of its first Tab", function()
+    local data = model()
+    local panes = data[1].panes
+    panes[1].branch, panes[1].terminal = nil, nil
+    table.insert(panes, 3, {id="pane-3",group=2,name="notes.md"})
+    table.insert(panes, 1, {id="pane-4",group=4,name="plan.md",tab_group="work"})
+    panes.tab_groups = {{id="empty",name="Empty",before="pane-1"},{id="work",name="Work"}}
+    panes.git.sessions = {}
+    local view = SidebarView(function() end)
+    view:set_size(460, 900)
+    view:set_model(data, 1)
+    test.equal(listed(view),
+      "master >pane-1 side >pane-2 >pane-3 fix/ledger-totals icons 2 older [Work] >pane-4 [Empty]")
+    drawn_texts(view, 460, 900)
+  end)
+
+  test.it("names a Pi's branch only where its row is not under that branch", function()
+    local function tag(change)
+      local data = model()
+      change(data[1].panes)
+      local view = SidebarView(function() end)
+      view:set_size(460, 900)
+      view:set_model(data, 1)
+      drawn_texts(view, 460, 900)
+      local row = view.rows[row_index(view, function(row) return row.tab and row.tab.id == "pane-2" end)]
+      return row.branch and row.branch.branch
+    end
+    test.is_nil(tag(function() end))
+    test.equal(tag(function(panes) panes[2].group = 1 end), "side")
+    test.equal(tag(function(panes) panes[2].tab_group, panes.tab_groups = "work", {{id="work",name="Work"}} end), "side")
+    -- A Pi on the main branch in a split below another branch.
+    test.equal(tag(function(panes)
+      panes[1].branch, panes[1].group, panes[2].branch, panes.git.sessions = "side", 2, nil, {}
+    end), "master")
+  end)
+
+  test.it("puts a dragged Tab only in its own branch", function()
+    local data = model()
+    local panes = data[1].panes
+    table.insert(panes, 2, {id="pane-3",group=3,name="notes.md"})
+    panes[#panes + 1] = {id="pane-4",group=4,name="plan.md",tab_group="work"}
+    panes[#panes + 1] = {id="pane-5",group=5,name="pi",branch="side",tab_group="work"}
+    panes[#panes].terminal = {session="b",state="running"}
+    panes.tab_groups = {{id="work",name="Work"}}
+    local function drop(source, name, part)
+      local actions, action = recorder()
+      local view = SidebarView(action)
+      view:set_size(460, 900)
+      view:set_model(data, 1)
+      local function point(label, at)
+        local index = test.not_nil(row_index(view, function(row)
+          return row.tab and row.tab.id == label or row.name == label or row.line and row.line.label == label end), label)
+        return view:row_y(index) + view.rows[index].h * at
+      end
+      local start = point(source, 0.5)
+      view:on_mouse_pressed("left", 60, start)
+      view:on_mouse_moved(60, start + 10 * SCALE)
+      view:on_mouse_moved(60, point(name, part))
+      drawn_texts(view, 460, 900)
+      view:on_mouse_released("left", 60, point(name, part))
+      local sent = actions[#actions]
+      return sent and sent[1] == "request" and sent[4].action ~= "focus" and (sent[4].target or sent[4]) or nil
+    end
+    local before = {mode="group", anchor="pane-1", side="before"}
+    test.same(drop("pane-3", "pane-1", 0.1), before)
+    test.same(drop("pane-3", "master", 0.5), before)
+    -- Another branch does not take it.
+    test.is_nil(drop("pane-3", "side", 0.5))
+    test.is_nil(drop("pane-3", "pane-2", 0.9))
+    test.is_nil(drop("pane-3", "icons", 0.5))
+    test.is_nil(drop("pane-2", "pane-1", 0.1))
+    -- A Tab that leaves its Tab Group goes to its own branch.
+    test.same(drop("pane-4", "pane-2", 0.1), {mode="group", anchor="pane-3", side="after"})
+    test.same(drop("pane-5", "master", 0.5), {mode="group", anchor="pane-2", side="after"})
+    test.same(drop("pane-5", "pane-3", 0.5), {mode="join", anchor="pane-3", side="after"})
+    test.same(drop("pane-3", "pane-4", 0.9), {mode="group", anchor="pane-4", side="after"})
+    -- A branch moves with its Tabs between the other branches with Tabs.
+    panes[2].branch, panes[2].terminal = "icons", {session="c",state="running"}
+    test.same(drop("side", "icons", 0.1), {action="branch", pane="pane-2", anchor="pane-3", side="before"})
+    test.is_nil(drop("side", "master", 0.1))
+    test.is_nil(drop("master", "side", 0.9))
   end)
 
   test.it("names a Pi's worktree on its title line without the worktree in the title", function()
-    local texts = drawn_texts(sidebar(460), 460, 900)
+    local texts = drawn_texts(sidebar(460, nil, {["project:C:/Notes"] = true}, function(panes)
+      panes[2].tab_group, panes.tab_groups = "work", {{id="work",name="Work"}}
+    end), 460, 900)
     local title, branch = one(texts, "\u{03C0} - Fix export"), nil
     for _, item in ipairs(texts) do if item.text == "side" then branch = item end end
     test.ok(branch.x > title.right and branch.y == title.y, "The Pi's branch is not at the end of its title line")
@@ -3406,7 +3503,7 @@ test.describe("Sidebar Git information", function()
       local view = SidebarView(function() end)
       view:set_size(width, 900)
       view:set_model(data, 1)
-      test.equal(count(view, "git"), 0)
+      test.is_nil(listed(view):find("master"))
       return drawn_texts(view, width, 900)
     end
     local drawn = texts(460, {repo="other-tool"})
@@ -3420,7 +3517,7 @@ test.describe("Sidebar Git information", function()
     local function title(name, place)
       local data = model()
       data[1].panes[2].name = name
-      data[1].panes.git.sessions = {a=place}
+      data[1].panes.git.sessions, data[1].panes[2].branch = {a=place}, nil
       local view = SidebarView(function() end)
       view:set_size(460, 900)
       view:set_model(data, 1)
@@ -3436,7 +3533,7 @@ test.describe("Sidebar Git information", function()
 
   test.it("keeps only the Project's branch when the Project is collapsed or searched", function()
     local view = sidebar(460, nil, {["project:C:/Shop"] = true})
-    test.equal(count(view, "git"), 0)
+    test.equal(listed(view), "")
     one(drawn_texts(view, 460, 900), "master")
     view = sidebar(460)
     view:on_focus(true)
@@ -3446,7 +3543,7 @@ test.describe("Sidebar Git information", function()
 
   test.it("keeps a Project's state readable beside its branch", function()
     for _, width in ipairs {460, 200} do
-      local texts = drawn_texts(sidebar(width, "closing"), width, 900)
+      local texts = drawn_texts(sidebar(width, "closing", {["project:C:/Shop"] = true}), width, 900)
       local note, name = one(texts, "closing"), one(texts, "Shop")
       test.ok(note.x >= name.right)
       local master = find_text(texts, "master")

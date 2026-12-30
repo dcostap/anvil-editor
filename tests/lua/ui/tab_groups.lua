@@ -374,3 +374,82 @@ test.describe("Tab Groups", function()
     test.not_ok(panes.set_tab_group({panes.ordered()[1]}, "missing"))
   end)
 end)
+
+test.describe("Tabs by branch", function()
+  local saved
+  test.before_each(function()
+    panes.reset_for_tests()
+    saved = {root = core.root_panel, focus = core.set_active_view, active = core.active_view}
+    core.set_active_view = function(view) core.active_view = view end
+    core.root_panel = RootPanel()
+  end)
+  test.after_each(function()
+    panes.reset_for_tests()
+    core.root_panel, core.set_active_view, core.active_view = saved.root, saved.focus, saved.active
+  end)
+
+  test.it("keeps the main branch first, then each branch together, then the Tab Groups", function()
+    local e, d, c, b, a = open "e", open "d", open "c", open "b", open "a"
+    local work = test.ok(tab_groups.create {name = "work"})
+    test.ok(panes.set_tab_group({b}, work.id))
+    test.equal(shown(), "[work: b] a c d e")
+    panes.set_branches {a = "side", d = "side", c = "fix", e = false}
+    test.equal(shown(), "e a d c [work: b]")
+    test.equal(panes.branch(d), "side")
+    test.equal(pane_report.build()[2].branch, "side")
+    -- A drop anywhere lands in the Tab's own branch.
+    request {action = "move", pane = b.id, target = {mode = "group"}}
+    test.equal(shown(), "e b a d c [work]")
+    panes.set_branches {b = "fix"}
+    test.equal(shown(), "e a d b c [work]", "A moved agent did not go to its branch")
+    -- A split stays with its first Pane.
+    request {action = "move", pane = c.id, target = {mode = "join", anchor = a.id, side = "after"}}
+    test.equal(shown(), "e a+c d b [work]")
+  end)
+
+  test.it("moves a complete branch, but not before the main branch", function()
+    local d, c, b, a = open "d", open "c", open "b", open "a"
+    panes.set_branches {b = "side", c = "fix", d = "side"}
+    test.equal(shown(), "a b d c")
+    request {action = "branch", pane = c.id, anchor = b.id, side = "before"}
+    test.equal(shown(), "a c b d")
+    request {action = "branch", pane = c.id, anchor = b.id, side = "after"}
+    test.equal(shown(), "a b d c")
+    request {action = "branch", pane = c.id, anchor = a.id, side = "before"}
+    test.equal(shown(), "a c b d")
+    test.not_ok(panes.move_branch(a, b, "after"))
+  end)
+
+  test.it("keeps the order when the Project has no known repository", function()
+    open "c"
+    local b = open "b"
+    open "a"
+    panes.set_branches {b = "side"}
+    test.equal(shown(), "a c b")
+    panes.set_branches(nil)
+    panes.focus(b)
+    request {action = "move", pane = b.id, target = {mode = "group", anchor = panes.ordered()[1].id, side = "before"}}
+    test.equal(shown(), "b a c")
+    test.is_nil(pane_report.build()[1].branch)
+  end)
+
+  test.it("remembers the branch of an agent that has not started yet", function()
+    open "b"
+    open "a"
+    panes.set_branches {a = "side", b = false}
+    local function save()
+      return panes.save_workspace_state(function(view) return {module = "test", state = {session_id = view.name}} end)
+    end
+    local state = save()
+    test.same(state.branches, {a = "side"})
+    test.ok(panes.restore_workspace_state(state, function(saved) return Tab(saved.state.session_id) end))
+    test.equal(shown(), "b a")
+    -- The Terminal of "a" did not report its folder yet.
+    panes.set_branches {b = false}
+    test.equal(shown(), "b a")
+    test.equal(pane_report.build()[2].branch, "side")
+    panes.set_branches {a = false, b = false}
+    test.is_nil(pane_report.build()[2].branch)
+    test.is_nil(save().branches)
+  end)
+end)

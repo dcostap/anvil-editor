@@ -110,6 +110,10 @@ test.describe("Project Sidebar Git status", function()
     local result = test.not_nil(load(context.repo, {one = tree .. PATHSEP .. "src", two = context.repo, three = tree,
       four = USERDIR}))
     test.same(result.sessions, {one = {branch = "side"}, three = {branch = "side"}})
+    -- The worktree has no work, but the Pis need its line.
+    test.equal(names(result.branches), "side")
+    test.not_nil(result.branches[1].time)
+    test.same(test.not_nil(load(context.repo)).branches, {})
   end)
 
   test.it("names the repository of a Pi that works outside the Project's repository", function(context)

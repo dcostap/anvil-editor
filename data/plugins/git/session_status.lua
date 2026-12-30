@@ -1,5 +1,5 @@
 -- The Git information of a Project in the Project Sidebar: the checkout of its folder, the worktrees with work that
--- the main branch does not have, and the place of each Pi that works elsewhere.
+-- the main branch does not have or with a Pi, and the place of each Pi that works elsewhere.
 local core = require "core"
 local common = require "core.common"
 local worker_pool = require "core.worker_pool"
@@ -151,8 +151,8 @@ local function read_places(sessions, places, done)
 end
 
 ---Reads the repository of the Project `folder`. `sessions` has the directory of each Pi, by its Terminal Session ID.
----`done` gets the `root` checkout, the `branches` of the other worktrees with work, newest first and `old` ones last,
----and in `sessions` the `branch` of each Pi in another worktree, or the `repo` of a Pi in another repository.
+---`done` gets the `root` checkout, the `branches` of the other worktrees with work or a Pi, newest first and `old`
+---ones last, and in `sessions` the `branch` of each Pi in another worktree, or the `repo` of a Pi in another repository.
 ---Without a repository there is no `root`, and without anything to show `done` gets nil.
 function M.load(folder, sessions, done)
   local state = states[folder] or {ahead = {}, times = {}, changes = {}, checked = -math.huge}
@@ -182,7 +182,7 @@ function M.load(folder, sessions, done)
       result.root = describe(root)
       for _, tree in ipairs(trees) do
         local changes = state.changes[tree.path]
-        if tree ~= root and (tree.ahead > 0 or changes.added or changes.files or changes.unknown) then
+        if tree ~= root and (open[tree] or tree.ahead > 0 or changes.added or changes.files or changes.unknown) then
           local item = describe(tree)
           item.ahead = tree.ahead
           item.old = not open[tree] and os.time() - (item.time or 0) >= unmerged.OLD or nil

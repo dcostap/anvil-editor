@@ -98,6 +98,9 @@ function Scene.model()
     {branch = "perf/markdown-layout", ahead = 2, time = now - 63 * DAY, old = true},
     {branch = "experiment/lean-simulation", ahead = 1, time = now - 80 * DAY, old = true},
   }, sessions = {a = {branch = "fix/pi-revival-reattach"}}}
+  for _, item in ipairs(model[1].panes) do
+    if item.terminal and item.terminal.session == "a" then item.branch = "fix/pi-revival-reattach" end
+  end
   model[#model].panes.git = {root = {branch = "main", time = now - 56 * DAY}, branches = {}, sessions = {}}
   return model
 end

@@ -71,6 +71,29 @@ test.describe("Pane report", function()
     test.equal(report.visible, 2)
   end)
 
+  test.it("puts each Pi with the Tabs of its branch and names another repository", function()
+    local function pi(session)
+      return append {factory = function()
+        local view = NamedView(session)
+        view.terminal_view, view.session_id, view.state = true, session, "running"
+        return view
+      end}
+    end
+    for _, session in ipairs {"side", "tool", "main"} do pi(session) end
+    local function listed()
+      local names = {}
+      for index, item in ipairs(pane_report.build()) do names[index] = item.name .. "=" .. (item.branch or "") end
+      return table.concat(names, " ")
+    end
+    local folders = {side = "C:/side", tool = "C:/tool", main = "C:/p"}
+    local places = {side = {branch = "topic"}, tool = {repo = "tool", branch = "fix"}}
+    pane_report.arrange(folders, {root = {branch = "main"}, branches = {}, sessions = places})
+    test.equal(listed(), "main= side=topic tool=tool/fix")
+    -- Without the Project's repository, the Tabs have no branches.
+    pane_report.arrange(folders, {branches = {}, sessions = places})
+    test.equal(listed(), "main= side= tool=")
+  end)
+
   test.it("sends a report only when it changes", function()
     local one = panes.create { factory = factory("one.lua") }
     pane_report.publish()
