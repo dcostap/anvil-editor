@@ -3086,6 +3086,73 @@ test.describe("Sidebar scrolling", function()
     test.equal(view:row_y(selected), y, "The same selection scrolled the list again")
   end)
 
+  -- Project A with 30 files, then the Selected Project B with `count` files and its active Pane `active`.
+  local function two_projects(count, active)
+    local function project(id, name, files, active_pane)
+      local panes = {active=active_pane}
+      for index = 1, files do panes[index] = {id=name .. index,name=name .. index .. ".lua"} end
+      return {id=id,row_id=id,path="C:/" .. name,state="ready",window_id=7,panes=panes}
+    end
+    return {project(1, "A", 30, 1), project(2, "B", count, active),windows={{id=7,selected_project=2}}}
+  end
+
+  local function two_project_sidebar(count, active)
+    local view = SidebarView(function() end, {}, {})
+    view:set_size(300, 800 * SCALE)
+    view:set_model(two_projects(count, active), 7)
+    return view, row_index(view, function(row) return row.kind == "project" and row.project.path == "C:/B" end)
+  end
+
+  test.it("shows the selected Tab with its Project row when the Sidebar gets the keyboard", function()
+    local view, header = two_project_sidebar(30, 10)
+    local selected = tab_index(view, "B10")
+    -- The Tab is at the top edge, so its Project row is above the list.
+    view.scroll = view.rows[selected].y
+    test.ok(visible(view, selected) and not visible(view, header))
+    view:on_focus(true)
+    test.ok(visible(view, selected), "The selected Tab is not visible")
+    test.ok(visible(view, header), "The Project row is not visible")
+  end)
+
+  test.it("keeps rows visible around the selected Tab when its Project row is too far away", function()
+    local view, header = two_project_sidebar(80, 50)
+    local selected = tab_index(view, "B50")
+    for _, edge in ipairs {"top", "bottom"} do
+      local row = view.rows[selected]
+      view.scroll = edge == "top" and row.y or row.y + row.h - (view:main_bottom() - view:list_top())
+      view:on_focus(true)
+      test.ok(not visible(view, header))
+      test.ok(visible(view, selected - 4), "No rows show above the Tab from the " .. edge)
+      test.ok(visible(view, selected + 4), "No rows show below the Tab from the " .. edge)
+      view:on_focus(false)
+    end
+  end)
+
+  test.it("shows the next rows while the arrow keys move through the list", function()
+    local view = two_project_sidebar(80, 1)
+    view:on_focus(true)
+    for _ = 1, 40 do view:on_key_pressed("down") end
+    test.ok(visible(view, view.cursor + 4), "The cursor is at the bottom edge")
+    for _ = 1, 20 do view:on_key_pressed("up") end
+    test.ok(visible(view, view.cursor - 4), "The cursor is at the top edge")
+  end)
+
+  test.it("shows the selected Tab in a list that is too low for free space", function()
+    local view = two_project_sidebar(80, 50)
+    view:set_size(300, view:list_top() + view.rows[tab_index(view, "B50")].h + 2)
+    view:on_focus(true)
+    test.ok(visible(view, tab_index(view, "B50")), "The selected Tab is not visible")
+  end)
+
+  test.it("keeps the list in place when a visible Tab at its edge becomes selected", function()
+    local view = two_project_sidebar(80, 50)
+    local target = tab_index(view, "B60")
+    view.scroll = view.rows[target].y
+    local y = view:row_y(target)
+    view:set_model(two_projects(80, 60), 7)
+    test.equal(view:row_y(target), y, "The list moved under the pointer")
+  end)
+
   test.it("keeps the hover highlight under the pointer while the list scrolls", function()
     local saved = config.transitions
     config.transitions = true

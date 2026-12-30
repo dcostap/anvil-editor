@@ -67,6 +67,8 @@ local MOVE_RATE, FADE_RATE = 20, 14
 local SCROLL_SPRING = 30
 -- Each scrolling area's field and the field of its drawn speed.
 local SCROLL_SPEEDS = {scroll = "scroll_speed", bottom_scroll = "bottom_scroll_speed"}
+-- The free space that a scroll to a row keeps above and below it, before scaling.
+local REVEAL_SPACE = 300
 -- A wheel notch scrolls this many Project rows.
 local WHEEL_ROWS = 3
 -- Highlights glide and fade at these base rates, times their speed. The hover highlight follows the pointer fastest.
@@ -230,17 +232,26 @@ end
 
 function SidebarView:get_cursor() return self.rows[self.cursor] end
 
--- Scrolls the row's area as little as it can to show the row, with `margin` free space beside it.
-function SidebarView:reveal_row(index, margin)
+-- Scrolls the row's area as little as it can to show the row with `space` above and below it, by default
+-- REVEAL_SPACE. A low area divides its free space evenly. `with_project` also shows the row's Project row when both
+-- fit, even with less space below the row.
+function SidebarView:reveal_row(index, space, with_project)
   local row = self.rows[index]
   if not row then return end
-  margin = margin or 0
   local field = row.area == "main" and "scroll" or "bottom_scroll"
-  local top = row.area == "main" and self:list_top() or self:bottom_area()
-  local bottom = row.area == "main" and self:main_bottom() or self.view_h
-  local y, before = self:row_y(index), self[field]
-  if y - margin < top then self[field] = self[field] + y - margin - top
-  elseif y + row.h + margin > bottom then self[field] = self[field] + y + row.h + margin - bottom end
+  local top, bottom = self:area_span(row.area)
+  local height, before = bottom - top, self[field]
+  space = math.max(0, math.min(space or REVEAL_SPACE * SCALE, (height - row.h) / 2))
+  local scroll = math.max(before, row.y + row.h + space - height)
+  scroll = math.min(scroll, row.y - space)
+  for i = with_project and index or 0, 1, -1 do
+    local header = self.rows[i]
+    if header.kind == "project" and header.project == row.project and header.area == row.area then
+      if row.y + row.h - header.y <= height then scroll = math.min(scroll, header.y) end
+      break
+    end
+  end
+  self[field] = scroll
   self:clamp_scroll()
   if self[field] ~= before and self.hover_y then self:update_hover() end
 end
@@ -253,7 +264,7 @@ function SidebarView:reset_cursor_to_selection()
   for index, row in ipairs(self.rows) do
     if row.selected then self.cursor = index; break end
   end
-  self:reveal_cursor()
+  self:reveal_row(self.cursor, nil, true)
 end
 
 -- `inactive` tells that only the Window lost focus. The Sidebar keeps the keyboard, so its cursor, search and entry
@@ -1475,7 +1486,13 @@ function SidebarView:rebuild_rows()
     if row.selected then selected_index = index; break end
   end
   local selected_key = selected_index and rows[selected_index].id_key
-  if selected_key and selected_key ~= self.selected_key then self:reveal_row(selected_index) end
+  if selected_key and selected_key ~= self.selected_key then
+    -- A row that shows in part can be under the pointer that selected it, so it moves only as far as it must.
+    local row, y = rows[selected_index], self:row_y(selected_index)
+    local top, bottom = self:area_span(row.area)
+    if y + row.h <= top or y >= bottom then self:reveal_row(selected_index, nil, true)
+    else self:reveal_row(selected_index, 0) end
+  end
   self.selected_key = selected_key
   if self.focused and cursor_key and cursor_key ~= row_key(rows[cursor]) then self:reveal_cursor() end
   if self.drag then self:update_drag() end
@@ -1511,6 +1528,12 @@ function SidebarView:search_open() return self.query ~= "" or self.entry ~= nil 
 function SidebarView:list_top()
   local m = self:metrics()
   return m.top + (self:search_open() and m.search_space or 0)
+end
+
+-- The top and bottom of an area on screen.
+function SidebarView:area_span(area)
+  if area == "bottom" then return (self:bottom_area()), self.view_h end
+  return self:list_top(), self:main_bottom()
 end
 
 -- The top of an area's content at a scroll offset.
@@ -2902,9 +2925,9 @@ function SidebarView:attention_pill_at(x, y)
   end
 end
 
--- A click on an Attention Pill scrolls to the nearest hidden row, clear of a pill at the same edge.
+-- A click on an Attention Pill scrolls to the nearest hidden row.
 function SidebarView:open_attention_pill(item)
-  self:reveal_row(item.target, item.h + 12 * SCALE)
+  self:reveal_row(item.target)
   core.log_quiet("Sidebar Attention Pill: area=%s edge=%s count=%d", item.area, item.edge, item.count)
 end
 
