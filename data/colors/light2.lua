@@ -277,6 +277,8 @@ style.sidebar_cursor = { 107, 29, 29, 46 }
 -- The colors of Tab Groups. A group without a color takes the dim text color.
 style.tab_group_colors = { blue = c("2f6fd6"), green = c("2e7d3a"), yellow = c("8a6a00"), orange = c("b3560f"),
   red = c("c23b3b"), pink = c("b03a80"), purple = c("7443c9"), cyan = c("11757c") }
+-- The lines from a Project's main branch to its other branches. Opaque, because they overlap.
+style.sidebar_branch_line = c("c3b393")
 style.sidebar_card = c("faf2dd")
 style.sidebar_shadow = { 70, 40, 10, 44 }
 style.image_grid_bright = style.background3

@@ -7,6 +7,7 @@ local common = require "core.common"
 local LineInput = require "core.line_input"
 local FocusFeedback = require "core.focus_feedback"
 local look = require "core.project_look"
+local sidebar_git = require "core.sidebar_git"
 local command = require "core.command"
 local wakeup = require "core.wakeup"
 local context_menu = require "core.context_menu"
@@ -26,6 +27,8 @@ local icons = context_menu.icons
 -- Other Windows' Projects sit above the unloaded Projects'
 -- collapsible age groups at the bottom. This area takes at most part of the height and scrolls on its own.
 -- Unloaded Project rows count their running Terminal Sessions.
+-- A Project's name shares its line with the checked-out branch. The worktrees with work hang below it as `git` rows,
+-- which only inform: the cursor skips them, and only the row that folds the old ones takes a click.
 -- Each area that overflows shows a scrollbar; its thumb drags and its track pages.
 -- Inside a Project, older Terminal Sessions fold into collapsible groups the same way.
 -- Rows keep the shell's order. Age only chooses a row's group, so rows never swap places under the pointer.
@@ -118,6 +121,21 @@ function SidebarView:new(action, collapsed, seen, snoozes, snooze_spans, failed_
   self.visuals, self.leaving, self.marks, self.chevrons = {}, {}, {}, {}
 end
 
+-- Fonts derived from the current interface font: bold for Project names, small for section labels.
+local derived = setmetatable({}, {__mode = "k"})
+local function font_variant(name)
+  local base = style.font
+  local fonts = derived[base]
+  if not fonts then fonts = {}; derived[base] = fonts end
+  if not fonts[name] then
+    local size = base:get_size()
+    if name == "bold" then fonts[name] = base:copy(size, {bold = true})
+    elseif name == "number" then fonts[name] = base:copy(math.floor(size * 1.2 + 0.5))
+    else fonts[name] = base:copy(math.max(1, math.floor(size * 0.84 + 0.5))) end
+  end
+  return fonts[name]
+end
+
 local function row_key(row)
   return row and row.id_key
 end
@@ -148,6 +166,8 @@ function SidebarView:metrics()
     agent = 2 * h + 11 * SCALE,
     -- A Tab's long name wraps onto a second line of this height.
     line = h,
+    -- A line of a Project's Git table.
+    git = h + 4 * SCALE,
     indent = 14 * SCALE,
     radius = 6 * SCALE,
     badge = badge,
@@ -621,22 +641,6 @@ function SidebarView:close_hours(accept)
   if hours.return_focus then self.action("return_focus") end
 end
 
-local function git_line(item)
-  if not item then return end
-  local line = {branch = item.branch, subject = item.subject, linked = item.linked}
-  line.short = item.branch:match("/([^/]+)$")
-  if item.failed then line.note = "Unavailable"
-  elseif not item.changed then line.note, line.clean = "Clean", true
-  else
-    if item.added and item.added > 0 then line.plus = "+" .. item.added end
-    if item.removed and item.removed > 0 then line.minus = "−" .. item.removed end
-    local other = item.changed - (item.untracked or 0)
-    if not line.plus and not line.minus and other > 0 then line.note = other .. " changed" end
-    if item.untracked then line.new = item.untracked .. " new" end
-  end
-  return line
-end
-
 local function in_other_window(project, window_id)
   local owner = project and project.window_id
   return window_id and owner and owner ~= 0 and owner ~= window_id
@@ -859,6 +863,8 @@ function SidebarView:on_key_pressed(key, repeating)
     local index = key == "home" and 1 or key == "end" and #self.rows
       or (self.cursor or 1) + (key == "up" and -1 or 1)
     index = math.max(1, math.min(#self.rows, index))
+    local step = (key == "up" or key == "end") and -1 or 1
+    while self.rows[index] and self.rows[index].kind == "git" do index = index + step end
     if self.rows[index] and self.rows[index].kind ~= "empty" then self.cursor = index end
     self:reveal_cursor()
   elseif row and (key == "left" or key == "right") and self.query == "" then
@@ -1054,7 +1060,9 @@ function SidebarView:rebuild_rows()
         row.handle = "@" .. require("core.agent_name").for_terminal(session)
       end
       local git = row.project.panes and row.project.panes.git
-      if git and agent and agent.app == "pi" then row.git = git_line(git.sessions[session]) end
+      row.branch = git and agent and agent.app == "pi" and git.sessions[session] or nil
+      -- The row shows the branch, so the title does not repeat its worktree.
+      if row.branch then row.tab.name = row.tab.name:gsub("^wt:%S+%s+", "") end
       local snooze = self.snoozes[session]
       row.attention = self:attention(row.tab, session)
       if self.failed_prompts[session] then row.agent = {failure = "Prompt not sent"} end
@@ -1067,7 +1075,7 @@ function SidebarView:rebuild_rows()
   end
   local function tab_height(row)
     row.lines = #self:name_lines(row, self.width, now)
-    return (row.agent and m.agent or m.terminal) + (row.lines - 1) * m.line + (row.git and m.line or 0)
+    return (row.agent and m.agent or m.terminal) + (row.lines - 1) * m.line
   end
   local function add_tab(row, agent)
     mark(row, agent)
@@ -1079,16 +1087,32 @@ function SidebarView:rebuild_rows()
     add_tab({kind = "terminal", project = project, terminal = terminal, depth = depth, tab = item,
       id_key = "terminal:" .. project.path .. ":" .. terminal.id}, item.agent)
   end
+  -- Another Window's Project stays collapsed and has no fold key, so it does not toggle.
+  local function project_fold(project)
+    if in_other_window(project, window_id) then return nil, true end
+    local key = (#(project.panes or {}) > 0 or #(project.terminals or {}) > 0) and "project:" .. project.path or nil
+    return key, key and self:is_collapsed(key, false) or false
+  end
+  -- One layout for the Git tables of all Projects, so they look alike.
+  local tables = {}
+  for _, project in ipairs(projects) do
+    local git = project.panes and project.panes.git
+    if git and project.state ~= "dormant" and not project.scratch then
+      local _, collapsed = project_fold(project)
+      local entry = {git = git, name_w = font_variant("bold"):get_width(look.name(project)), folded = collapsed or searching,
+        fold_key = "branches:" .. project.path}
+      entry.show_old = not self:is_collapsed(entry.fold_key, true)
+      tables[#tables + 1], tables[project] = entry, entry
+    end
+  end
+  sidebar_git.layout(tables, m.pad + 14 * SCALE + m.badge, self.width - m.pad - 8 * SCALE, now)
   local function add_loaded(project)
     local is_selected = window_id and selected ~= 0 and project.id == selected or not window_id and project.selected
     local panes = project.panes or {}
     local seen_active = (selected_projects[project.id] or not window_id and project.selected) and panes.active
     -- The Selected Project's active Tab takes the highlight.
     local active = is_selected and panes[panes.active or 0] and panes.active
-    -- Another Window's Project stays collapsed and has no fold key, so it does not toggle.
-    local elsewhere = in_other_window(project, window_id)
-    local key = not elsewhere and (#panes > 0 or #(project.terminals or {}) > 0) and ("project:" .. project.path) or nil
-    local collapsed = elsewhere or key and self:is_collapsed(key, false) or false
+    local key, collapsed = project_fold(project)
     local project_row = {kind = "project", project = project, key = key, collapsed = collapsed, tabs = #panes,
       id_key = "project:" .. project.path, current = is_selected,
       selected = is_selected and (not active or collapsed and not searching)}
@@ -1096,8 +1120,15 @@ function SidebarView:rebuild_rows()
       -- Its section header counts the Tabs that it hides.
       project_row.label, project_row.count = look.name(project), collapsed and #panes > 0 and #panes or nil
     end
-    if not project.scratch and panes.git then project_row.git = git_line(panes.git.root) end
-    add(project_row, m.project + (project_row.git and m.line or 0))
+    add(project_row, m.project)
+    local entry = tables[project]
+    for index, line in ipairs(entry and entry.lines or {}) do
+      if index == 1 and not entry.below then project_row.git = line
+      else
+        add({kind = "git", project = project, line = line, key = line.fold and entry.fold_key or nil,
+          collapsed = line.fold and not entry.show_old or nil, id_key = "git:" .. project.path .. ":" .. index}, m.git)
+      end
+    end
     only_attention = collapsed and not searching
     -- Tab Groups. A collapsed Project shows single Tabs, so it has no groups.
     local group_rows, used = {}, {}
@@ -1299,12 +1330,12 @@ function SidebarView:rebuild_rows()
     -- A Pane Group has space above and below it, but not under its Project's row or the Snoozed fold's row.
     local starts, ends = row.bracket and row.bracket.first, previous and previous.bracket and previous.bracket.last
     if (starts or ends) and previous and previous.area == row.area and previous.project == row.project
-      and previous.kind ~= "project" and previous.kind ~= "tab_group" and not previous.snoozed
+      and previous.kind ~= "project" and previous.kind ~= "git" and previous.kind ~= "tab_group" and not previous.snoozed
       and row.kind ~= "project" then
       row.spaced, previous.spaced_after = starts or nil, ends or nil
       if row.area == "main" then main_y = main_y + m.group_gap else bottom_y = bottom_y + m.group_gap end
     elseif previous and previous.area == row.area and previous.project == row.project and previous.kind ~= "project"
-      and (previous.kind == "tab_group" and previous or previous.parent)
+      and previous.kind ~= "git" and (previous.kind == "tab_group" and previous or previous.parent)
         ~= (row.kind == "tab_group" and row or row.parent) then
       if row.area == "main" then main_y = main_y + m.tab_group_gap else bottom_y = bottom_y + m.tab_group_gap end
     end
@@ -1580,6 +1611,10 @@ function SidebarView:on_mouse_pressed(button, x, y)
     if button == "left" then self:toggle(row.key, row.collapsed) end
     return
   end
+  if row.kind == "git" then
+    if button == "left" and row.key then self:toggle(row.key, row.collapsed) end
+    return
+  end
   if row.kind == "terminal" then
     if button == "left" then self:activate_row(row) end
     return
@@ -1663,7 +1698,7 @@ end
 function SidebarView:update_hover()
   local inside = self.hover_x and self.hover_x >= 0 and self.hover_x < self.width
   local row = inside and not self.drag and not self.reorder and self:row_at(self.hover_y)
-  local hover = row and row.kind ~= "empty" and row or nil
+  local hover = row and row.kind ~= "empty" and (row.kind ~= "git" or row.key) and row or nil
   local scrollbar = self.hover_x and self:scrollbar_at(self.hover_x, self.hover_y)
   local pill = inside and not self.drag and not self.reorder and self:attention_pill_at(self.hover_x, self.hover_y)
   if scrollbar or pill then hover = nil end
@@ -1929,6 +1964,13 @@ function SidebarView:drop_target_at(x, y, source)
   end
   if not row.project or not accepts(row.project) then return nil end
   local part = (y - self:row_y(index)) / row.h
+  if row.kind == "git" then
+    -- The Git rows belong to their Project's row. Only the last one is beside the first Tab.
+    if self.rows[index + 1] and self.rows[index + 1].kind == "git" then part = 0 end
+    local first = index
+    while self.rows[first].kind == "git" do first = first - 1 end
+    row = self.rows[first]
+  end
   local fold = (row.snoozed or row.kind == "tab" and row.tab.snoozed) and not keeps_snooze(row, source)
   -- A Tab Group's row, and the Snoozed fold inside it, take a drop at the end of the group.
   local group = row.kind == "tab_group" and row or fold and row.parent
@@ -2566,7 +2608,7 @@ function SidebarView:step(dt)
   -- While the Project area shows a Peek, the cursor's highlight reaches the Sidebar's edge and joins the shell's bead.
   local peeking = self.peek_sent ~= nil and self.peek_sent.id ~= 0
   self.peek_join = ease(self.peek_join or 0, peeking and 1 or 0, FADE_RATE, 0.01)
-  mark("hover", self.hover, HOVER_SPEED, false, true)
+  mark("hover", self.hover and self.hover.kind ~= "git" and self.hover or nil, HOVER_SPEED, false, true)
   mark("menu", self:menu_row(), HOVER_SPEED, true)
   -- The drop target's mark: a line between rows that grows into a box around a target row.
   local drop = self.marks.drop
@@ -2716,31 +2758,30 @@ local function text(label, x, y, color, font)
   renderer.draw_text(font or style.font, label, x, y, color)
 end
 
--- Fonts derived from the current interface font: bold for Project names, small for section labels.
-local derived = setmetatable({}, {__mode = "k"})
-local function font_variant(name)
-  local base = style.font
-  local fonts = derived[base]
-  if not fonts then fonts = {}; derived[base] = fonts end
-  if not fonts[name] then
-    local size = base:get_size()
-    if name == "bold" then fonts[name] = base:copy(size, {bold = true})
-    elseif name == "number" then fonts[name] = base:copy(math.floor(size * 1.2 + 0.5))
-    else fonts[name] = base:copy(math.max(1, math.floor(size * 0.84 + 0.5))) end
-  end
-  return fonts[name]
-end
-
 -- A Tab's name wraps onto at most this many lines.
 local NAME_LINES = 2
 
--- The parts of a Tab's first line: its Snooze's note at the right edge, the width that the note and the attention dot
--- leave for the Tab's content, and the name's font.
+-- A Pi's branch takes at most this part of its Tab's first line.
+local BRANCH_WIDTH = 0.42
+
+-- The parts of a Tab's first line: its Snooze's note at the right edge, the width that the note, the attention dot and
+-- the Pi's branch leave for the Tab's content, the name's font, and the branch's label and width.
 function SidebarView:tab_line(row, width, now)
   local note = row.snooze and snooze_text(row.snooze, now) or row.woke and woke_text(row.woke, now)
   if note then width = width - snooze_note_width(note) - 6 * SCALE end
-  if not row.attention then return note, width, style.font end
-  return note, width - ATTENTION_DOT * SCALE * 2 - 6 * SCALE, font_variant("bold")
+  if row.attention then width = width - ATTENTION_DOT * SCALE * 2 - 6 * SCALE end
+  local branch, branch_w
+  if row.branch then
+    local tag = row.branch_tag
+    if not tag or tag.width ~= width then
+      tag = {width = width}
+      tag.label, tag.w = sidebar_git.tag(row.branch, width * BRANCH_WIDTH)
+      row.branch_tag = tag
+    end
+    branch, branch_w = tag.label, tag.w
+    width = width - branch_w - 10 * SCALE
+  end
+  return note, width, row.attention and font_variant("bold") or style.font, branch, branch_w
 end
 
 -- The lines of a Tab's name in a Sidebar `width` wide, and true when the last line cuts the name.
@@ -2879,9 +2920,8 @@ end
 -- label in the dim colour. Returns the label's right edge.
 function SidebarView:label_with_note(label, color, note, x, y, row, right, hints, font, note_color)
   font = font or style.font
-  local height = row.git and self:metrics().project or row.h
-  local ty = y + math.floor((height - font:get_height()) / 2)
-  local note_ty = y + math.floor((height - style.font:get_height()) / 2)
+  local ty = y + math.floor((row.h - font:get_height()) / 2)
+  local note_ty = y + math.floor((row.h - style.font:get_height()) / 2)
   right = right - 8 * SCALE
   local note_w = note and style.font:get_width(note) + 8 * SCALE or 0
   if note_w > (right - x) / 2 then note, note_w = nil, 0 end
@@ -2892,7 +2932,7 @@ function SidebarView:label_with_note(label, color, note, x, y, row, right, hints
   local hint_x = label_end + 8 * SCALE
   for _, hint in ipairs(hints or {}) do
     if hint_x + style.font:get_width(hint) <= x + available then
-      text(hint, hint_x, note_ty, style.dim)
+      text(hint, hint_x, note_ty, not note and note_color or style.dim)
       break
     end
   end
@@ -2942,30 +2982,6 @@ function SidebarView:draw_section(row, x, y, right)
   end
 end
 
-local function git_part(font, value, x, y, right, color)
-  if not value then return x end
-  local w = font:get_width(value)
-  if x + w > right then return x end
-  text(value, x, y, color, font)
-  return x + w + 6 * SCALE
-end
-
-local function draw_git(line, x, y, right)
-  local font = font_variant("small")
-  y = math.floor(y - font:get_height() / 2)
-  local room = right - x
-  if line.linked and room > 144 * SCALE then x = git_part(font, "WT", x, y, right, style.accent) end
-  local available = math.max(0, (right - x) * 0.44)
-  local name = line.short and font:get_width(line.branch) > available and line.short or line.branch
-  local branch = tab.fit(font, name, available)
-  x = git_part(font, branch, x, y, right, style.text)
-  x = git_part(font, line.plus, x, y, right, style.good)
-  x = git_part(font, line.minus, x, y, right, style.error)
-  x = git_part(font, line.note, x, y, right, line.clean and style.good or style.warn)
-  x = git_part(font, line.new, x, y, right, style.warn)
-  if line.subject and right > x then text(tab.fit(font, line.subject, right - x), x, y, style.dim, font) end
-end
-
 function SidebarView:draw_project(row, y, width, now)
   local m = self:metrics()
   local cy = y + row.h / 2
@@ -3007,9 +3023,20 @@ function SidebarView:draw_project(row, y, width, now)
   local note_color
   if asking then note, note_color = "Unload?", fade(style.warn, asking) end
   local name_color = dormant and not project.exists and style.dim or style.text
+  local git, shift = row.git, right - (width - m.pad)
+  if git then
+    -- A state goes between the name and the branch. The branch gives way when both do not fit.
+    local font = font_variant("bold")
+    local used = bx + size + 16 * SCALE + (note and style.font:get_width(note) + 8 * SCALE or 0)
+    if (note or shift ~= 0) and used + font:get_width(look.name(project)) > git.icon_x + shift then git = nil
+    else
+      sidebar_git.draw(git, y, cy, y + row.h, shift)
+      right = git.icon_x + shift
+      if note then hints, note = {note}, nil end
+    end
+  end
   self:label_with_note(look.name(project), name_color, note, bx + size + 8 * SCALE, y, row, right, hints,
     dormant and style.font or font_variant("bold"), note_color)
-  if row.git then draw_git(row.git, bx + size + 8 * SCALE, y + m.project + m.line / 2 - 6 * SCALE, right - 8 * SCALE) end
 end
 
 function SidebarView:draw_row(row, y, width, now)
@@ -3017,6 +3044,12 @@ function SidebarView:draw_row(row, y, width, now)
   local left, right = m.pad, width - m.pad
   if row.kind == "empty" then
     self:label_with_note(row.label, style.dim, nil, left + 8 * SCALE, y, row, right)
+    return
+  end
+  if row.kind == "git" then
+    -- The lines sit a little above their rows, close to the Project's line. The space after them divides the Tabs.
+    local lift = 4 * SCALE
+    sidebar_git.draw(row.line, y - lift, y - lift + m.git / 2, y + row.h - lift, 0, self.hover == row)
     return
   end
   if row.kind == "group" then
@@ -3143,12 +3176,14 @@ function SidebarView:draw_tab(row, x, y, width, now)
   local shimmer = tab.working(row.tab.terminal or {}, row.agent) and self:shimmer_phase() or nil
   -- A Terminal that needs the user has a dot at the right edge of its name's line and a bold name.
   local right = x + width
-  local note, content_width, name_font = self:tab_line(row, width, now)
+  local note, content_width, name_font, branch, branch_w = self:tab_line(row, width, now)
+  local content_right = x + content_width + (branch and branch_w + 10 * SCALE or 0)
   if note then draw_snooze(note, right, y + m.terminal / 2) end
   if row.attention then
     local radius = ATTENTION_DOT * SCALE
-    dot(x + content_width + 6 * SCALE + radius, y + m.terminal / 2, radius, tab.attention_color(row.attention))
+    dot(content_right + 6 * SCALE + radius, y + m.terminal / 2, radius, tab.attention_color(row.attention))
   end
+  if branch then sidebar_git.draw_tag(branch, content_right - branch_w, y + m.terminal / 2) end
   -- A Snooze's note replaces the Terminal's age.
   local spinning, name_x = tab.draw(row.tab, x, y, content_width, m.terminal, {name_color = style.text, now = now,
     clock = self.clock, name_font = name_font, note = not note, dir = true, number_font = font_variant("number"), number_gutter = m.number_gutter, shimmer = not row.agent and shimmer or nil,
@@ -3156,7 +3191,6 @@ function SidebarView:draw_tab(row, x, y, width, now)
   if spinning then self.spinning = true end
   local unread = row.attention == "done" or row.attention == "error"
   local step_y = y + m.terminal - 6 * SCALE + ((row.lines or 1) - 1) * m.line
-  if row.git then draw_git(row.git, name_x, y + row.h - m.line / 2 - 3 * SCALE, right) end
   if row.handle and right - name_x > 72 * SCALE then
     local font = font_variant("small")
     local handle = tab.fit(font, row.handle, (right - name_x) * 0.53)

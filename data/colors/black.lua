@@ -344,6 +344,8 @@ style.sidebar_hover = { 255, 255, 255, 18 }
 style.sidebar_selection = { 255, 255, 255, 36 }
 style.sidebar_selection_behind = { 255, 255, 255, 16 }
 style.sidebar_cursor = { 90, 169, 255, 64 }
+-- The lines from a Project's main branch to its other branches. Opaque, because they overlap.
+style.sidebar_branch_line = c("454545")
 style.sidebar_card = c("1a1a1a")
 style.sidebar_shadow = { 0, 0, 0, 160 }
 style.image_grid_bright = c("1e1e1e")

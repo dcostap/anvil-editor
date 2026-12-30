@@ -205,6 +205,9 @@ SCENARIOS["project-sidebar"] = {
     "visual": True,
     "paced": False,
 }
+# The Git tables beside the Project names. The narrow Sidebar of the other scenes moves them below the names.
+SCENARIOS["project-sidebar-wide"] = dict(SCENARIOS["project-sidebar"])
+SCENARIOS["project-sidebar-wide-dark"] = dict(SCENARIOS["project-sidebar"], theme="default")
 SCENARIOS["project-sidebar-search"] = dict(SCENARIOS["project-sidebar"])
 # The same Project Sidebar in the dark default theme.
 SCENARIOS["project-sidebar-dark"] = dict(SCENARIOS["project-sidebar"], theme="default")

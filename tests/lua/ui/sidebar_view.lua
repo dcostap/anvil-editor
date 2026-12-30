@@ -1130,23 +1130,17 @@ test.describe("Sidebar agent status", function()
       windows={{id=1,selected_project=1}}}
   end
 
-  test.it("shows an Agent Name only after messaging and keeps Git details with their checkout", function()
+  test.it("shows an Agent Name only after messaging", function()
     local view = SidebarView(function() end)
     local name = "@" .. require("core.agent_name").for_terminal("a")
     local data = model({agent_state="idle",agent_app="pi",agent_since=now})
     view:set_model(data, 1)
     test.is_nil(find(drawn(view), name))
     data = model({agent_state="idle",agent_app="pi",agent_since=now,agent_messaged=true})
-    data[1].panes.git = {root={branch="main", subject="Refine the API"},
-      sessions={a={branch="feature", linked=true, added=24, removed=7, changed=2}}}
     view:set_model(data, 1)
     local texts = drawn(view, 440, 800)
     local tag = test.not_nil(find(texts, name))
     test.ok(find(texts, "Idle").right <= tag.x)
-    test.ok(find(texts, "Refine the API"))
-    test.ok(find(texts, "feature"))
-    test.ok(find(texts, "+24"))
-    test.ok(find(texts, "−7"))
     for _, item in ipairs(drawn(view, 220, 800)) do test.ok(item.right <= 220, item.text) end
   end)
 
@@ -3260,5 +3254,138 @@ test.describe("Sidebar notice of a controlled PC", function()
     test.ok(view:set_helper(nil))
     test.equal(view:list_top(), plain)
     test.not_ok(view:in_notice(40, m.notice_y + 2))
+  end)
+end)
+
+test.describe("Sidebar Git information", function()
+  local now = os.time()
+  local HOUR = 60 * 60
+
+  -- Two loaded Projects. The first has a Pi in a worktree, and branches with commits, with lines and with only files.
+  local function model(state)
+    local pi = {id="a",title="wt:side \u{03C0} - Fix export",cwd="C:/P",state="running",busy=0,activity=now,
+      agent_state="idle",agent_app="pi",agent_since=now}
+    return {
+      {row_id=1,id=1,path="C:/Shop",state=state or "ready",window_id=1,exists=true,activity=now,terminals={pi},
+        panes={active=1,visible=1,
+          {id="pane-1",group=1,name="init.lua"},
+          {id="pane-2",group=2,name=pi.title,terminal={session="a",state="running",busy=false}},
+          git={root={branch="master",added=276,removed=5,time=now-16*HOUR},sessions={a="side"},branches={
+            {branch="side",ahead=2,time=now-2*DAY},
+            {branch="fix/ledger-totals",ahead=0,added=670,removed=1,time=now-9*DAY},
+            {branch="icons",ahead=0,files=3,time=now-3*DAY},
+            {branch="first-try",ahead=1,time=now-60*DAY,old=true},
+            {branch="second-try",ahead=1,time=now-90*DAY,old=true}}}}},
+      {row_id=2,id=2,path="C:/Notes",state="ready",window_id=1,exists=true,activity=now,terminals={},
+        panes={active=1,visible=1,{id="pane-1",group=1,name="notes.md"},
+          git={root={branch="main",time=now-14*DAY},branches={},sessions={}}}},
+      windows={{id=1,selected_project=1}}}
+  end
+
+  local function sidebar(width, state, collapsed)
+    local actions, action = recorder()
+    local view = SidebarView(action, collapsed)
+    view:set_size(width, 900)
+    view:set_model(model(state), 1)
+    return view, actions
+  end
+
+  local function one(texts, label)
+    return test.not_nil(find_text(texts, label), "No " .. label .. " in " .. joined(texts))
+  end
+
+  test.it("shows the Project's branch beside its name and the branches with work below it", function()
+    local view = sidebar(460)
+    local texts = drawn_texts(view, 460, 900)
+    local name, master, side = one(texts, "Shop"), one(texts, "master"), one(texts, "side")
+    test.ok(master.x > name.right and math.abs(master.y - name.y) < 4, "The branch is not on the name's line")
+    test.ok(side.y > master.y and side.x > master.x, "A branch does not hang below the main branch")
+    test.ok(side.y < one(texts, "init.lua").y, "The branches are not the first item")
+    local edge
+    for branch, labels in pairs {master = {"+276", "−5", "16h"}, side = {"↑2", "2d"}, icons = {"3 files", "3d"},
+      ["fix/ledger-totals"] = {"+670", "−1", "1w"}} do
+      local previous = one(texts, branch)
+      for _, label in ipairs(labels) do
+        local item = one(texts, label)
+        test.equal(item.y, previous.y, label .. " is not on the line of " .. branch)
+        test.ok(item.x > previous.right, label .. " covers the text before it")
+        previous = item
+      end
+      edge = edge or previous.right
+      test.ok(math.abs(previous.right - edge) < 1, "The ages do not end at one edge")
+    end
+    test.is_nil(find_text(texts, "↑0"))
+    test.is_nil(find_text(texts, "first-try"), "An old branch shows")
+    one(texts, "2w")
+  end)
+
+  test.it("folds old branches behind the only part of the list that acts on a click", function()
+    local view, actions = sidebar(460)
+    local fold = test.not_nil(row_index(view, function(row) return row.kind == "git" and row.key end))
+    local branch = test.not_nil(row_index(view, function(row) return row.kind == "git" and not row.key end))
+    view:on_mouse_moved(200, view:row_y(branch) + 2)
+    test.equal(view:pointer_cursor(), "arrow")
+    click(view, 200, view:row_y(branch) + 2)
+    test.same(actions, {})
+    view:on_mouse_moved(200, view:row_y(fold) + 2)
+    test.equal(view:pointer_cursor(), "hand")
+    one(drawn_texts(view, 460, 900), "2 older")
+    click(view, 200, view:row_y(fold) + 2)
+    test.equal(#actions, 1)
+    test.equal(actions[1][1], "collapsed")
+    one(drawn_texts(view, 460, 900), "first-try")
+  end)
+
+  test.it("moves the keyboard cursor past the branches", function()
+    local view = sidebar(460)
+    view:on_focus(true)
+    view:on_key_pressed("home")
+    test.equal(view:get_cursor().kind, "project")
+    view:on_key_pressed("down")
+    test.equal(view:get_cursor().tab.name, "init.lua")
+    view:on_key_pressed("up")
+    test.equal(view:get_cursor().kind, "project")
+  end)
+
+  test.it("moves the information below the name in a narrow Sidebar and stays inside it", function()
+    local y
+    for _, width in ipairs {460, 380, 330, 270, 220} do
+      local texts = drawn_texts(sidebar(width), width, 900)
+      for _, item in ipairs(texts) do test.ok(item.right <= width, width .. ": " .. item.text) end
+      one(texts, "Shop")
+      y = one(texts, "master").y - one(texts, "Shop").y
+    end
+    test.ok(y > 8, "The branch stays beside the name")
+    -- One rule for the list: the other Project's branch moves too.
+    local texts = drawn_texts(sidebar(220), 220, 900)
+    test.ok(one(texts, "main").y > one(texts, "Notes").y + 8)
+  end)
+
+  test.it("names a Pi's worktree on its title line without the worktree in the title", function()
+    local texts = drawn_texts(sidebar(460), 460, 900)
+    local title, branch = one(texts, "\u{03C0} - Fix export"), nil
+    for _, item in ipairs(texts) do if item.text == "side" then branch = item end end
+    test.ok(branch.x > title.right and branch.y == title.y, "The Pi's branch is not at the end of its title line")
+    test.equal(branch.right, one(texts, "16h").right)
+  end)
+
+  test.it("keeps only the Project's branch when the Project is collapsed or searched", function()
+    local view = sidebar(460, nil, {["project:C:/Shop"] = true})
+    test.equal(count(view, "git"), 0)
+    one(drawn_texts(view, 460, 900), "master")
+    view = sidebar(460)
+    view:on_focus(true)
+    view:on_text_input("init")
+    test.equal(count(view, "git"), 0)
+  end)
+
+  test.it("keeps a Project's state readable beside its branch", function()
+    for _, width in ipairs {460, 200} do
+      local texts = drawn_texts(sidebar(width, "closing"), width, 900)
+      local note, name = one(texts, "closing"), one(texts, "Shop")
+      test.ok(note.x >= name.right)
+      local master = find_text(texts, "master")
+      test.ok(not master or master.y ~= note.y or master.x > note.right, "The state covers the branch")
+    end
   end)
 end)

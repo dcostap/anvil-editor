@@ -42,7 +42,7 @@ end
 -- Every row kind: the Scratch Project, loaded Projects in two Windows, a starting Project, and Dormant Projects of
 -- each age.
 function Scene.model()
-  return {
+  local model = {
     project(1, "C:/Projects/anvil-editor", "ready", MINUTE, 1, {
       terminal("a", "[40 s] \u{03C0} - GLP4", 30, {busy = 1, agent_app = "pi", agent_model = "GPT Test", agent_state = "working", agent_since = os.time() - 400,
         agent_step = "bash: npm test -- --watch=false", agent_step_since = os.time() - 42}),
@@ -89,6 +89,17 @@ function Scene.model()
       editor(1, 1, "index.md"), editor(2, 2, "style.css")}),
     windows = {{id = 1, selected_project = 1}, {id = 2, selected_project = 2}},
   }
+  local now = os.time()
+  -- Branches with waiting commits, with changed lines, with a file without lines, and old ones.
+  model[1].panes.git = {root = {branch = "master", added = 276, removed = 12, time = now - 16 * 60 * MINUTE}, branches = {
+    {branch = "fix/pi-revival-reattach", ahead = 2, time = now - 16 * 60 * MINUTE},
+    {branch = "layout-providers", ahead = 1, added = 670, removed = 1, time = now - 9 * DAY},
+    {branch = "icons", files = 3, time = now - 12 * DAY},
+    {branch = "perf/markdown-layout", ahead = 2, time = now - 63 * DAY, old = true},
+    {branch = "experiment/lean-simulation", ahead = 1, time = now - 80 * DAY, old = true},
+  }, sessions = {a = "fix/pi-revival-reattach"}}
+  model[#model].panes.git = {root = {branch = "main", time = now - 56 * DAY}, branches = {}, sessions = {}}
+  return model
 end
 
 -- Tab Groups in a loaded Project: a scheduled one with a split, a Snoozed Terminal and a Terminal that needs the user,
@@ -113,7 +124,7 @@ local function add_tab_groups(model)
   }
 end
 
--- mode is nil, "search", "drag", "reorder", "groups", "menu" or "unload". The second Project is collapsed, so it shows only its agent's question and its
+-- mode is nil, "wide", "search", "drag", "reorder", "groups", "menu" or "unload". The second Project is collapsed, so it shows only its agent's question and its
 -- count. docs-site is collapsed in the main list, and its agent asks a question. The first Project's "npm run dev" Pane is snoozed, and its DeepSeek
 -- Terminal came back from a Snooze. A Dormant Project in the collapsed "Last week" group has an Unread Result.
 function Scene:new(mode)
@@ -136,6 +147,7 @@ function Scene:new(mode)
     mode == "groups" and {deepseek = {error = "Pi is not connected to Anvil"}} or nil)
   if mode == "groups" or mode == "menu" then add_tab_groups(model) end
   self.sidebar:set_model(model, 1)
+  self.wide = mode == "wide"
   if mode == "search" then
     self.sidebar:on_focus(true)
     self.sidebar:on_text_input("shell")
@@ -194,7 +206,7 @@ end
 
 function Scene:draw()
   renderer.draw_rect(self.position.x, self.position.y, self.size.x, self.size.y, style.background)
-  local width, height = math.floor(280 * SCALE), math.floor(self.position.y + self.size.y)
+  local width, height = math.floor((self.wide and 520 or 280) * SCALE), math.floor(self.position.y + self.size.y)
   if self.drag then
     self.drag = false
     self:start_drag(width, height)

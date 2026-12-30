@@ -333,6 +333,8 @@ style.sidebar_hover = { 210, 163, 107, 17 }
 style.sidebar_selection = { 200, 196, 182, 33 }
 style.sidebar_selection_behind = { 200, 196, 182, 15 }
 style.sidebar_cursor = { 210, 163, 107, 56 }
+-- The lines from a Project's main branch to its other branches. Opaque, because they overlap.
+style.sidebar_branch_line = c("585951")
 style.sidebar_card = c("353633")
 style.sidebar_shadow = { 0, 0, 0, 110 }
 style.image_grid_bright = c("383832")
