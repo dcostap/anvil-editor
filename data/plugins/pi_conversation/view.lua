@@ -1177,11 +1177,10 @@ function Conversation:pick_change()
   end
   local folder = self.session.cwd()
   self:open_picker {kind = "git", title = git.branch, empty = "No changed files", rows = rows, choose = function(row)
-    require("plugins.git.backend").run_git(folder, {"rev-parse", "--show-toplevel"}, {}, function(result)
-      local root = result and result.stdout:match("[^\r\n]+")
-      if root then
-        require("plugins.git_view").open_local_changes(core.current_project(folder) or core.root_project(), root .. "/" .. row.path)
-      end
+    -- Pi can work in a repository inside the Project, or in a worktree next to it.
+    require("plugins.git.backend").repo_for_path_async(folder, function(repo)
+      if not repo then return end
+      require("plugins.git_view").open_local_changes({path = repo.root}, common.normalize_path(repo.root .. PATHSEP .. row.path))
     end)
   end}
 end
