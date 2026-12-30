@@ -690,10 +690,21 @@ local function compute_line(
         signature = signature,
       }
     end
-    if render_line and (render_line.disable_wrapping
-      or (visible_end_col < start_col and #(render_line.fragments or {}) == 0))
-    then
+    if render_line and render_line.disable_wrapping then
       return finish({ start_col }, 0, "rendered_disabled")
+    end
+    if render_line and visible_end_col < start_col then
+      local frags = render_line.fragments
+      local empty = not frags or #frags == 0
+        or (#frags == 1 and not frags[1].widget and (frags[1].text or "") == "" and (frags[1].width or 0) == 0)
+      if empty then
+        local continuation_font = render_line.continuation_indent_font or default_font
+        local bw = clamp_continuation_indent_width(
+          continuation_indent_width(continuation_font, line_text, measurement) or 0,
+          width
+        )
+        return finish({ start_col }, bw, "rendered_disabled")
+      end
     end
     local has_non_inline_widget = false
     for _, fragment in ipairs(render_line and render_line.fragments or {}) do

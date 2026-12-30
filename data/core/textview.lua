@@ -8897,7 +8897,7 @@ function TextView:draw_line_text(line, x, y)
     local visible_idx1 = math.max(first_idx, self.__wrapped_draw_first_idx or first_idx)
     local visible_idx2 = math.min(first_idx + count - 1, self.__wrapped_draw_last_idx or (first_idx + count - 1))
     local begin_width = self.wrapped_line_offsets[line] or 0
-    local single_row = visible_idx1 == first_idx and visible_idx2 == first_idx
+    local single_row = count == 1
     local first_visual_row = self:get_visual_row(line, 1)
     local first_row_y_offset = not single_row and self:get_visual_row_y_offset(first_visual_row) or 0
     local _, indent_size = self.buffer:get_indent_info()
@@ -8972,7 +8972,8 @@ function TextView:draw_line_text(line, x, y)
         end
       end
     end
-    return self:get_visual_row_y_offset(first_visual_row + count) - first_row_y_offset
+    return single_row and self:get_visual_row_height(first_visual_row)
+      or (self:get_visual_row_y_offset(first_visual_row + count) - first_row_y_offset)
   end
   if render_line then
     if render_line.position_rows and not render_line.position_rows_draw_full_line then

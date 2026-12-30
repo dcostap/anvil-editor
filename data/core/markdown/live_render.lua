@@ -7306,10 +7306,13 @@ local function build_render_line(view, line, _context)
         source_text = text,
         text_row_height = body_lh,
         caret_height = body_lh,
+        continuation_indent_font = body_font,
         markdown_typography_generation = provider_generation_state(view).typography_generation,
         fragments = #text > 0 and {
           { source_col1 = 1, source_col2 = #text + 1, text = text, font = body_font },
-        } or {},
+        } or {
+          { source_col1 = 1, source_col2 = 1, text = "", font = body_font },
+        },
       }
     end
   end
@@ -7449,23 +7452,28 @@ function provider:render_line(view, line, context)
       local gen_state = provider_generation_state(view)
       local rev = view.buffer.text_revision or 0
       local pub_rev = current_model.published_revision
+      local body_font = live_fonts.body(view)
       local body_lh = live_fonts.body_line_height(view)
       local blank = view.__markdown_live_blank_prose_plan
       if not blank or blank.markdown_typography_generation ~= gen_state.typography_generation
         or blank.markdown_buffer_revision ~= rev
         or blank.markdown_semantic_revision ~= pub_rev
         or blank.text_row_height ~= body_lh
+        or blank.continuation_indent_font ~= body_font
       then
         blank = {
           source_text = "",
           text_row_height = body_lh,
           caret_height = body_lh,
+          continuation_indent_font = body_font,
           markdown_typography_generation = gen_state.typography_generation,
           markdown_projected = false,
           markdown_provenance = "current",
           markdown_buffer_revision = rev,
           markdown_semantic_revision = pub_rev,
-          fragments = live._empty_fragments,
+          fragments = {
+            { source_col1 = 1, source_col2 = 1, text = "", font = body_font },
+          },
         }
         view.__markdown_live_blank_prose_plan = blank
       end
