@@ -119,19 +119,19 @@ if path:match("/driver$") then
     menus.choose(window, ...)
    end
    local before = os.time()
-   menu("Copy Terminal Address|Snooze|Unload|-|New Group…|-|Duplicate|Close", "Snooze", "2 Hours")
+   menu("Copy Terminal Address|Snooze|New Tag…|Unload|-|Duplicate|Close", "Snooze", "2 Hours")
    wait(function() local time = snooze(); return time and time >= before + 2 * 3600 end, 5,
     "The Sidebar did not save the chosen Snooze")
    -- The collapsed Snoozed fold takes the Tab's row. A click opens it.
    snoozed_pane(true)
    click(point)
    point = find_point()
-   menu("Copy Terminal Address|Snooze|Remove Snooze|Unload|-|New Group…|-|Duplicate|Close", "Remove Snooze")
+   menu("Copy Terminal Address|Snooze|Remove Snooze|New Tag…|Unload|-|Duplicate|Close", "Remove Snooze")
    wait(function() return snooze() == nil end, 5, "The Sidebar did not remove the Snooze")
    snoozed_pane(false)
    -- A Snoozed Pane's row still focuses its Terminal. The capture shows the open Snoozed fold.
    point = find_point()
-   menu("Copy Terminal Address|Snooze|Unload|-|New Group…|-|Duplicate|Close", "Snooze", "3 Hours")
+   menu("Copy Terminal Address|Snooze|New Tag…|Unload|-|Duplicate|Close", "Snooze", "3 Hours")
    wait(snooze, 5, "The Sidebar did not save the second Snooze")
    snoozed_pane(true)
    point = find_point()
@@ -181,6 +181,10 @@ elseif path == root .. "/Project" then
    wait(function() return not panes.is_snoozed(pane) end, 20, "The agent request did not wake its Pane")
    assert(storage.load("sidebar", "snoozes")[terminal.session_id] == nil, "The Sidebar kept the removed Snooze")
    assert(panes.active() == focused and core.active_view == editor, "Removing the agent Snooze took focus")
+   assert(panes.ordered()[1] == pane, "The woken Pane is not first")
+   -- With the Terminal last, the Snoozed fold takes its row below.
+   panes.move_to_group_boundary(pane, focused, "after")
+   panes.focus(focused)
    save("ready", {session_id = terminal.session_id, agent_snooze_checked = true})
    wait(function()
     return core.active_view.terminal_view and core.active_view.session_id == terminal.session_id

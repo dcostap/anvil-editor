@@ -93,15 +93,6 @@ function terminal.new(server)
     return record and (record.status == "running" or record.status == "exited")
       and common.path_equals(record.project_path, root) and not system.get_file_info(closed_marker(id))
   end
-  -- What a Wakeup needs to know about a Terminal: its Project, whether it has a Pi, and whether its host runs. A Pi that
-  -- waits for revival has only its recovery report.
-  local function wakeup_terminal(id)
-    if system.get_file_info(closed_marker(id)) then return nil, "closed" end
-    local record = read_record(id)
-    if not record then return nil, "Its saved Terminal Session cannot be read" end
-    return {project = record.project_path, live = live_record(id) ~= nil,
-      pi = record.agent_app == "pi" or (record.recovery_agent or "") ~= ""}
-  end
   -- The desktop reading this Terminal can answer a Pi editor call when no Project process runs here.
   -- Carry requests in the next read, not a second connection or a polling loop. A move can detach the
   -- original link before the answer, so bind the reply to its authenticated connection and request ID.
@@ -143,8 +134,7 @@ function terminal.new(server)
     end)
     return true
   end
-  local agents, observe, agent_status = require("core.serve_agents").new(server, live_record, open_ids, saved_session,
-    wakeup_terminal)
+  local agents, observe, agent_status = require("core.serve_agents").new(server, live_record, open_ids, saved_session)
 
   local function find_record(client, id, params)
     local record = read_record(params.id)

@@ -120,28 +120,21 @@ test.describe("Sidebar result storage", function()
     end, nil, function() storage.save("sidebar", "snoozes", {saved = os.time() + 3600}) end)
   end)
 
-  test.it("passes the user's answer to a failed prompt back to the Machine server", function()
-    local storage, prompts = require "core.storage", require "core.wakeup_prompts"
-    local session = string.rep("a", 32)
-    local entry = {id = "wake-daily-5", terminal = session, project = "C:/Alpha", group = "Daily", text = "Go", time = 5,
-      attempt = 2, failed = 6, error = "It broke"}
-    -- The Sidebar keeps its Views private.
+  test.it("saves tags for the next Sidebar, and drops invalid ones", function()
+    local storage = require "core.storage"
     local SidebarView, view = require "core.sidebar_view", nil
     local set_model = SidebarView.set_model
     SidebarView.set_model = function(self, ...) view = self; return set_model(self, ...) end
     local ok, err = pcall(with_sidebar, {}, function()
-      -- The other side of the two files: the server's own module reads them.
-      local sent
-      local server = prompts.new {log = function() end, start = function() end,
-        terminal = function() return {project = "C:/Alpha", pi = true, live = true} end,
-        send = function(_, command) sent = command; return {status = "accepted"} end}
-      server:deliver(10, 1)
-      test.equal(sent, nil, "A failed prompt waits for the user")
-      test.ok(view.action("failed_prompt", session, "retry"))
-      server:deliver(11, 2)
-      test.equal(sent and sent.attempt, 3)
-      test.equal(#storage.load("wakeups", "state").pending, 0)
-    end, nil, function() storage.save("wakeups", "state", {done = {}, pending = {entry}}) end)
+      test.same(view.tags, {list = {{id = 1, name = "waiting", color = "purple"}}, sessions = {a = {[1] = true}}})
+      view:set_tags(require("core.sidebar_tags").add(view.tags, "urgent", "b"))
+      local saved = storage.load("sidebar", "tags")
+      test.equal(#saved.list, 2)
+      test.ok(saved.sessions.a[1] and saved.sessions.b[2])
+    end, nil, function()
+      storage.save("sidebar", "tags", {list = {{id = 1, name = "waiting", color = "purple"}, {id = 2, name = ""}, "x"},
+        sessions = {a = {[1] = true, [7] = true}, b = {[7] = true}, c = 5}})
+    end)
     SidebarView.set_model = set_model
     assert(ok, err)
   end)

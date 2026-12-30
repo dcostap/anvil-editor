@@ -32,6 +32,8 @@ Check the `markdown-heading-outline` render scenario after visual changes.
 
 Text with a UTF-16 or UTF-32 BOM is not binary. The File Search preview uses the same rule. `opts.as_text` skips the dialog.
 
+The name of a Machine's file can tell that it holds text. For another name, `core.open_file` first reads 8000 bytes from the Machine. It returns `false` and opens the file, or shows the dialog, when they arrive. It discards the open if the user changed the Pane or its View during the wait. For a Machine's file, the dialog offers **Download and Show in Explorer** and **Open as Text**. It also offers **Download and Open**, except for programs. Run `ui/binary_file_open.lua` and `ui/machine_filetree.lua` after changes.
+
 A binary Buffer does not keep its bytes exactly, so Autosave does not save it. Only an explicit save writes it. `core.open_file` refuses a missing image path.
 
 A new image cannot start as text. Run `ui/binary_file_open.lua` after changes.

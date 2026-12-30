@@ -469,10 +469,6 @@ _Avoid_: open file badge, tab number
 A contiguous sequence of one or more Panes shown together. A one-Pane group fills the available work area.
 _Avoid_: split group, workspace
 
-**Tab Group**:
-A named group of a Project's Tabs in the Project Sidebar, as in a web browser. It holds complete Pane Groups that stay beside each other, and moves as one block. A Tab belongs to one Tab Group or to none. A Tab Group can have a color. It stays when it has no Tab, until the user removes it. "Group" is enough where no Pane Group is meant, as in the Sidebar's menus.
-_Avoid_: subgroup, section, folder
-
 **Pane Group Rotation**:
 An action that moves each Pane clockwise to the next visual position in its Pane Group. The split geometry does not change. Focus follows the moved Pane.
 _Avoid_: rotate split panes, rotate tabs
@@ -761,12 +757,12 @@ _Avoid_: off-screen indicator, scroll badge
 A time until which a Terminal's Pane is a Snoozed Pane. Until then, the Terminal Session needs nothing: its Unread Result, its agent's question, and its bell wait. Looking at it earlier does not end the Snooze; the user or an agent acting on request can remove it. At that time, the Pane returns to the work area and needs the user until the user looks at it, even when nothing else happened. The Project Sidebar then shows how long the Snooze was and when it ended, until the Terminal Session gets new work.
 _Avoid_: Reminder, timer
 
-**Wakeup**:
-The time of day, on every day or chosen weekdays, at which a Tab Group's Snoozed Panes return. A Snooze until the group wakes ends at the next Wakeup. A Snooze with its own time ignores Wakeups. At the Wakeup, a Tab Group can also send a prompt to each of its Pis, except to one whose Snooze lasts longer.
-_Avoid_: alarm, schedule, reminder
+**Tag**:
+A name with a color that the user puts on Terminal Sessions, such as "waiting on others". The Project Sidebar shows each tag as a circle at the end of the Terminal's row. A Terminal Session can have several tags. All Projects share one list of tags. A tag does not change where a Tab is.
+_Avoid_: label, category, group
 
 **Snoozed Pane**:
-A Terminal's Pane with a Snooze. It leaves its Pane Group, and the Project Sidebar lists it in the Snoozed section at the end of its Tab Group or of its Project. The user can put Snoozed Panes of one Project together in a Pane Group there. Each keeps its own Snooze and leaves that group when it wakes before the others. A Snoozed Pane stays in its Tab Group and wakes there. Pane navigation and Pane numbers skip it, but Text Search still finds its Terminal.
+A Terminal's Pane with a Snooze. It leaves its Pane Group, and the Project Sidebar lists it in the Snoozed section at the end of its Project. The user can put Snoozed Panes of one Project together in a Pane Group there. Each keeps its own Snooze and leaves that group when it wakes before the others. Pane navigation and Pane numbers skip it, but Text Search still finds its Terminal.
 _Avoid_: hidden Pane, held Pane
 
 **Unloaded Terminal**:

@@ -253,6 +253,7 @@ test.describe("Sidebar list actions", function()
     local ok, err = pcall(function()
       view:on_mouse_pressed("right", 100, row_y(view, "tab", 1))
       choose(actions[1][2], "Copy Agent Address")
+      test.equal(actions[1][2][1].detail, require("core.agent_name").for_terminal("pi-terminal"))
       test.same(require("core.json").decode(copied),
         {type="anvil-agent-address",project="C:/Other Project",pane="pi-pane",terminal="pi-terminal",
           name=require("core.agent_name").for_terminal("pi-terminal")})
@@ -264,6 +265,7 @@ test.describe("Sidebar list actions", function()
       end
       local _, shell = row_index(view, function(row) return row.kind == "tab" and row.tab.id == "shell-pane" end)
       choose(view:context_menu(shell), "Copy Terminal Address")
+      test.is_nil(view:context_menu(shell)[1].detail, "A shell shows an Agent Name")
       test.same(require("core.json").decode(copied), {type="anvil-terminal-address",project="C:/Other Project",
         pane="shell-pane",terminal="shell-terminal",title="Pi"})
       test.equal(#actions, 1, "Copy selected a Project or Pane")
@@ -891,7 +893,7 @@ test.describe("Sidebar age groups", function()
     scratch.state, scratch.window_id = "ready", 7
     view:set_model({scratch}, 7)
     _, row = row_index(view, function(row) return row.project == scratch end)
-    test.equal(menu_labels(view:context_menu(row)), "New Terminal|New Pi|New Empty Text Editor|New Group…|Reopen Closed Pane")
+    test.equal(menu_labels(view:context_menu(row)), "New Terminal|New Pi|New Empty Text Editor|Reopen Closed Pane")
     view:on_focus(true)
     view.cursor = row_index(view, function(row) return row.project == scratch end)
     view:on_key_pressed("left")
@@ -1648,65 +1650,6 @@ test.describe("Sidebar Snoozes", function()
     end)
   end)
 
-  test.it("offers a Snooze until the Tab Group wakes and moves it with the Wakeup", function()
-    with_clock(function()
-      local actions, action = recorder()
-      local snoozes, spans = {}, {}
-      local view = SidebarView(action, {}, {}, snoozes, spans)
-      local projects, wakeup = model(), require "core.wakeup"
-      local at = os.date("*t", start + 3600)
-      local wake = {minute = at.hour * 60 + at.min}
-      projects[1].panes[2].tab_group, projects[1].panes[3].tab_group = "work", "plain"
-      projects[1].panes.tab_groups = {{id="work",name="Work",wake=wake},{id="plain",name="Plain"}}
-      view:set_model(projects, 1)
-      local first = wakeup.next(wake, start)
-      test.ok(not menu_labels(open_menu(view, actions, "asks")):find("Snooze until", 1, true))
-      local items = open_menu(view, actions, "done")
-      local label = "Snooze until group's scheduled wake up"
-      for _, item in ipairs(items) do
-        if item.label == label then test.equal(item.detail, wakeup.when_text(first, start)) end
-      end
-      choose(items, label)
-      test.equal(snoozes.done, first)
-      test.same(actions[#actions], {"request", "direct", "C:/P", {action = "snooze", pane = "done"}})
-      -- An own timer of another member does not follow the Wakeup.
-      snoozes.works = start + 3 * 86400
-      local function move(to)
-        return view:on_request(require("core.json").encode {action = "move_snoozes", path = "C:/P",
-          sessions = {"done", "works"}, from = first, to = to})
-      end
-      test.ok(move(first + 60))
-      test.equal(snoozes.done, first + 60); test.equal(spans.done.to, first + 60)
-      test.equal(snoozes.works, start + 3 * 86400)
-      test.not_ok(move("soon"))
-      test.equal(snoozes.done, first + 60)
-    end)
-  end)
-
-  test.it("shows a Tab Group prompt that did not go out until the user answers", function()
-    with_clock(function()
-      local actions, action = recorder()
-      local failed = {works = {error = "No API key"}, done = {error = "It broke"}}
-      local view = SidebarView(action, {}, {done = start + 5}, {}, {}, failed)
-      view:set_model(model(), 1)
-      test.equal(attention(view), "done=error,asks=blocked,works=error")
-      local texts = drawn_texts(view)
-      test.ok(find_text(texts, "Prompt not sent"), joined(texts))
-      local index = row_index(view, function(row) return row.tab and row.tab.name == "works" end)
-      view:on_mouse_moved(60, view:row_y(index) + 4)
-      test.equal(view:get_tooltip(), "No API key")
-      -- A look does not answer it.
-      view:look(view.rows[index].tab, "works", start + 10); view:rebuild_rows()
-      test.equal(attention(view), "done=error,asks=blocked,works=error")
-      choose(open_menu(view, actions, "works"), "Retry Prompt")
-      test.same(actions[#actions], {"failed_prompt", "works", "retry"})
-      choose(open_menu(view, actions, "done"), "Discard Prompt")
-      test.same(actions[#actions], {"failed_prompt", "done", "discard"})
-      test.equal(attention(view), "asks=blocked")
-      test.ok(not menu_labels(open_menu(view, actions, "works")):find("Prompt", 1, true))
-    end)
-  end)
-
   test.it("keeps the previous Snooze and sends no Pane change when saving fails", function()
     with_clock(function()
       local snoozes, requests = {}, {}
@@ -1736,9 +1679,9 @@ test.describe("Sidebar Snoozes", function()
       test.same(actions[#actions], {"seen", "done"})
       test.equal(attention(view), "asks=blocked")
       -- A question needs an answer, and a file has no result.
-      test.equal(menu_labels(open_menu(view, actions, "asks")), "Copy Terminal Address|Snooze|Unload|-|New Group…|-|Duplicate|Close")
+      test.equal(menu_labels(open_menu(view, actions, "asks")), "Copy Terminal Address|Snooze|New Tag…|Unload|-|Duplicate|Close")
       local items = open_menu(view, actions, "init.lua")
-      test.equal(menu_labels(items), "New Group…|-|Duplicate|Close")
+      test.equal(menu_labels(items), "Duplicate|Close")
       choose(items, "Duplicate")
       test.same(actions[#actions],
         {"request", "select", "C:/P", {action = "perform", command = "pane:copy_view_to_new_group", pane = "file"}})
@@ -2506,188 +2449,156 @@ test.describe("Sidebar Project reorder", function()
   end)
 end)
 
-test.describe("Sidebar Tab Groups", function()
-  -- Project A has a Tab, a group with a split and a Terminal, another Tab, and an empty group at the end.
+test.describe("Sidebar tags", function()
+  -- Project A has a file and two Terminals. Project B has another Terminal.
   local function model()
+    local function terminal(id) return {id=id,title=id,state="running",activity=os.time()} end
+    local function pane(id, group) return {id=id,group=group,name=id,terminal={session=id,state="running"}} end
     return {
-      {row_id=1,id=11,path="C:/A",state="ready",window_id=5,terminals={{id="s1",title="pwsh",state="running"}},
-        panes={active=1,visible=1,
-          {id="pane-1",group=1,name="one.lua"},
-          {id="pane-2",group=2,name="two.lua",tab_group="work"},
-          {id="pane-3",group=2,name="three.lua",tab_group="work"},
-          {id="pane-4",group=3,name="pwsh",tab_group="work",terminal={session="s1",state="running"}},
-          {id="pane-5",group=4,name="five.lua"},
-          tab_groups={{id="work",name="Work",color="green"},{id="idle",name="Idle"}}}},
-      {row_id=2,id=12,path="C:/B",state="ready",window_id=5,terminals={},panes={active=1,visible=1,
-        {id="pane-8",group=1,name="b.lua"}}},
+      {row_id=1,id=11,path="C:/A",state="ready",window_id=5,terminals={terminal("build"),terminal("shell")},
+        panes={active=1,visible=1,{id="file",group=1,name="one.lua"},pane("build",2),pane("shell",3)}},
+      {row_id=2,id=12,path="C:/B",state="ready",window_id=5,terminals={terminal("other")},
+        panes={active=1,visible=1,pane("other",1)}},
       windows={{id=5,selected_project=11}},
     }
   end
 
-  local function sidebar(projects, folds)
+  local function sidebar(tags)
     local actions, action = recorder()
-    local view = SidebarView(action, folds or {})
+    local view = SidebarView(action, {}, {}, {}, {}, tags or {list = {}, sessions = {}})
     view:set_size(300, 800)
-    view:set_model(projects or model(), 5)
+    view:set_model(model(), 5)
     return view, actions
   end
 
-  local function listed(view)
-    local names = {}
-    for _, row in ipairs(view.rows) do
-      if row.project and row.project.path == "C:/A" and row.kind ~= "project" then
-        names[#names + 1] = string.rep(">", (row.depth or 1) - 1)
-          .. (row.tab and row.tab.id or row.tab_group and row.tab_group.name or row.label)
-      end
-    end
-    return table.concat(names, " ")
+  local function tab(view, name)
+    local index, row = row_index(view, function(row) return row.tab and row.tab.id == name end)
+    return view:row_y(index) + row.h / 2, row
   end
 
-  local function point(view, name, part)
-    for index, row in ipairs(view.rows) do
-      if row.tab and row.tab.id == name or row.tab_group and row.tab_group.name == name or row.label == name then
-        return view:row_y(index) + row.h * part
-      end
-    end
-    error("no row " .. name)
+  local function menu(view, actions, name)
+    view:on_mouse_pressed("right", 60, (tab(view, name)))
+    test.equal(actions[#actions][1], "menu")
+    return actions[#actions][2]
   end
 
-  -- Drags the row `name` from its middle to `y`. Returns the requests that the drop sent.
-  local function drag(view, actions, name, y)
-    local first, start = #actions + 1, point(view, name, 0.5)
-    view:on_mouse_pressed("left", 60, start)
-    view:on_mouse_moved(60, start + 10 * SCALE)
+  -- The names of a Tab's tags, as its row shows them.
+  local function shown(view, name)
+    local names, _, row = {}, tab(view, name)
+    for _, tag in ipairs(row.tags or {}) do names[#names + 1] = tag.name end
+    return table.concat(names, ",")
+  end
+
+  local function type_name(view, name, ...)
+    view:on_focus(true)
+    if name then view:on_text_input(name) end
+    for _, key in ipairs {...} do view:on_key_pressed(key) end
+    view:on_focus(false)
+  end
+
+  -- The first menu has only New Tag…. With tags, Tag lists them.
+  local function tagged()
+    local view, actions = sidebar()
+    choose(menu(view, actions, "build"), "New Tag…")
+    type_name(view, "waiting", "return")
+    choose(menu(view, actions, "other"), "Tag", "New Tag…")
+    type_name(view, "urgent", "return")
+    return view, actions
+  end
+
+  test.it("puts a new tag on a Terminal and offers it to the Terminals of each Project", function()
+    local view, actions = tagged()
+    test.equal(shown(view, "build"), "waiting")
+    test.equal(shown(view, "other"), "urgent")
+    test.not_equal(view.tags.list[1].color, view.tags.list[2].color)
+    local items = menu(view, actions, "shell")
+    choose(items, "Tag", "urgent")
+    choose(menu(view, actions, "shell"), "Tag", "waiting")
+    test.equal(shown(view, "shell"), "waiting,urgent")
+    choose(menu(view, actions, "shell"), "Tag", "waiting")
+    test.equal(shown(view, "shell"), "urgent")
+    -- A name that exists is the same tag.
+    choose(menu(view, actions, "build"), "Tag", "New Tag…")
+    type_name(view, " urgent ", "return")
+    test.equal(shown(view, "build"), "waiting,urgent")
+    test.equal(#view.tags.list, 2)
+    -- A file has no Terminal Session.
+    test.ok(not menu_labels(menu(view, actions, "file")):find("Tag", 1, true))
+  end)
+
+  test.it("makes no tag for Escape or an empty name", function()
+    local view, actions = sidebar()
+    choose(menu(view, actions, "build"), "New Tag…")
+    type_name(view, "waiting", "escape")
+    choose(menu(view, actions, "build"), "New Tag…")
+    type_name(view, "  ", "return", "escape")
+    test.equal(#view.tags.list, 0)
+    test.equal(shown(view, "build"), "")
+  end)
+
+  test.it("renames, recolors and deletes a tag on all its Terminals", function()
+    local view, actions = tagged()
+    choose(menu(view, actions, "shell"), "Tag", "waiting")
+    local function edit(...)
+      choose(menu(view, actions, "build"), "Tag", "Edit Tags…")
+      test.equal(actions[#actions][1], "menu")
+      choose(actions[#actions][2], ...)
+    end
+    edit("waiting", "Rename…")
+    -- The old name is selected, so typing replaces it. Another tag's name keeps the field open.
+    type_name(view, "urgent", "return", "escape")
+    test.equal(shown(view, "build"), "waiting")
+    edit("waiting", "Rename…")
+    type_name(view, "blocked", "return")
+    test.equal(shown(view, "build") .. "|" .. shown(view, "shell"), "blocked|blocked")
+    edit("blocked", "Red")
+    local _, row = tab(view, "shell")
+    test.equal(row.tags[1].color, "red")
+    edit("blocked", "Delete")
+    test.equal(shown(view, "build") .. "|" .. shown(view, "shell") .. "|" .. shown(view, "other"), "||urgent")
+  end)
+
+  test.it("shows a circle for each tag at the right edge, with the names under the pointer", function()
+    local view, actions = tagged()
+    choose(menu(view, actions, "build"), "Tag", "urgent")
+    local style, circles = require "core.style", {}
+    local y, row = tab(view, "build")
+    with_renderer({draw_poly = function(points, color)
+      for _, tag in ipairs(row.tags) do
+        if color == style.tag_colors[tag.color] then circles[#circles + 1] = {x = points[1][1], right = points[2][3]} end
+      end
+    end}, function() view:draw(300, 800) end)
+    test.equal(#circles, 3, "Two on this Tab and one on the other Project's")
+    for index = 1, 2 do test.ok(circles[index].x > 200 and circles[index].right < 300, tostring(circles[index].x)) end
+    view:on_mouse_moved(circles[1].x + 1, y)
+    test.equal(view:get_tooltip(), "waiting, urgent")
     view:on_mouse_moved(60, y)
-    view:on_mouse_released("left", 60, y)
-    local sent = {}
-    for index = first, #actions do
-      local item = actions[index]
-      if item[1] == "request" and item[4].action ~= "focus" then sent[#sent + 1] = item[4] end
-    end
-    return sent
-  end
-
-  local function move(id, target) return {{action = "move", pane = id, target = target}} end
-
-  test.it("lists a group's Tabs below its name, and an empty group too", function()
-    local view = sidebar()
-    test.equal(listed(view), "pane-1 Work >pane-2 >pane-3 >pane-4 pane-5 Idle")
-    test.ok(find_text(drawn_texts(view), "Work"))
-    -- An empty group keeps its place before the Tab that follows it.
-    local projects = model()
-    projects[1].panes.tab_groups[2].before = "pane-5"
-    test.equal(listed(sidebar(projects)), "pane-1 Work >pane-2 >pane-3 >pane-4 Idle pane-5")
+    test.is_nil(view:get_tooltip())
   end)
 
-  test.it("folds on a click and still shows a Tab that needs the user", function()
-    local view, actions = sidebar()
-    click(view, 60, point(view, "Work", 0.5))
-    test.equal(listed(view), "pane-1 Work pane-5 Idle")
-    test.same(actions[#actions], {"collapsed", "tab_group:C:/A:work", true})
-    local texts = drawn_texts(view)
-    test.ok(find_text(texts, "3"), joined(texts))
-    local projects = model()
-    projects[1].terminals[1].agent_state, projects[1].terminals[1].agent_since = "blocked", os.time() - 60
-    view:set_model(projects, 5)
-    test.equal(listed(view), "pane-1 Work >pane-4 pane-5 Idle")
-  end)
-
-  test.it("highlights a folded group that hides the active Tab", function()
-    local projects = model()
-    projects[1].panes.active = 3
-    local view = sidebar(projects, {["tab_group:C:/A:work"] = true})
-    local _, row = row_index(view, function(row) return row.selected end)
-    test.equal(row.kind, "tab_group")
-  end)
-
-  test.it("keeps a group's Snoozed Tabs in a fold inside the group", function()
-    local projects = model()
-    projects[1].panes[4].snoozed = true
-    local view, actions = sidebar(projects)
-    test.equal(listed(view), "pane-1 Work >pane-2 >pane-3 >Snoozed pane-5 Idle")
-    click(view, 60, point(view, "Snoozed", 0.5))
-    test.equal(listed(view), "pane-1 Work >pane-2 >pane-3 >Snoozed >>pane-4 pane-5 Idle")
-    test.same(drag(view, actions, "pane-1", point(view, "Snoozed", 0.5)), move("pane-1", {mode="group", tab_group="work"}))
-  end)
-
-  test.it("treats Snoozed Tabs inside a group like its other Tabs, also in a split", function()
-    local projects = model()
-    for index = 2, 4 do projects[1].panes[index].snoozed = true end
-    local view, actions = sidebar(projects, {["snoozed:C:/A:work"] = false})
-    test.equal(listed(view), "pane-1 Work >Snoozed >>pane-2 >>pane-3 >>pane-4 pane-5 Idle")
-    test.same(drag(view, actions, "pane-4", point(view, "pane-2", 0.5)),
-      move("pane-4", {mode="join", anchor="pane-2", side="after"}))
-    test.same(drag(view, actions, "pane-3", point(view, "pane-4", 0.95)),
-      move("pane-3", {mode="group", anchor="pane-4", side="after"}))
-    -- A Tab that is not Snoozed goes into the group, not into the split.
-    test.same(drag(view, actions, "pane-1", point(view, "pane-2", 0.5)), move("pane-1", {mode="group", tab_group="work"}))
-  end)
-
-  test.it("takes a dragged Tab into a group and out of it", function()
-    local view, actions = sidebar()
-    test.same(drag(view, actions, "pane-1", point(view, "Work", 0.5)), move("pane-1", {mode="group", tab_group="work"}))
-    test.same(drag(view, actions, "pane-1", point(view, "Idle", 0.5)), move("pane-1", {mode="group", tab_group="idle"}))
-    test.same(drag(view, actions, "pane-1", point(view, "pane-4", 0.2)),
-      move("pane-1", {mode="group", anchor="pane-4", side="before"}))
-    test.same(drag(view, actions, "pane-4", point(view, "Work", 0.1)),
-      move("pane-4", {mode="group", anchor="pane-2", side="before", tab_group=false}))
-    -- The gap below a group is outside it.
-    test.same(drag(view, actions, "pane-4", point(view, "pane-4", 1) + view:metrics().tab_group_gap / 2),
-      move("pane-4", {mode="group", anchor="pane-5", side="before"}))
-    test.same(drag(view, actions, "pane-1", point(view, "pane-5", 0.2)),
-      move("pane-1", {mode="group", anchor="pane-5", side="before"}))
-  end)
-
-  test.it("drags a group as one block between the other Tabs", function()
-    local view, actions = sidebar()
-    local function moved(anchor, side) return {{action="tab_group", op="move", id="work", anchor=anchor, side=side}} end
-    test.same(drag(view, actions, "Work", point(view, "pane-1", 0.2)), moved("pane-1", "before"))
-    test.same(drag(view, actions, "Work", point(view, "pane-5", 0.8)), moved("idle", "before"))
-    test.same(drag(view, actions, "Work", point(view, "Idle", 0.9)), moved("idle", "after"))
-    -- Its own place, and another Project.
-    test.same(drag(view, actions, "Work", point(view, "pane-3", 0.5)), {})
-    test.same(drag(view, actions, "Work", point(view, "pane-8", 0.5)), {})
-    drawn_texts(view)
-  end)
-
-  test.it("offers its commands in the Context Menu", function()
-    local view, actions = sidebar()
-    local function menu(name)
-      view:on_mouse_pressed("right", 60, point(view, name, 0.5))
-      return actions[#actions][2]
-    end
-    test.equal(menu_labels(menu("Work")), "Customize Group…|-|New Terminal|New Pi|-|Ungroup")
-    test.equal(menu_labels(menu("Idle")), "Customize Group…|-|New Terminal|New Pi|-|Remove Group")
-    choose(menu("Work"), "New Pi")
-    test.same(actions[#actions][4], {action="perform", command="terminal:open_pi", tab_group="work"})
-    choose(menu("pane-1"), "Add to Group", "Work")
-    test.same(actions[#actions], {"request", "direct", "C:/A", {action="tab_group", op="add", id="work", tab="pane-1"}})
-    choose(menu("pane-1"), "Add to Group", "New Group…")
-    test.same(actions[#actions], {"request", "select", "C:/A", {action="tab_group", op="create", tab="pane-1"}})
-    choose(menu("pane-2"), "Remove from Group")
-    test.same(actions[#actions], {"request", "direct", "C:/A", {action="tab_group", op="leave", tab="pane-2"}})
-  end)
-
-  test.it("finds a group by its name", function()
-    local view = sidebar()
+  test.it("finds Terminals by the name of their tag", function()
+    local view, actions = tagged()
+    choose(menu(view, actions, "shell"), "Tag", "urgent")
     view:on_focus(true)
-    view:on_text_input("wor")
-    test.equal(listed(view), "Work >pane-2 >pane-3 >pane-4")
-    view:edit("select_all"); view:on_text_input("three")
-    test.equal(listed(view), "Work >pane-3")
+    view:on_text_input("urgent")
+    local names = {}
+    for _, row in ipairs(view.rows) do names[#names + 1] = row.tab and row.tab.id or nil end
+    test.equal(table.concat(names, ","), "shell,other")
   end)
 
-  test.it("folds and leaves a group with the arrow keys", function()
-    local view = sidebar()
-    view:on_focus(true)
-    for _ = 1, 3 do view:on_key_pressed("down") end
-    test.equal(view:get_cursor().tab.id, "pane-3")
-    view:on_key_pressed("left")
-    test.equal(view:get_cursor().kind, "tab_group")
-    view:on_key_pressed("left")
-    test.equal(listed(view), "pane-1 Work pane-5 Idle")
-    view:on_key_pressed("right")
-    test.equal(listed(view), "pane-1 Work >pane-2 >pane-3 >pane-4 pane-5 Idle")
+  test.it("keeps the old tags when they cannot be saved", function()
+    local view = tagged()
+    local core = require "core"
+    local saved, errors = core.error, 0
+    core.error = function() errors = errors + 1 end
+    view.action = function(name) if name == "tags" then return false, "disk full" end end
+    local ok, err = pcall(function()
+      choose(view:context_menu((select(2, tab(view, "shell")))), "Tag", "urgent")
+    end)
+    core.error = saved
+    assert(ok, err)
+    test.equal(errors, 1)
+    test.equal(shown(view, "shell"), "")
   end)
 end)
 
@@ -3177,6 +3088,73 @@ test.describe("Sidebar scrolling", function()
     test.equal(view:row_y(selected), y, "The same selection scrolled the list again")
   end)
 
+  -- Project A with 30 files, then the Selected Project B with `count` files and its active Pane `active`.
+  local function two_projects(count, active)
+    local function project(id, name, files, active_pane)
+      local panes = {active=active_pane}
+      for index = 1, files do panes[index] = {id=name .. index,name=name .. index .. ".lua"} end
+      return {id=id,row_id=id,path="C:/" .. name,state="ready",window_id=7,panes=panes}
+    end
+    return {project(1, "A", 30, 1), project(2, "B", count, active),windows={{id=7,selected_project=2}}}
+  end
+
+  local function two_project_sidebar(count, active)
+    local view = SidebarView(function() end, {}, {})
+    view:set_size(300, 800 * SCALE)
+    view:set_model(two_projects(count, active), 7)
+    return view, row_index(view, function(row) return row.kind == "project" and row.project.path == "C:/B" end)
+  end
+
+  test.it("shows the selected Tab with its Project row when the Sidebar gets the keyboard", function()
+    local view, header = two_project_sidebar(30, 10)
+    local selected = tab_index(view, "B10")
+    -- The Tab is at the top edge, so its Project row is above the list.
+    view.scroll = view.rows[selected].y
+    test.ok(visible(view, selected) and not visible(view, header))
+    view:on_focus(true)
+    test.ok(visible(view, selected), "The selected Tab is not visible")
+    test.ok(visible(view, header), "The Project row is not visible")
+  end)
+
+  test.it("keeps rows visible around the selected Tab when its Project row is too far away", function()
+    local view, header = two_project_sidebar(80, 50)
+    local selected = tab_index(view, "B50")
+    for _, edge in ipairs {"top", "bottom"} do
+      local row = view.rows[selected]
+      view.scroll = edge == "top" and row.y or row.y + row.h - (view:main_bottom() - view:list_top())
+      view:on_focus(true)
+      test.ok(not visible(view, header))
+      test.ok(visible(view, selected - 4), "No rows show above the Tab from the " .. edge)
+      test.ok(visible(view, selected + 4), "No rows show below the Tab from the " .. edge)
+      view:on_focus(false)
+    end
+  end)
+
+  test.it("shows the next rows while the arrow keys move through the list", function()
+    local view = two_project_sidebar(80, 1)
+    view:on_focus(true)
+    for _ = 1, 40 do view:on_key_pressed("down") end
+    test.ok(visible(view, view.cursor + 4), "The cursor is at the bottom edge")
+    for _ = 1, 20 do view:on_key_pressed("up") end
+    test.ok(visible(view, view.cursor - 4), "The cursor is at the top edge")
+  end)
+
+  test.it("shows the selected Tab in a list that is too low for free space", function()
+    local view = two_project_sidebar(80, 50)
+    view:set_size(300, view:list_top() + view.rows[tab_index(view, "B50")].h + 2)
+    view:on_focus(true)
+    test.ok(visible(view, tab_index(view, "B50")), "The selected Tab is not visible")
+  end)
+
+  test.it("keeps the list in place when a visible Tab at its edge becomes selected", function()
+    local view = two_project_sidebar(80, 50)
+    local target = tab_index(view, "B60")
+    view.scroll = view.rows[target].y
+    local y = view:row_y(target)
+    view:set_model(two_projects(80, 60), 7)
+    test.equal(view:row_y(target), y, "The list moved under the pointer")
+  end)
+
   test.it("keeps the hover highlight under the pointer while the list scrolls", function()
     local saved = config.transitions
     config.transitions = true
@@ -3311,7 +3289,7 @@ test.describe("Sidebar Git information", function()
     for _, row in ipairs(view.rows) do
       if row.project and row.project.path == "C:/Shop" and row.kind ~= "project" then
         names[#names + 1] = string.rep(">", (row.depth or 1) - 1) .. (row.tab and row.tab.id
-          or row.tab_group and "[" .. row.tab_group.name .. "]" or row.line and row.line.label or row.label)
+          or row.line and row.line.label or row.label)
       end
     end
     return table.concat(names, " ")
@@ -3411,15 +3389,13 @@ test.describe("Sidebar Git information", function()
 
   test.it("takes a drag of each row over the whole list", function()
     local function build()
-      local open = {["branch:C:/Shop:/older"] = false, ["snoozed:C:/Shop"] = false, ["snoozed:C:/Shop:work"] = false}
+      local open = {["branch:C:/Shop:/older"] = false, ["snoozed:C:/Shop"] = false}
       return sidebar(460, nil, open, function(panes)
         panes[1].group, panes[2].group = 1, 1
         panes[#panes + 1] = {id="pane-3",group=2,name="split.lua",branch="side"}
         panes[#panes + 1] = {id="pane-4",group=3,name="old.lua",branch="first-try"}
-        panes[#panes + 1] = {id="pane-5",group=4,name="grouped.lua",tab_group="work"}
-        panes[#panes + 1] = {id="pane-6",group=5,name="hidden.lua",tab_group="work",snoozed=true}
+        panes[#panes + 1] = {id="pane-5",group=4,name="plan.lua"}
         panes[#panes + 1] = {id="pane-7",group=6,name="later.lua",snoozed=true}
-        panes.tab_groups = {{id="work",name="work"},{id="none",name="none"}}
       end)
     end
     local rows = {}
@@ -3438,7 +3414,7 @@ test.describe("Sidebar Git information", function()
     local view = build()
     for y = 0, 900, 3 do view:drop_target_at(200, y) end
     -- Old branches take a Tab to its own branch.
-    local target = test.not_nil(view:drop_target_at(200, branch_y(view, "Older"), (view:row_by_key("tab:C:/Shop:pane-5"))))
+    local target = test.not_nil(view:drop_target_at(200, branch_y(view, "Older"), (view:row_by_key("tab:C:/Shop:pane-1"))))
     test.equal(target.place.mode, "group")
   end)
 
@@ -3495,27 +3471,11 @@ test.describe("Sidebar Git information", function()
     end
   end)
 
-  test.it("puts Tab Groups after the branches, and a split under the branch of its first Tab", function()
-    local data = model()
-    local panes = data[1].panes
-    panes[1].branch, panes[1].terminal = nil, nil
-    table.insert(panes, 3, {id="pane-3",group=2,name="notes.md"})
-    table.insert(panes, 1, {id="pane-4",group=4,name="plan.md",tab_group="work"})
-    panes.tab_groups = {{id="empty",name="Empty",before="pane-1"},{id="work",name="Work"}}
-    panes.git.sessions = {}
-    local view = SidebarView(function() end)
-    view:set_size(460, 900)
-    view:set_model(data, 1)
-    test.equal(listed(view),
-      "master >pane-1 side >pane-2 >pane-3 fix/ledger-totals icons Older [Work] >pane-4 [Empty]")
-    drawn_texts(view, 460, 900)
-  end)
-
   test.it("names a Pi's branch only where its row is not under that branch", function()
     local function tag(change)
       local data = model()
       change(data[1].panes)
-      local view = SidebarView(function() end)
+      local view = SidebarView(function() end, {["snoozed:C:/Shop"] = false})
       view:set_size(460, 900)
       view:set_model(data, 1)
       drawn_texts(view, 460, 900)
@@ -3524,7 +3484,7 @@ test.describe("Sidebar Git information", function()
     end
     test.is_nil(tag(function() end))
     test.equal(tag(function(panes) panes[2].group = 1 end), "side")
-    test.equal(tag(function(panes) panes[2].tab_group, panes.tab_groups = "work", {{id="work",name="Work"}} end), "side")
+    test.equal(tag(function(panes) panes[2].snoozed = true end), "side")
     -- A Pi on the main branch in a split below another branch.
     test.equal(tag(function(panes)
       panes[1].branch, panes[1].group, panes[2].branch, panes.git.sessions = "side", 2, nil, {}
@@ -3535,10 +3495,6 @@ test.describe("Sidebar Git information", function()
     local data = model()
     local panes = data[1].panes
     table.insert(panes, 2, {id="pane-3",group=3,name="notes.md"})
-    panes[#panes + 1] = {id="pane-4",group=4,name="plan.md",tab_group="work"}
-    panes[#panes + 1] = {id="pane-5",group=5,name="pi",branch="side",tab_group="work"}
-    panes[#panes].terminal = {session="b",state="running"}
-    panes.tab_groups = {{id="work",name="Work"}}
     local function drop(source, name, part)
       local actions, action = recorder()
       local view = SidebarView(action)
@@ -3566,11 +3522,7 @@ test.describe("Sidebar Git information", function()
     test.is_nil(drop("pane-3", "pane-2", 0.9))
     test.is_nil(drop("pane-3", "icons", 0.5))
     test.is_nil(drop("pane-2", "pane-1", 0.1))
-    -- A Tab that leaves its Tab Group goes to its own branch.
-    test.same(drop("pane-4", "pane-2", 0.1), {mode="group", anchor="pane-3", side="after"})
-    test.same(drop("pane-5", "master", 0.5), {mode="group", anchor="pane-2", side="after"})
-    test.same(drop("pane-5", "pane-3", 0.5), {mode="join", anchor="pane-3", side="after"})
-    test.same(drop("pane-3", "pane-4", 0.9), {mode="group", anchor="pane-4", side="after"})
+    test.same(drop("pane-2", "pane-3", 0.5), {mode="join", anchor="pane-3", side="after"})
     -- A branch moves with its Tabs between the other branches with Tabs.
     panes[2].branch, panes[2].terminal = "icons", {session="c",state="running"}
     test.same(drop("side", "icons", 0.1), {action="branch", pane="pane-2", anchor="pane-3", side="before"})
@@ -3580,10 +3532,10 @@ test.describe("Sidebar Git information", function()
 
   test.it("names a Pi's worktree on its title line without the worktree in the title", function()
     local texts = drawn_texts(sidebar(460, nil, {["project:C:/Notes"] = true}, function(panes)
-      panes[2].tab_group, panes.tab_groups = "work", {{id="work",name="Work"}}
+      panes[2].group = 1
     end), 460, 900)
     local title, branch = one(texts, "\u{03C0} - Fix export"), nil
-    for _, item in ipairs(texts) do if item.text == "side" then branch = item end end
+    for _, item in ipairs(texts) do if item.text == "side" then branch = branch or item end end
     test.ok(branch.x > title.right and branch.y == title.y, "The Pi's branch is not at the end of its title line")
     local age = one(texts, "now")
     test.ok(branch.right < age.x and age.y == title.y, "The time does not end the line")

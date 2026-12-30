@@ -34,14 +34,6 @@ test.describe("Pi controls Anvil", function()
     local runtime = require "core.control_runtime"
     local machine_server = dofile("tests/fixtures/machine_server.lua")
     local machine
-    local ffi = require "ffi"
-    ffi.cdef [[
-      void * __stdcall OpenProcess(unsigned long access, int inherit, unsigned long pid);
-      int __stdcall TerminateProcess(void *process, unsigned int code);
-      unsigned long __stdcall WaitForSingleObject(void *handle, unsigned long milliseconds);
-      int __stdcall CloseHandle(void *handle);
-    ]]
-    local kernel = ffi.load("kernel32")
     local launches, raw_names = {}, {}
     local function wait(check, seconds)
       local deadline = system.get_time() + (seconds or 90)
@@ -155,63 +147,20 @@ test.describe("Pi controls Anvil", function()
       test.ok(wait(function() return not restored.pi_launch end, 45), "The resumed Pi stayed at Starting")
       test.equal(restored.agent_app, "pi")
       test.ok(launches.new and launches.resumed)
-      -- A Tab Group's prompt wakes the unloaded Pi. Its conversation file must get each prompt exactly once, also when
-      -- the Pi's shell and the Machine server end on the way.
-      local storage = require "core.storage"
-      local tab_groups = require "core.tab_groups"
-      local function wake(prompt)
-        local clock = os.date("*t")
-        local group = test.ok(tab_groups.create({name = "Daily", prompt = prompt,
-          wake = {minute = clock.hour * 60 + clock.min}}, {panes.pane_for_view(restored)}))
-        group.since = os.time() - 86400 -- As if the user made the group yesterday.
-        test.ok(core.save_workspace())
-        return group
-      end
-      local function delivered(prompt)
-        local file = assert(io.open(conversation, "rb")); local text = file:read("*a"); file:close()
-        local count = 0
-        for line in text:gmatch("[^\n]+") do
-          if line:find('"custom_message"', 1, true) and line:find("anvil-wakeup", 1, true) and line:find(prompt, 1, true) then
-            count = count + 1
-          end
-        end
-        return count
-      end
-      local function waiting() return #((storage.load("wakeups", "state") or {}).pending or {}) end
-      -- The first View of this session ended above. A session has one View when it unloads.
-      panes.close(panes.pane_for_view(parent), {force = true})
-      panes.focus(source)
-      test.ok(wait(function() return not restored:unload_blocker() end, 30), "Pi did not become idle")
-      test.ok(restored:unload())
-      local first_group = wake("ANVIL_WAKE_ONE")
-      test.ok(wait(function() return delivered("ANVIL_WAKE_ONE") > 0 and waiting() == 0 end, 90), "The prompt did not arrive: "
-        .. common.serialize(storage.load("wakeups", "state") or {}))
-      test.equal(panes.active(), source, "A Wakeup took the user's focus")
-      test.ok(wait(function() return not restored:unload_blocker() end, 60), "Pi did not finish the prompt")
-      test.ok(restored:unload())
-      tab_groups.remove(first_group.id)
-      wake("ANVIL_WAKE_TWO")
-      test.ok(wait(function() return waiting() == 1 end, 30), "The second Wakeup did not run")
-      -- The shell ends while Pi starts, and the server ends with it.
-      test.ok(wait(function() return restored.state == "running" end, 60))
-      machine_server.stop(machine)
-      local process = kernel.OpenProcess(0x100001, 0, restored.session:stats().host_pid)
-      test.ok(kernel.TerminateProcess(process, 99) ~= 0)
-      kernel.CloseHandle(process)
-      machine = machine_server.start(USERDIR, {core.root_project().path})
-      test.ok(wait(function() return delivered("ANVIL_WAKE_TWO") > 0 and waiting() == 0 end, 150),
-        "The prompt did not survive: " .. common.serialize(storage.load("wakeups", "state") or {}))
-      wait(function() return false end, 8)
-      test.equal(delivered("ANVIL_WAKE_ONE"), 1); test.equal(delivered("ANVIL_WAKE_TWO"), 1)
       test.equal(table.concat(raw_names, " | "), "")
     end)
     runtime.stop()
     machine_server.stop(machine)
-    require("core.storage").clear("wakeups")
-    for _, group in ipairs({table.unpack(panes.tab_groups)}) do require("core.tab_groups").remove(group.id) end
     -- Retain exact process handles before closing the Views. Pane Close is asynchronous;
     -- these disposable hosts must not outlive the test or keep its working folder locked.
-    local hosts = {}
+    local ffi = require "ffi"
+    ffi.cdef [[
+      void * __stdcall OpenProcess(unsigned long access, int inherit, unsigned long pid);
+      int __stdcall TerminateProcess(void *process, unsigned int code);
+      unsigned long __stdcall WaitForSingleObject(void *handle, unsigned long milliseconds);
+      int __stdcall CloseHandle(void *handle);
+    ]]
+    local kernel, hosts = ffi.load("kernel32"), {}
     for _, pane in ipairs(panes.ordered()) do
       if not initial[pane.id] then
         for _, view in ipairs(panes.views(pane)) do

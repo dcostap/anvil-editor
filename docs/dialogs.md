@@ -143,8 +143,6 @@ Column { height = 240, Text { text = "..." }, layout.Spacer { grow = 1 }, Row { 
 | A setting that is on or off | `Switch`, in a `Field` |
 | One item of a set of items, or a "mixed" state | `Checkbox` |
 | Text with several lines | `TextArea`. It grows from `min_lines` to `max_lines`, then scrolls. |
-| Some of a set of very short choices, such as weekdays, or one color | `Chips`. The owner keeps the state. |
-| A time of day | `TimePicker`. Its `value` is in minutes after midnight. A dial sets the hour, buttons set the quarter, and typed digits set each minute. |
 | One of 2 to 4 short choices | `Segmented` |
 | One of several choices that need a description | `RadioGroup` |
 | One choice of many, such as a database | `Select`. It opens a list below or above it. Typed letters move to an option. |

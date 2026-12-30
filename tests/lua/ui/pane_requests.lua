@@ -139,22 +139,45 @@ test.describe("Pane requests", function()
     assert(ok, err)
   end)
 
-  test.it("moves groups before, after, and to the end", function()
+  test.it("moves groups before, after, and to the start", function()
     local a, b, c = create(), create(), create()
     move(c, "group", a, "before")
     test.same(panes.ordered(), {c, a, b})
     move(c, "group", a, "after")
     test.same(panes.ordered(), {a, c, b})
-    move(a, "group")
-    test.same(panes.ordered(), {c, b, a})
-    test.equal(panes.active(), a)
-    test.equal(panes.visible_group(), a.group)
+    move(b, "group")
+    test.same(panes.ordered(), {b, a, c})
+    test.equal(panes.active(), b)
+    test.equal(panes.visible_group(), b.group)
   end)
 
-  test.it("moves a Pane to the end for a target with no anchor or side", function()
+  test.it("puts a Pane first for a target with no anchor or side", function()
+    local a, b, c = create(), create(), create()
+    request {action = "move", pane = c.id, target = {mode = "group"}}
+    test.same(panes.ordered(), {c, a, b})
+    test.equal(panes.active(), c)
+    -- Out of a split too.
+    move(b, "join", a, "after")
+    request {action = "move", pane = b.id, target = {mode = "group"}}
+    test.same(panes.ordered(), {b, c, a})
+    test.not_equal(a.group, b.group)
+  end)
+
+  test.it("opens files and text dropped on a Project first, in their order", function()
+    folder = USERDIR .. "/pane-request-" .. tostring(system.get_time()):gsub("%.", "-")
+    test.ok(system.mkdir(folder))
+    local paths = {folder .. "/one.txt", folder .. "/two.txt"}
+    for _, path in ipairs(paths) do
+      local file = assert(io.open(path, "wb")); file:write("File content"); file:close()
+    end
     local a, b = create(), create()
-    request {action = "move", pane = a.id, target = {mode = "group"}}
-    test.same(panes.ordered(), {b, a})
+    request {action = "open", files = paths, text = "Dropped text", target = {mode = "group"}}
+    local ordered = panes.ordered()
+    test.equal(#ordered, 5)
+    test.equal(ordered[1].current_view.buffer.abs_filename, system.absolute_path(paths[1]))
+    test.equal(ordered[2].current_view.buffer.abs_filename, system.absolute_path(paths[2]))
+    test.equal(ordered[3].current_view.buffer:get_text(1, 1, 1, math.huge), "Dropped text")
+    test.same({ordered[4], ordered[5]}, {a, b})
   end)
 
   test.it("drops a Tab dragged from the Project Sidebar like a Title Bar Pane drag", function()

@@ -83,6 +83,15 @@ function fs.read(path, on_done, known_version)
   end)
 end
 
+-- `on_done(err, bytes)` with up to `length` bytes from `offset`, also of a file that is too large for `fs.read`.
+-- A Machine without `files.read.range` sends the whole file.
+function fs.read_part(path, offset, length, on_done)
+  fs.machine:request("files.read", {path = machine_path(path), offset = offset, length = length}, nil, function(err, _, bytes)
+    if err then return on_done(err) end
+    on_done(nil, bytes or "")
+  end)
+end
+
 -- Replaces the whole file, only while it has the version `base`. A nil `base` only creates a file.
 -- `save` is an ID for `fs.save_result`. `on_done(err, version)`. A `conflict` error has the current
 -- `version`. A `disconnected` error means that the write can have happened.

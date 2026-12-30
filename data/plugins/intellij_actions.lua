@@ -1305,8 +1305,16 @@ end, {
   ["editor:copy_relative_filepath"] = command.palette(copy_relative_filepath),
   ["editor:copy_filename"] = command.palette(copy_filename),
   ["editor:open_file_as_raw_text"] = open_file_as_raw_text,
-  ["editor:reveal_active_file_in_explorer"] = reveal_active_file_in_explorer,
   ["editor:open_terminal_at_current_file"] = open_terminal_at_active_file,
+})
+
+command.add(function(target)
+  -- Explorer shows only this PC's folders. `machine:download_file` brings a Machine's file here.
+  local view = type(target) == "string" and target ~= "" and target or core.active_view
+  if type(view) ~= "string" and not is_file_bound_view(view) then return false end
+  return not fs.on_machine(active_file_path(view)), view
+end, {
+  ["editor:reveal_active_file_in_explorer"] = reveal_active_file_in_explorer,
 })
 
 command.add(function(target)

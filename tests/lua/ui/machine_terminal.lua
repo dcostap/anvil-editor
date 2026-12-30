@@ -877,6 +877,26 @@ test.describe("Terminal on a Machine", function()
     test.same({core.active_view.image:get_size()}, {8, 6})
   end)
 
+  test.it("offers to open or download a Machine's file from its link's right-click menu", function(context)
+    local menu = require "core.context_menu"
+    local view = open_links(context)
+    test.ok(panes.place(function() return view end, { placement = "current" }))
+    -- Output of the shell clears the hover, so each wait hovers again.
+    wait_until({}, function()
+      view:hover_point_at(11, 0)
+      return view.hover_point
+    end, "The Machine did not confirm the link")
+    local x, y = view.position.x + 7 + view.cell_width * 11, view.position.y + 7
+    view:on_mouse_pressed("right", x, y, 1)
+    test.ok(menu.is_open(), "The link has no menu")
+    test.same(menu.labels(), { "natives.rs", "-", "Open at line 2 in Anvil", "Download and Show in Explorer" })
+    test.ok(menu.choose("Open at line 2 in Anvil"))
+    local editor = core.active_view
+    test.ok(common.path_equals(editor.buffer.abs_filename, context.project .. PATHSEP .. "natives.rs"))
+    wait_until({}, function() return not editor.buffer:is_loading() end, "The Machine did not load the source")
+    core.buffer_registry:remove(editor.buffer, true)
+  end)
+
   test.it("opens a saved Terminal Text link on the first attempt and keeps the latest line", function(context)
     local path = context.project .. PATHSEP .. "play.log"
     test.is_nil(fs.wait(fs.write, path, "a\nb\nc\n", nil, nil))

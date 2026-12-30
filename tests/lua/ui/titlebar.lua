@@ -382,9 +382,15 @@ test.describe("Global title bar Pane entries", function()
     title:update()
     local copied, set = nil, system.set_clipboard
     system.set_clipboard = function(text) copied = text end
+    local open, details = context_menu.open, {}
+    context_menu.open = function(x, y, items, ...)
+      for _, item in ipairs(items) do if item ~= "-" then details[item.label] = item.detail end end
+      return open(x, y, items, ...)
+    end
     local ok, err = pcall(function()
       local entry = title:get_pane_entries()[1]
       title:on_mouse_pressed("right", entry.x + 2, entry.y + 2, 1)
+      test.same(details, {["Copy Agent Address"] = require("core.agent_name").for_terminal("pi-terminal")})
       test.ok(context_menu.choose("Copy Agent Address"), "Pi Tab has no copy action")
       test.same(require("core.json").decode(copied),
         {type="anvil-agent-address",project=core.root_project().path,pane=one.id,terminal="pi-terminal",
@@ -400,6 +406,7 @@ test.describe("Global title bar Pane entries", function()
       view.agent_app, view.state = "pi", "ended"
       test.not_ok(command.is_valid("pane:copy_agent_address", one), "An ended Pi offers an agent address")
     end)
+    context_menu.open = open
     context_menu.close()
     system.set_clipboard = set
     if not ok then error(err, 0) end

@@ -26,11 +26,9 @@ local function positive(value)
   return type(value) == "number" and value >= 1 and value % 1 == 0
 end
 
--- A position without an anchor is the end of the Tab order, or of `tab_group`, so it needs no side. `tab_group` names
--- the Tab Group that takes the Pane, or is false for none. Without it, the Pane joins its anchor's Tab Group.
+-- A position without an anchor is the start of the Tab order, so it needs no side.
 local function position(target)
-  if not fields(target, {mode = true, anchor = true, side = true, tab_group = true})
-    or (target.tab_group ~= nil and target.tab_group ~= false and not identifier(target.tab_group))
+  if not fields(target, {mode = true, anchor = true, side = true})
     or (target.mode ~= "group" and target.mode ~= "join")
     or (target.side ~= "before" and target.side ~= "after" and (target.anchor or target.side ~= nil))
     or (target.anchor ~= nil and not identifier(target.anchor))
@@ -48,28 +46,18 @@ function M.place(pane, target)
   local anchor = target.anchor and panes.find(target.anchor)
   if target.anchor and not anchor then return fail("anchor Pane not found") end
   local unchanged = false
-  if target.mode == "group" and target.tab_group and not anchor then
-    pane, err = panes.move_to_tab_group(pane, target.tab_group)
+  if not anchor then
+    pane, err = panes.move_first(pane)
   elseif target.mode == "group" then
-    local tab_group = target.tab_group
-    if not anchor then
-      tab_group = false
-      local ordered = panes.navigable()
-      anchor = ordered[#ordered] or panes.ordered()[1]
-    end
-    local side = target.anchor and target.side or "after"
     if #layout.leaves(pane.group.root) == 1 then
       local source_index, anchor_index
       for i, group in ipairs(panes.groups) do
         if group == pane.group then source_index = i end
         if group == anchor.group then anchor_index = i end
       end
-      local wanted = tab_group
-      if wanted == nil then wanted = anchor.group.tab_group end
-      unchanged = (source_index == anchor_index or source_index == anchor_index + (side == "before" and -1 or 1))
-        and (wanted or nil) == pane.group.tab_group
+      unchanged = source_index == anchor_index or source_index == anchor_index + (target.side == "before" and -1 or 1)
     end
-    if not unchanged then pane, err = panes.move_to_group_boundary(pane, anchor, side, tab_group) end
+    if not unchanged then pane, err = panes.move_to_group_boundary(pane, anchor, target.side) end
   else
     unchanged = pane == anchor
     if pane.group == anchor.group then
@@ -97,13 +85,9 @@ end
 
 local schemas = {
   key = {pane = true, stroke = true, keep_sidebar = true, project_row = true},
-  -- `tab_group` names the Tab Group that takes the Panes that the command opens. `branch` is the ID of a branch's row.
-  -- The command works in that checkout.
-  perform = {pane = true, command = true, machine = true, tab_group = true, branch = true},
+  -- `branch` is the ID of a branch's row. The command works in that checkout.
+  perform = {pane = true, command = true, machine = true, branch = true},
   focus = {pane = true, feedback = true, history = true}, close = {pane = true}, move = {pane = true, target = true},
-  -- Tab Groups. `op` is "create" from an optional Pane, "add" and "leave" for a Pane, "customize", "remove", or "move"
-  -- beside `anchor`, a Pane or a Tab Group.
-  tab_group = {op = true, id = true, tab = true, anchor = true, side = true},
   -- Moves the Tabs of the Pane's branch beside those of the branch of `anchor`, a Pane.
   branch = {pane = true, anchor = true, side = true},
   snooze = {pane = true}, unsnooze = {pane = true}, unload_terminals = {pane = true, branch = true, shown = true},
@@ -131,17 +115,6 @@ local function validate(request)
   if request.action == "key" and (not identifier(request.stroke)
     or request.project_row ~= nil and (request.project_row ~= true or request.pane ~= nil)
     or request.keep_sidebar ~= nil and request.keep_sidebar ~= true) then return nil, "invalid key" end
-  if request.action == "tab_group" then
-    local op = request.op
-    local known = op == "create" or op == "add" or op == "leave" or op == "customize" or op == "remove" or op == "move"
-    if not known or (op == "add" or op == "customize" or op == "remove" or op == "move") and not identifier(request.id)
-      or (op == "add" or op == "leave") and not identifier(request.tab)
-      or request.tab ~= nil and not identifier(request.tab) or request.anchor ~= nil and not identifier(request.anchor)
-      or request.side ~= nil and request.side ~= "before" and request.side ~= "after" then
-      return nil, "invalid Tab Group request"
-    end
-    return true
-  end
   if request.action == "branch" and (not identifier(request.anchor)
       or request.side ~= "before" and request.side ~= "after") then return nil, "invalid branch move" end
   if request.branch ~= nil and not identifier(request.branch) then return nil, "invalid branch" end
@@ -310,16 +283,8 @@ local function execute(request, x, y)
       if not checkout then return nil, "branch not found" end
     end
     if pane then panes.focus(pane) end
-    local before = {}
-    for _, open in ipairs(request.tab_group and panes.ordered() or {}) do before[open] = true end
     local performed = command.perform_with_context(request.command,
       {placement = "new", directory = checkout and checkout.path, checkout = checkout}, request.machine)
-    if request.tab_group then
-      local opened = {}
-      for _, open in ipairs(panes.ordered()) do if not before[open] then opened[#opened + 1] = open end end
-      local grouped, err = panes.set_tab_group(opened, request.tab_group, true)
-      if not grouped then return nil, err end
-    end
     core.log_quiet("Sidebar command: %s Pane=%s performed=%s", request.command, tostring(request.pane),
       tostring(performed))
     return true
@@ -341,15 +306,6 @@ local function execute(request, x, y)
     panes.focus(pane, request.feedback)
     return true
   end
-  if action == "tab_group" then
-    local tab_groups, op = require "core.tab_groups", request.op
-    if op == "create" then return require("core.tab_group_dialog").create(request.tab) end
-    if op == "customize" then return require("core.tab_group_dialog").open(request.id) end
-    if op == "add" then return panes.set_tab_group({request.tab}, request.id) end
-    if op == "leave" then return panes.set_tab_group({request.tab}, nil) end
-    if op == "move" then return panes.move_tab_group(request.id, request.anchor, request.side) end
-    return tab_groups.remove(request.id)
-  end
   if action == "branch" then return panes.move_branch(pane, request.anchor, request.side) end
   if action == "close" then panes.close(pane); return true end
   if action == "snooze" then return require("core.snoozed_panes").snooze(pane) end
@@ -365,8 +321,7 @@ local function execute(request, x, y)
       -- The Tabs that the branch's row has below it.
       views = {}
       for _, member in ipairs(panes.ordered()) do
-        if not member.group.tab_group and not member.group.snoozed
-            and (panes.branch(member) or "/main") == request.branch then
+        if not member.group.snoozed and (panes.branch(member) or "/main") == request.branch then
           for _, view in ipairs(panes.views(member)) do views[#views + 1] = view end
         end
       end

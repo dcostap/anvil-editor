@@ -360,6 +360,14 @@ New Directory starts a relative name at the Project. Save As of a new Buffer che
 
 `common.path_suggest` lists Machine folders through `common.machine_listing`, which `fs.use_machine` sets. The listings arrive later, so the first suggestions can be empty.
 
+### Downloads
+
+`core.machine_download` copies a Machine's file to this PC's Downloads folder, then shows it in File Explorer or opens it with its default app. The command is `machine:download_file`. The File Tree, File Search, Terminal link menus and the [Binary File dialog](editing.md#binary-files) offer it. **Reveal in Explorer** is only for files of this PC.
+
+It reads parts of 1 MiB with `files.read.range`, so the 16 MiB limit does not apply. An older Machine sends the whole file, up to that limit. The `download_part` worker writes a `.part` file next to the target. A name that exists gets a number.
+
+The download fails if the size or time of the file changes before the end. A failed download removes its partial file and does not continue later. Run `ui/machine_filetree.lua` after changes.
+
 ### Markdown and images
 
 A Markdown attachment on a Machine uploads the file from this PC into the note's attachment folder. The Obsidian attachment setting comes from the Machine. A file URI link to this PC is refused.

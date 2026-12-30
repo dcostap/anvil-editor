@@ -15,11 +15,15 @@ local function local_path(path)
   return type(path) == "string" and not fs.machine and not fs.on_machine(path)
 end
 
-command.add(local_path, {
+command.add(function(path) return type(path) == "string" end, {
   ["file_link:open_in_anvil"] = function(path)
     require("core.panes").record_location()
-    if not core.open_file(path) then core.warn("Could not open %s", path) end
+    -- False means that Anvil asks how to open the file, or waits for the Machine.
+    if core.open_file(path) == nil then core.warn("Could not open %s", path) end
   end,
+})
+
+command.add(local_path, {
   ["file_link:open_in_default_app"] = function(path, choose_app)
     if not system_link.can_run_program(path) and not system_link.open(path, choose_app) then
       core.warn("Could not open %s with the default app", path)
@@ -36,8 +40,36 @@ command.add(local_path, {
   end,
 })
 
+---True when the name of a file tells that it holds text.
+function file_link_menu.is_text(path)
+  if require("core.syntax").find(path) then return true end
+  local ext = (path:match("%.([^./\\]+)$") or ""):lower()
+  for _, kind in ipairs(config.plugins.file_types and config.plugins.file_types.types or {}) do
+    for _, extension in ipairs(kind.extensions) do
+      if extension:lower() == ext then return true end
+    end
+  end
+  return false
+end
+
+-- This PC's apps cannot open a Machine's file. Its menu opens it in Anvil or downloads it.
+local function machine_items(path, opts)
+  -- File URIs use forward slashes.
+  path = common.normalize_path(path)
+  local info = opts.right_click and require("core.project_files").info(path)
+  if not info or info.type ~= "file" then return nil end
+  local icons = context_menu.icons
+  local open = opts.open or { command = "file_link:open_in_anvil", args = { path } }
+  return {
+    { heading = common.basename(path), icon = icons.file }, "-",
+    { label = opts.target_line and ("Open at line %d in Anvil"):format(opts.target_line) or "Open in Anvil",
+      icon = icons.open_file, command = open.command, args = open.args },
+    { label = "Download and Show in Explorer", icon = icons.reveal, command = "machine:download_file", args = { path } },
+  }
+end
+
 ---Returns the menu items for a link to `path`, or nil when the link needs no menu.
----A left click on an image needs no menu: the caller opens it.
+---A left click on an image or a Machine's file needs no menu: the caller opens it.
 ---`opts.open` is the command and arguments that open the target in Anvil. The default opens the file.
 ---`opts.text` marks the target as text, such as a link to a line or a heading.
 ---`opts.target_line` names the line that "Open in Anvil" goes to.
@@ -45,6 +77,7 @@ command.add(local_path, {
 ---@param opts? { open?: { command: string, args: any[] }, text?: boolean, target_line?: integer, right_click?: boolean }
 function file_link_menu.items(path, opts)
   opts = opts or {}
+  if fs.on_machine(path) then return machine_items(path, opts) end
   if not local_path(path) then return nil end
   local info = system.get_file_info(path)
   if not info or (info.type ~= "file" and info.type ~= "dir") then return nil end
@@ -64,12 +97,7 @@ function file_link_menu.items(path, opts)
   end
   local ext = (path:match("%.([^./\\]+)$") or ""):lower()
   local tabular = command.is_valid("tabular_data:open_file", path)
-  local text = opts.text or opts.target_line or tabular or require("core.syntax").find(path)
-  for _, kind in ipairs(config.plugins.file_types and config.plugins.file_types.types or {}) do
-    for _, extension in ipairs(kind.extensions) do
-      if extension:lower() == ext then text = true end
-    end
-  end
+  local text = opts.text or opts.target_line or tabular or file_link_menu.is_text(path)
   local function default_app()
     local name = system.default_app_name and system.default_app_name("." .. ext)
     if (text or image) and name and name:lower():gsub("%.exe$", "") == "anvil" then return end

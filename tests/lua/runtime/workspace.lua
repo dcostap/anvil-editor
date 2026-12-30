@@ -622,19 +622,6 @@ test.describe("Workspace persistence", function()
       events[#events + 1] = event
     end
     test.same(events, {"opened", "snoozed", "closed"})
-    -- A Tab Group's schedule and prompt decide what runs while the user is away, so each change is on record.
-    local saved_groups = panes.tab_groups
-    panes.tab_groups = {{id = "tabs-1", name = "Daily", wake = {minute = 540}}}
-    core.save_workspace(); core.save_workspace()
-    panes.tab_groups = {{id = "tabs-1", name = "Daily", wake = {minute = 600}, prompt = "Go"}}
-    core.save_workspace()
-    panes.tab_groups = {}
-    core.save_workspace()
-    panes.tab_groups = saved_groups
-    local changes = {}
-    for change in journal():gmatch("%d%d:%d%d:%d%d ([%l ]*group [^\n]+)") do changes[#changes + 1] = change end
-    test.same(changes, {'group tabs-1 name="Daily" wakes=09:00 prompt=0',
-      'group tabs-1 name="Daily" wakes=10:00 prompt=2', 'removed group tabs-1 name="Daily" wakes=10:00 prompt=2'})
     local key = workspace_keys_for_path(project_path)[1]
     test.ok(#storage.snapshots("ws", key) >= 1)
   end)
