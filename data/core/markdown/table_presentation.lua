@@ -18,6 +18,8 @@ local TABLE_MAX_PRESENTATION_ROWS = markdown_tables.MAX_PRESENTATION_ROWS
 local TABLE_MAX_PRESENTATION_COLUMNS = markdown_tables.MAX_PRESENTATION_COLUMNS
 local TABLE_MAX_CELL_PRESENTATION_BYTES = 4096
 local TABLE_LAYOUT_GEOMETRY_CACHE_LIMIT = 4
+local TABLE_LAYOUT_LARGE_BUFFER_LINES = 2500
+local TABLE_LAYOUT_LARGE_BUFFER_LIMIT = 64
 
 local table_source_row = markdown_tables.source_row
 
@@ -123,6 +125,12 @@ end
 local function table_wrap_text(font, text, width)
   if text == "" then return { { text = "", col1 = 1, col2 = 1 } } end
   width = math.max(1, width)
+  if font:get_width(text) <= width then
+    local col1, col2 = 1, #text + 1
+    while col1 < col2 and text:sub(col1, col1):match("%s") do col1 = col1 + 1 end
+    while col2 > col1 and text:sub(col2 - 1, col2 - 1):match("%s") do col2 = col2 - 1 end
+    return { { text = (col1 == 1 and col2 == #text + 1) and text or text:sub(col1, col2 - 1), col1 = col1, col2 = col2 } }
+  end
   if font.text_layout then
     local layout = font:text_layout(text)
     local starts = layout:wrap(width, "word")
@@ -193,6 +201,7 @@ end
 local TABLE_BREAK_PATTERN = "<[bB][rR]%s*/?%s*>"
 
 local function next_table_break(text, start)
+  if not text:find("<", start or 1, true) then return nil end
   local escaped, ticks = false, 0
   local col = 1
   while col <= #text do
@@ -718,7 +727,7 @@ function table_presentation.layout(view, table_node, instance)
   if not bucket then
     bucket = {
       font = font, font_size = font:get_size(), available_width = available_width,
-      layouts = {}, sources = {},
+      layouts = {}, sources = {}, order = {},
     }
     cache.buckets[geometry_key] = bucket
   end
@@ -734,11 +743,21 @@ function table_presentation.layout(view, table_node, instance)
   cache.layouts = bucket.layouts
   local layouts, sources = bucket.layouts, bucket.sources
   local id = table_node.id
+  local bound_cache = #view.buffer.lines > TABLE_LAYOUT_LARGE_BUFFER_LINES
   -- A parse can stay pending across edits without a new semantic generation,
   -- so every cached result, including a raw fallback, must still match the
   -- complete source rows that produced it.
   if layouts[id] ~= nil then
     if markdown_tables.source_record_current(view.buffer, sources[id], line1, line2) then
+      if bound_cache and not view.__async_wrap_background_pass and bucket.order then
+        local order = bucket.order
+        if order[#order] ~= id then
+          for i = #order, 1, -1 do
+            if order[i] == id then table.remove(order, i) break end
+          end
+          order[#order + 1] = id
+        end
+      end
       return layouts[id] or nil
     end
     perf_frame_add("markdown_live_table_layout_source_misses", 1)
@@ -753,12 +772,29 @@ function table_presentation.layout(view, table_node, instance)
     view.buffer, previous_bucket.sources[id], line1, line2
   ) then
     layouts[id], sources[id] = previous, previous_bucket.sources[id]
+    if bound_cache and bucket.order then
+      bucket.order[#bucket.order + 1] = id
+      while #bucket.order > TABLE_LAYOUT_LARGE_BUFFER_LIMIT do
+        local evicted = table.remove(bucket.order, 1)
+        if evicted ~= id then layouts[evicted], sources[evicted] = nil, nil end
+      end
+    end
     perf_frame_add("markdown_live_table_layout_reuses", 1)
     return previous
   end
 
   local function store(layout)
     layouts[id], sources[id] = layout, markdown_tables.source_record(view.buffer, line1, line2)
+    if bound_cache and bucket.order then
+      local order = bucket.order
+      if order[#order] ~= id then
+        order[#order + 1] = id
+        while #order > TABLE_LAYOUT_LARGE_BUFFER_LIMIT do
+          local evicted = table.remove(order, 1)
+          if evicted ~= id then layouts[evicted], sources[evicted] = nil, nil end
+        end
+      end
+    end
     return layout or nil
   end
 
@@ -793,9 +829,12 @@ function table_presentation.layout(view, table_node, instance)
       local base = inline_base(view, line == line1)
       presentations[line] = {}
       for column, cell in ipairs(row.cells) do
-        presentations[line][column] = image_cell_presentation(
-          view, row.text, line, cell.content_col1, cell.content_col2, line == line1
-        ) or false
+        -- Markdown images (`![...]`) and Obsidian embeds (`![[...]]`) always
+        -- start with `!`. Skip the semantic link lookup on ordinary cells.
+        presentations[line][column] = row.text:byte(cell.content_col1) == 33
+          and image_cell_presentation(
+            view, row.text, line, cell.content_col1, cell.content_col2, line == line1
+          ) or false
       end
       local runs = row_inline_runs(view, row.text, line, "none", base, presentations[line])
       -- Every marker revealed is the widest presentation an active cell can
@@ -822,16 +861,25 @@ function table_presentation.layout(view, table_node, instance)
           -- Revealing elided source or a link destination can add lines.
           selection_stable_layout = false
         else
-          active_presentations[line][column] = rich_presentation(
+          local active = rich_presentation(
             revealed_runs, text, source_col1, source_col2, base
           ) or code_ticks and revealed_code_presentation(
             view, text, source_col1, source_col2, code_ticks, base
-          ) or {
-            text = text,
-            source_col1 = source_col1,
-            source_col2 = source_col2,
-            font = base.base_font,
-          }
+          )
+          -- When the cell has no inline formatting or code span, its active
+          -- presentation matches `presentation` identically; avoid duplicating
+          -- width and wrap measurements.
+          if not active and (presentation.runs or presentation.font ~= base.base_font
+            or presentation.text ~= text or presentation.literal_breaks)
+          then
+            active = {
+              text = text,
+              source_col1 = source_col1,
+              source_col2 = source_col2,
+              font = base.base_font,
+            }
+          end
+          active_presentations[line][column] = active
         end
         widths[column] = math.max(
           widths[column], presentation_natural_width(presentation) + pad * 2
@@ -1538,6 +1586,30 @@ local function append_table_scrollbar(view, fragments, spec)
     },
   }
   return band
+end
+
+---Compute only the vertical geometry of a table row for offscreen metric
+---measurement, skipping interactive handle, border, cell and scrollbar tables.
+function table_presentation.row_metrics(view, table_node, line, instance)
+  local layout = table_presentation.layout(view, table_node, instance)
+  if not layout or not layout.rows[line] then return nil end
+  if line == layout.delimiter_line then
+    return layout, math.max(1, math.floor(SCALE)), nil
+  end
+  local header = line == layout.line1
+  local row_height = layout.row_heights[line] or live_fonts.body_line_height(view)
+  local first_row_content_y_offset = (header and layout.handle_size > 0)
+    and layout.handle_size or nil
+  local last = line == layout.line2
+  if last and layout.handle_size > 0 then
+    row_height = row_height + layout.handle_size
+  end
+  if last and layout.scroll_max > 0 then
+    local thickness = math.max(4, math.floor(SCALE * 6 + 0.5))
+    local gap = math.max(3, math.floor(SCALE * 5 + 0.5))
+    row_height = row_height + gap * 2 + thickness
+  end
+  return layout, row_height, first_row_content_y_offset
 end
 
 ---Return a table row's fragments, its table layout, caret position rows and

@@ -141,21 +141,23 @@ local function source_index(buffer)
   local rows_by_text = {}
   for line = 1, line_count do
     local source = buffer.lines[line] or ""
-    local entry = rows_by_text[source]
-    if entry == nil then
-      if previous_by_text then entry = previous_by_text[source] end
+    if source:find("|", 1, true) then
+      local entry = rows_by_text[source]
       if entry == nil then
-        local row = source:find("|", 1, true) and source_row(line_text(buffer, line))
-        -- Keep the index compact. Full cell bounds are only needed by the
-        -- presentation parser and by the uncommon empty-row extension path.
-        entry = row and {
-          columns = row.columns,
-          delimiter = delimiter_row(row),
-        } or false
+        if previous_by_text then entry = previous_by_text[source] end
+        if entry == nil then
+          local row = source_row(line_text(buffer, line))
+          -- Keep the index compact. Full cell bounds are only needed by the
+          -- presentation parser and by the uncommon empty-row extension path.
+          entry = row and {
+            columns = row.columns,
+            delimiter = delimiter_row(row),
+          } or false
+        end
+        rows_by_text[source] = entry
       end
-      rows_by_text[source] = entry
+      if entry then rows[line] = entry end
     end
-    if entry then rows[line] = entry end
   end
 
   local by_line = {}

@@ -2119,6 +2119,15 @@ end
 ---selection state whose spans show syntax.
 ---Return nil while the row has no semantic nodes to present.
 table_presentation.inline_pieces = function(view, line_text, line, reveal, base, cells)
+  local mask = live._line_mask(view, line)
+  if mask
+    and live._band(mask, live._LM.FORMATTING + live._LM.LINK + live._LM.TAG
+      + live._LM.FOOTNOTE + live._LM.MATH) == 0
+    and not view.markdown_path_links
+    and not line_text:find("[", 1, true)
+  then
+    return nil
+  end
   if not semantic_line(view, line) then return nil end
   local reveal_units
   if reveal == "all" then
@@ -2132,6 +2141,9 @@ table_presentation.inline_pieces = function(view, line_text, line, reveal, base,
     base_font = base.base_font, base_bold = base.base_bold,
     base_italic_font = base.base_italic_font, color = base.color,
   }
+  local formatting = semantic_formatting_fragments(view, line_text, line, reveal_units, opts)
+  local link_spans = semantic_link_spans(view, line_text, line)
+  if #formatting == 0 and #link_spans == 0 then return nil end
   local pieces, col = {}, 1
   local function plain(col1, col2)
     if col2 <= col1 then return end
@@ -2140,14 +2152,13 @@ table_presentation.inline_pieces = function(view, line_text, line, reveal, base,
       font = base.base_font, color = base.color, plain = true,
     }
   end
-  local formatting = semantic_formatting_fragments(view, line_text, line, reveal_units, opts)
   for _, fragment in ipairs(formatting) do
     plain(col, fragment.source_col1)
     pieces[#pieces + 1] = fragment
     col = math.max(col, fragment.source_col2)
   end
   plain(col, #line_text + 1)
-  for _, span in ipairs(semantic_link_spans(view, line_text, line)) do
+  for _, span in ipairs(link_spans) do
     local inserted
     local link = span.link
     local image = link and (link.kind == "image" or link.kind == "embed") and is_image_target(link.path)
@@ -2558,20 +2569,28 @@ function callout_runtime.expand_folds_for_selection(view, state, reason)
 end
 
 local function table_for_line(view, line)
-  local nodes, semantic_generation = semantic_line(view, line)
-  local cache_key = table.concat({
-    tostring(view.buffer.text_revision or 0),
-    tostring(semantic_generation or 0),
-    tostring(view.__line_render_invalidation_generation or 0),
-  }, ":")
+  local instance = render_semantic_model(view, line)
+  local semantic_generation = instance and instance.generation or 0
+  local revision = view.buffer.text_revision or 0
+  local inv_gen = view.__line_render_invalidation_generation or 0
+  local last = view.__markdown_live_last_table
+  if last and last.revision == revision and last.generation == semantic_generation
+    and last.inv_gen == inv_gen
+    and line >= last.line1 and line <= last.line2
+  then
+    return last.node
+  end
   local cache = view.__markdown_live_table_line_cache
-  if not cache or cache.key ~= cache_key then
-    cache = { key = cache_key, lines = {} }
+  if not cache or cache.revision ~= revision or cache.generation ~= semantic_generation
+    or cache.inv_gen ~= inv_gen
+  then
+    cache = { revision = revision, generation = semantic_generation, inv_gen = inv_gen, lines = {} }
     view.__markdown_live_table_line_cache = cache
   end
   local cached = cache.lines[line]
   if cached ~= nil then return cached ~= false and cached or nil end
 
+  local nodes = semantic_line(view, line)
   local table_node
   for _, node in ipairs(nodes or {}) do
     if node.type == "table" then
@@ -2585,6 +2604,17 @@ local function table_for_line(view, line)
   end
   table_node = markdown_tables.extend_semantic_table(view, line, table_node)
   cache.lines[line] = table_node or false
+  if table_node then
+    local line2 = table_node.source.line2
+    if table_node.source.col2 == 1 and line2 > table_node.source.line1 then line2 = line2 - 1 end
+    local s_line1, s_line2 = markdown_tables.source_bounds(view, table_node.source.line1)
+    if s_line1 == table_node.source.line1 and s_line2 == line2 then
+      view.__markdown_live_last_table = {
+        revision = revision, generation = semantic_generation, inv_gen = inv_gen,
+        line1 = s_line1, line2 = s_line2, node = table_node,
+      }
+    end
+  end
   return table_node
 end
 
@@ -4499,6 +4529,39 @@ end
 
 interactive_table_render_line = function(view, table_node, line, allow_pending)
   local text = source_line_text(view, line)
+  if view.__async_wrap_background_pass and not allow_pending
+    and #view.buffer.lines > 2500
+  then
+    local selection_state = current_selection_state(view)
+    local selections = selection_state and selection_state.selections or {}
+    local line_selected = false
+    for i = 1, #selections, 4 do
+      local l1, l2 = selections[i], selections[i + 2] or selections[i]
+      if l1 and line >= math.min(l1, l2) and line <= math.max(l1, l2) then
+        line_selected = true
+        break
+      end
+    end
+    if not line_selected then
+      local instance = render_semantic_model(view, table_node.source.line1)
+      if instance then
+        local layout, metric_height, first_row_content_y_offset =
+          table_presentation.row_metrics(view, table_node, line, instance)
+        if layout then
+          return {
+            source_text = text,
+            fragments = {},
+            disable_wrapping = true,
+            table_row = true,
+            table_row_height = metric_height,
+            layout_height = metric_height,
+            first_row_content_y_offset = first_row_content_y_offset,
+            markdown_table_node = table_node,
+          }
+        end
+      end
+    end
+  end
   local fragments, layout, position_rows, interactive_row_height, frame =
     table_row_fragments(view, table_node, line, allow_pending)
   if not (fragments and layout) then return nil end
@@ -5818,12 +5881,25 @@ footnotes.presents_formatting = function(view)
 end
 
 local function fenced_code_for_line(view, line)
+  local instance = render_semantic_model(view, line)
+  local gen = instance and instance.generation or 0
+  local rev = view.buffer.text_revision or 0
+  local last = view.__markdown_live_last_fenced
+  if last and last.generation == gen and last.revision == rev
+    and line >= last.line1 and line <= last.line2
+  then
+    return last.node
+  end
   for _, node in ipairs(semantic_line(view, line) or {}) do
     if node.type == "code_fenced" then
       local line2 = node.source.line2
       if node.source.col2 == 1 and line2 > node.source.line1 then line2 = line2 - 1 end
       if line >= node.source.line1 and line <= line2 then
         node.effective_line2 = line2
+        view.__markdown_live_last_fenced = {
+          generation = gen, revision = rev,
+          line1 = node.source.line1, line2 = line2, node = node,
+        }
         return node
       end
     end
@@ -6732,7 +6808,23 @@ function provider:on_text_transaction(view, transaction, line1, line2)
     true
 end
 
-local function heading_content_fragments(view, text, heading, font, reveal_units)
+local function heading_content_fragments(view, text, heading, font, reveal_units, mask)
+  if mask == live._LM.HEADING and not view.markdown_path_links
+    and not text:find("[", 1, true)
+  then
+    if heading.content_col1 < heading.content_col2 then
+      return {
+        {
+          source_col1 = heading.content_col1,
+          source_col2 = heading.content_col2,
+          text = heading.text,
+          font = font,
+          color = style.text,
+        },
+      }
+    end
+    return {}
+  end
   local fragments, occupied = {}, {}
   local italic_font = live_fonts.heading_italic(view, heading.level)
   for _, fragment in ipairs(semantic_link_fragments(view, text, heading.line, reveal_units, {
@@ -6775,7 +6867,7 @@ local function heading_content_fragments(view, text, heading, font, reveal_units
   return normalized
 end
 
-local function heading_fragments(view, text, heading, font, reveal_units, revealed)
+local function heading_fragments(view, text, heading, font, reveal_units, revealed, mask)
   revealed = revealed or heading.text == ""
   local fragments = {}
   local function marker(col1, col2)
@@ -6793,14 +6885,14 @@ local function heading_fragments(view, text, heading, font, reveal_units, reveal
   if heading.content_col1 > 1 then
     fragments[#fragments + 1] = marker(1, heading.content_col1)
   end
-  for _, fragment in ipairs(heading_content_fragments(view, text, heading, font, reveal_units)) do fragments[#fragments + 1] = fragment end
+  for _, fragment in ipairs(heading_content_fragments(view, text, heading, font, reveal_units, mask)) do fragments[#fragments + 1] = fragment end
   if heading.content_col2 < #text + 1 then
     fragments[#fragments + 1] = marker(heading.content_col2, #text + 1)
   end
   return fragments
 end
 
-heading_render_line = function(view, text, heading, reveal_units)
+heading_render_line = function(view, text, heading, reveal_units, mask)
   local font = live_fonts.heading(view, heading.level)
   local text_row_height = math.max(
     live_fonts.body_line_height(view),
@@ -6818,7 +6910,7 @@ heading_render_line = function(view, text, heading, reveal_units)
     caret_height = text_row_height,
     semantic_id = heading.semantic_id,
     semantic_generation = heading.semantic_generation,
-    fragments = heading_fragments(view, text, heading, font, reveal_units, heading_revealed),
+    fragments = heading_fragments(view, text, heading, font, reveal_units, heading_revealed, mask),
   })
 end
 
@@ -7233,11 +7325,12 @@ local function build_render_line(view, line, _context)
         fragments[#fragments + 1] =
           live._markdown_code_copy_button_fragment(view, fenced)
       end
+      local fenced_model = render_semantic_model(view, line)
       return {
         source_text = text,
         metric_height = view:get_line_height(),
         markdown_code_block = true,
-        semantic_generation = select(2, semantic_line(view, line)),
+        semantic_generation = fenced_model and fenced_model.generation or nil,
         fragments = fragments,
       }
     end
@@ -7256,6 +7349,13 @@ local function build_render_line(view, line, _context)
 
   local reveal_units = reveal_units_for_line(view, line)
   if not mask or band(mask, LM.HEADING) ~= 0 then
+    if mask == LM.HEADING and #reveal_units == 0
+      and view.__async_wrap_background_pass and #view.buffer.lines > 2500
+      and not view.markdown_path_links and not text:find("[", 1, true)
+    then
+      local atx = heading_for_line(text, line)
+      if atx then return heading_render_line(view, text, atx, reveal_units, mask) end
+    end
     local setext_marker = semantic_setext_marker_for_line(view, text, line)
     if setext_marker then
       if reveal_unit_matches(reveal_units, setext_marker.id, 1, #text + 1) then
@@ -7268,7 +7368,7 @@ local function build_render_line(view, line, _context)
       })
     end
     local heading = semantic_heading_for_line(view, text, line)
-    if heading then return heading_render_line(view, text, heading, reveal_units) end
+    if heading then return heading_render_line(view, text, heading, reveal_units, mask) end
   end
 
   local interactive_table = config.markdown_live_interactive_tables == true
@@ -7668,6 +7768,8 @@ local function invalidate_semantic_publication(view, instance, reason)
   perf_frame_add("markdown_live_semantic_publications", 1)
   local previous_table_cache = view.__markdown_live_table_layout_cache
   view.__markdown_live_semantic_line_cache = nil
+  view.__markdown_live_last_fenced = nil
+  view.__markdown_live_last_table = nil
   view.__markdown_live_reference_prepare_pending = nil
   local input_started = system.get_time()
   local pending_line = owner and owner.semantic_pending_line
