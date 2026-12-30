@@ -146,6 +146,7 @@ function Scene:new(mode)
     {["branch:C:/Projects/anvil-editor:/older"] = false,
       ["branch:C:/Projects/anvil-editor:fix/pi-revival-reattach"] = mode == "wide",
       ["tab_group:C:/Projects/anvil-editor:old"] = true, ["snoozed:C:/Projects/anvil-editor:work"] = false,
+      ["snoozed:C:/Projects/anvil-editor"] = mode ~= "wide",
       ["project:D:/Work/Israel Mallo Mart\u{00ED}nez - ManualSistemas"] = true, ["project:C:/Projects/docs-site"] = true},
     {},
     {c = os.time() + 3 * 60 * 60, ["snoozed-1"] = os.time() + 5 * 60 * 60, ["snoozed-2"] = os.time() + 5 * 60 * 60}, {deepseek = {from = os.time() - 3 * DAY - 25 * MINUTE, to = os.time() - 25 * MINUTE}},

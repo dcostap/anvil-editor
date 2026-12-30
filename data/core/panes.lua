@@ -16,9 +16,9 @@ local M = {
   unrestored = {},
   -- The Tab Groups of this Project, in Sidebar order. See `core.tab_groups`.
   tab_groups = {},
-  -- The branch of each agent that works outside the Project's folder, by its Terminal Session ID. The Workspace keeps
-  -- it, so an agent that has not started again stays in its place.
-  branches = {},
+  -- The checkouts that the Project's Tabs can work in, each with its `path` and its `branch`, which the Project's own
+  -- checkout does not have. Nil while the Project's repository is not known.
+  trees = nil,
 }
 
 core.panes = M
@@ -246,33 +246,78 @@ local function tab_blocks()
   return blocks
 end
 
----The branch that a Pane's agent works on, or nil on the main branch and for other Views. All Panes give nil while the
----Project's repository is not known.
+-- The file or folder that a View shows or works in.
+local function view_path(view)
+  if view.reported_local_directory then return view:reported_local_directory() end
+  local path = view.root_dir or view.buffer and view.buffer.abs_filename or view.path
+    or type(view.project) == "table" and view.project.path
+  return type(path) == "string" and path or nil
+end
+
+---The checkout that contains what a Pane shows, from `trees`, or nil.
+function M.tree(pane)
+  if not M.trees then return nil end
+  local path = pane.current_view and view_path(pane.current_view)
+  if pane.tree_path ~= path or pane.trees ~= M.trees then
+    local best
+    for _, tree in ipairs(path and M.trees or {}) do
+      -- A worktree can be inside another checkout.
+      if (not best or #tree.path > #best.path)
+          and (common.path_equals(path, tree.path) or common.path_belongs_to(path, tree.path)) then best = tree end
+    end
+    pane.tree_path, pane.trees, pane.tree = path, M.trees, best
+  end
+  return pane.tree
+end
+
+---The branch of a Pane, or nil for the Project's own checkout and for a View without a known folder.
 function M.branch(pane)
-  local view = pane.current_view
-  return M.by_branch and view and view.terminal_view and M.branches[view.session_id] or nil
+  local tree = M.tree(pane)
+  return tree and tree.branch
 end
 
--- The branch of a block outside Tab Groups. A split goes with its first Pane.
+-- The Pane that places a block outside Tab Groups. A split goes with its first Pane.
+local function first_pane(group) return layout.leaves(group.root)[1] end
+
 local function block_branch(block)
-  return not block.tab_group and M.branch(layout.leaves(block.groups[1].root)[1]) or nil
+  return not block.tab_group and M.branch(first_pane(block.groups[1])) or nil
 end
 
--- With a known repository, the blocks of the main branch come first, then those of each other branch, then the Tab
--- Groups. Its first block gives a branch its place.
+-- With a known repository, the blocks of the Project's own checkout come first, then those of each other branch, then
+-- the Tab Groups. The first block that already was in a branch gives it its place. New ones go before that block, and
+-- a new branch goes before the others.
 local function sort_by_branch(blocks)
-  if not M.by_branch then return blocks end
-  local main, tab_groups, order, members = {}, {}, {}, {}
+  if not M.trees then return blocks end
+  local main, tab_groups, order, settled, new = {}, {}, {}, {}, {}
+  local added = 0
+  for _, block in ipairs(blocks) do
+    if block.tab_group then tab_groups[#tab_groups + 1] = block
+    else
+      local pane, branch = first_pane(block.groups[1]), block_branch(block)
+      local moved = pane.sorted_branch ~= branch
+      pane.sorted_branch = branch
+      if not branch then main[#main + 1] = block
+      else
+        settled[branch], new[branch] = settled[branch] or {}, new[branch] or {}
+        local list = moved and new[branch] or settled[branch]
+        list[#list + 1] = block
+        if not moved and #list == 1 then order[#order + 1] = branch end
+      end
+    end
+  end
   for _, block in ipairs(blocks) do
     local branch = block_branch(block)
-    local list = block.tab_group and tab_groups or main
-    if branch then
-      if not members[branch] then members[branch], order[#order + 1] = {}, branch end
-      list = members[branch]
+    if branch and #settled[branch] == 0 and not new[branch].placed then
+      added = added + 1
+      new[branch].placed = true
+      table.insert(order, added, branch)
     end
-    list[#list + 1] = block
   end
-  for _, branch in ipairs(order) do for _, block in ipairs(members[branch]) do main[#main + 1] = block end end
+  for _, branch in ipairs(order) do
+    for _, list in ipairs {new[branch], settled[branch]} do
+      for _, block in ipairs(list) do main[#main + 1] = block end
+    end
+  end
   for _, block in ipairs(tab_groups) do main[#main + 1] = block end
   return main
 end
@@ -832,37 +877,23 @@ function M.move_tab_group(id, anchor, side)
   return true
 end
 
----Sets the branch of each agent in `known`, by its Terminal Session ID, or false for the main branch. An agent that is
----not in `known` keeps its branch. An agent that moved to a branch with other Tabs goes before them. Nil means that the
----Project has no known repository.
-function M.set_branches(known)
-  if not known then M.by_branch = nil; return end
-  local changed, moved = not M.by_branch, {}
-  M.by_branch = true
-  for session, branch in pairs(known) do
-    if M.branches[session] ~= (branch or nil) then
-      M.branches[session], moved[session], changed = branch or nil, true, true
+---Sorts the Tabs again when one works in another branch than before.
+function M.sort_branches()
+  if not M.trees then return end
+  for _, group in ipairs(M.groups) do
+    if not group.tab_group then
+      local pane = first_pane(group)
+      if pane.sorted_branch ~= M.branch(pane) then return after_mutation("changed branches") end
     end
   end
-  if not changed then return end
-  local blocks, waiting, waits = {}, {}, {}
-  for _, block in ipairs(tab_blocks()) do
-    local first = block.groups[1] and layout.leaves(block.groups[1].root)[1]
-    if block_branch(block) and moved[first.current_view.session_id] then waiting[#waiting + 1], waits[block] = block, true
-    else blocks[#blocks + 1] = block end
-  end
-  -- A branch without other Tabs comes first.
-  local start = 1
-  for _, block in ipairs(waiting) do
-    local place
-    for index = start, #blocks do
-      if not waits[blocks[index]] and block_branch(blocks[index]) == block_branch(block) then place = index; break end
-    end
-    if place then table.insert(blocks, place, block)
-    else table.insert(blocks, start, block); start = start + 1 end
-  end
-  arrange_tabs(blocks)
-  after_mutation("changed branches")
+end
+
+---Sets the checkouts of the Project, or nil without a known repository.
+function M.set_trees(trees)
+  local first = trees and not M.trees
+  M.trees = trees
+  -- A Tab Group moves after the branches also when no Tab has one.
+  if first then after_mutation("found branches") else M.sort_branches() end
 end
 
 ---Moves all Tabs of the branch of `target` before or after those of the branch of `anchor`. The main branch stays first.
@@ -2348,13 +2379,6 @@ function M.save_workspace_state(save_view)
     end
   end
   if #M.tab_groups > 0 then state.tab_groups = copy_saved_data(M.tab_groups) end
-  for _, record in ipairs(state.panes) do
-    local session = type(record.view) == "table" and type(record.view.state) == "table" and record.view.state.session_id
-    if session and M.branches[session] then
-      state.branches = state.branches or {}
-      state.branches[session] = M.branches[session]
-    end
-  end
   if M.visible_group_value and saved_groups[M.visible_group_value] then
     state.visible_group_id = M.visible_group_value.id
   end
@@ -2525,9 +2549,6 @@ function M.restore_workspace_state(state, load_view, omit_current)
     if tab_group then M.tab_groups[#M.tab_groups + 1] = tab_group
     else quiet("Workspace: Tab Group did not restore: %s", tostring(reason)) end
   end
-  for session, branch in pairs(type(state.branches) == "table" and state.branches or {}) do
-    if type(session) == "string" and type(branch) == "string" then M.branches[session] = branch end
-  end
   for _, record in ipairs(state.groups) do
     if type(record) == "table" and type(record.id) == "string" and not group_ids[record.id] then
       local pruned = prune_restored_layout(record.layout, restored, attached)
@@ -2625,7 +2646,7 @@ function M.reset_for_tests()
   M.next_pane_id = 0
   M.next_group_id = 0
   M.unrestored = {}
-  M.tab_groups, arranged, M.branches, M.by_branch = {}, {}, {}, nil
+  M.tab_groups, arranged, M.trees = {}, {}, nil
 end
 
 function M.validate()

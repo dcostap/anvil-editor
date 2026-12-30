@@ -5,6 +5,7 @@ local common = require "core.common"
 local worker_pool = require "core.worker_pool"
 local backend = require "plugins.git.backend"
 local unmerged = require "plugins.git.unmerged"
+local sidebar_git = require "core.sidebar_git"
 local M = {}
 
 -- A worktree that no Pi uses rarely changes. Its files are read again only after this time.
@@ -130,8 +131,8 @@ local function list_worktrees(folder, done)
 end
 
 -- Names the repository of each Pi in `sessions` that works outside the Project's repository, and its branch when
--- that is not the main branch. A Pi outside every repository gets no name.
-local function read_places(sessions, places, done)
+-- that is not the main branch, and adds its checkout. A Pi outside every repository gets no name.
+local function read_places(sessions, result, done)
   local paths, seen = {}, {}
   for _, path in pairs(sessions) do
     if not seen[path] then seen[path], paths[#paths + 1] = true, path end
@@ -143,18 +144,25 @@ local function read_places(sessions, places, done)
         local branch = tree.branch or tree ~= trees[1] and folder_name(tree.path) or nil
         if branch == "main" or branch == "master" then branch = nil end
         local place = {repo = label(folder_name(trees[1].path)), branch = branch and label(branch)}
-        for id, other in pairs(sessions) do if other == path then places[id] = place end end
+        for id, other in pairs(sessions) do if other == path then result.sessions[id] = place end end
+        local name = sidebar_git.place_name(place)
+        if not result.checkouts[name] then
+          result.checkouts[name] = {path = tree.path}
+          result.trees[#result.trees + 1] = {path = tree.path, branch = name}
+        end
       end
       next_path()
     end)
   end, done)
 end
 
----Reads the repository of the Project `folder`. `sessions` has the directory of each Pi, by its Terminal Session ID.
----`done` gets the `root` checkout, the `branches` of the other worktrees with work or a Pi, newest first and `old`
----ones last, and in `sessions` the `branch` of each Pi in another worktree, or the `repo` of a Pi in another repository.
+---Reads the repository of the Project `folder`. `sessions` has the directory of each Pi, by its Terminal Session ID,
+---and `used` lists other folders that Tabs show.
+---`done` gets the `root` checkout, the `branches` of the other worktrees with work or a Tab, newest first and `old`
+---ones last, in `sessions` the `branch` of each Pi in another worktree, or the `repo` of a Pi in another repository.
+---`trees` lists all these checkouts for `panes.set_trees`, and `checkouts` has their details by branch, or "/main".
 ---Without a repository there is no `root`, and without anything to show `done` gets nil.
-function M.load(folder, sessions, done)
+function M.load(folder, sessions, used, done)
   local state = states[folder] or {ahead = {}, times = {}, changes = {}, checked = -math.huge}
   states[folder] = state
   list_worktrees(folder, function(trees, err)
@@ -163,7 +171,11 @@ function M.load(folder, sessions, done)
     for _, tree in ipairs(trees) do
       tree.name = label(tree.branch or tree == root and tree.head:sub(1, 8) or folder_name(tree.path))
     end
-    local result, open, elsewhere = {branches = {}, sessions = {}}, {}, {}
+    local result, open, elsewhere = {branches = {}, sessions = {}, trees = {}, checkouts = {}}, {}, {}
+    for _, path in ipairs(used) do
+      local tree = checkout(trees, path)
+      if tree then open[tree] = true end
+    end
     if root then open[root] = true end
     for id, path in pairs(sessions) do
       local tree = checkout(trees, path)
@@ -178,9 +190,13 @@ function M.load(folder, sessions, done)
       return {branch = tree.name, time = state.times[tree.head], added = changes.added, removed = changes.removed,
         files = changes.files, unknown = changes.unknown}
     end
+    local main_name
     local function finish()
       result.root = describe(root)
       for _, tree in ipairs(trees) do
+        result.trees[#result.trees + 1] = {path = tree.path, branch = tree ~= root and tree.name or nil}
+        result.checkouts[tree == root and "/main" or tree.name] = {path = tree.path, name = tree.name, head = tree.head,
+          ahead = tree ~= root and tree.ahead or 0, main = main_name}
         local changes = state.changes[tree.path]
         if tree ~= root and (open[tree] or tree.ahead > 0 or changes.added or changes.files or changes.unknown) then
           local item = describe(tree)
@@ -196,12 +212,14 @@ function M.load(folder, sessions, done)
       end)
       done(result)
     end
-    read_places(elsewhere, result.sessions, function()
+    read_places(elsewhere, result, function()
       if not root then
         return done(next(result.sessions) and result or nil, err and err.message or "Project checkout not found")
       end
-      git(folder, {"for-each-ref", "--format=%(objectname)", "refs/heads/main", "refs/heads/master"}, function(refs)
-        read_ahead(folder, refs and refs:match("%x+") or root.head, trees, state, function()
+      git(folder, {"for-each-ref", "--format=%(objectname) %(refname:lstrip=2)", "refs/heads/main", "refs/heads/master"}, function(refs)
+        local main
+        main, main_name = (refs or ""):match("(%x+) ([^\r\n]+)")
+        read_ahead(folder, main or root.head, trees, state, function()
           read_times(folder, trees, state, function()
             local known = {}
             each(trees, function(tree, next_tree)

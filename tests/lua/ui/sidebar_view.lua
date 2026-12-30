@@ -3372,11 +3372,11 @@ test.describe("Sidebar Git information", function()
 
   test.it("nests the old branches in a group of their own", function()
     local view, actions = sidebar(460)
-    -- A branch without Tabs has nothing to fold.
+    -- A branch without Tabs has nothing to fold. It opens its work.
     view:on_mouse_moved(200, branch_y(view, "icons"))
-    test.equal(view:pointer_cursor(), "arrow")
+    test.equal(view:pointer_cursor(), "hand")
     click(view, 200, branch_y(view, "icons"))
-    test.same(actions, {})
+    test.same(actions, {{"request", "select", "C:/Shop", {action="perform", command="git:open_checkout_diff", branch="icons"}}})
     test.is_nil(find_text(drawn_texts(view, 460, 900), "first-try"))
     view:on_mouse_moved(200, branch_y(view, "Older"))
     test.equal(view:pointer_cursor(), "hand")
@@ -3407,7 +3407,7 @@ test.describe("Sidebar Git information", function()
     test.equal(listed(view), "master >pane-1 side >pane-2 fix/ledger-totals icons Older")
   end)
 
-  test.it("folds and leaves the groups with the keyboard and skips a branch without Tabs", function()
+  test.it("folds and leaves the groups with the keyboard and stops on each branch", function()
     local view = sidebar(460)
     local function at() local row = view:get_cursor(); return row.line and row.line.label or row.tab and row.tab.id or row.kind end
     local function press(...) for _, key in ipairs {...} do view:on_key_pressed(key) end; return at() end
@@ -3419,9 +3419,90 @@ test.describe("Sidebar Git information", function()
     test.equal(listed(view), "master side >pane-2 fix/ledger-totals icons Older")
     test.equal(press("left"), "project")
     test.equal(press("down", "right", "right"), "pane-1")
-    test.equal(press("down", "down", "down"), "Older")
+    test.equal(press("down", "down", "down"), "fix/ledger-totals")
+    test.equal(press("left"), "project")
+    test.equal(press("home", "down", "down", "down", "down", "down", "down", "down"), "Older")
     test.equal(press("return"), "Older")
+    test.equal(press("down", "down"), "second-try")
+    test.equal(press("left"), "Older")
     test.equal(listed(view), "master >pane-1 side >pane-2 fix/ledger-totals icons Older >first-try >second-try")
+  end)
+
+  test.it("takes a drag of each row over the whole list", function()
+    local function build()
+      local open = {["branch:C:/Shop:/older"] = false, ["snoozed:C:/Shop"] = false, ["snoozed:C:/Shop:work"] = false}
+      return sidebar(460, nil, open, function(panes)
+        panes[1].group, panes[2].group = 1, 1
+        panes[#panes + 1] = {id="pane-3",group=2,name="split.lua",branch="side"}
+        panes[#panes + 1] = {id="pane-4",group=3,name="old.lua",branch="first-try"}
+        panes[#panes + 1] = {id="pane-5",group=4,name="grouped.lua",tab_group="work"}
+        panes[#panes + 1] = {id="pane-6",group=5,name="hidden.lua",tab_group="work",snoozed=true}
+        panes[#panes + 1] = {id="pane-7",group=6,name="later.lua",snoozed=true}
+        panes.tab_groups = {{id="work",name="work"},{id="none",name="none"}}
+      end)
+    end
+    local rows = {}
+    for index, row in ipairs(build().rows) do rows[index] = row.id_key end
+    test.ok(listed(build()):find("Older >second-try", 1, true), listed(build()))
+    test.ok(listed(build()):find("pane-7", 1, true), listed(build()))
+    for _, key in ipairs(rows) do
+      local view = build()
+      local row, index = view:row_by_key(key)
+      local x, start = 200, view:row_y(index) + row.h / 2
+      view:on_mouse_pressed("left", x, start)
+      for y = 0, 900, 3 do view:on_mouse_moved(x, y) end
+      view:on_mouse_released("left", -10, -10)
+    end
+    -- A drop from another application.
+    local view = build()
+    for y = 0, 900, 3 do view:drop_target_at(200, y) end
+    -- Old branches take a Tab to its own branch.
+    local target = test.not_nil(view:drop_target_at(200, branch_y(view, "Older"), (view:row_by_key("tab:C:/Shop:pane-5"))))
+    test.equal(target.place.mode, "group")
+  end)
+
+  test.it("shows the Snoozed Tabs as a group like the others", function()
+    local view = sidebar(460, nil, nil, function(panes)
+      panes[#panes + 1] = {id="pane-9",group=9,name="later.md",snoozed=true}
+    end)
+    test.equal(listed(view), "master >pane-1 side >pane-2 fix/ledger-totals icons Older Snoozed")
+    local texts = drawn_texts(view, 460, 900)
+    local older, snoozed = one(texts, "Older"), one(texts, "Snoozed")
+    test.equal(snoozed.x, older.x)
+    test.ok(math.abs(snoozed.y - older.y - (older.y - one(texts, "icons").y)) < 1, "Snoozed is apart from the groups")
+    click(view, 200, branch_y(view, "Snoozed"))
+    test.equal(listed(view), "master >pane-1 side >pane-2 fix/ledger-totals icons Older Snoozed >pane-9")
+    view:on_focus(true)
+    while view:get_cursor().tab == nil or view:get_cursor().tab.id ~= "pane-9" do view:on_key_pressed("down") end
+    view:on_key_pressed("left")
+    test.equal(view:get_cursor().label, "Snoozed")
+  end)
+
+  test.it("offers the Project's folder commands on each branch", function()
+    local view, actions = sidebar(460)
+    local function menu(name)
+      view:on_mouse_pressed("right", 60, branch_y(view, name))
+      local action = actions[#actions]
+      return action and action[1] == "menu" and action[2] or nil
+    end
+    test.equal(menu_labels(menu("side")),
+      "New Terminal|New Pi|New File Tree|Unload All Terminals|-|Open Diff|-|Copy Path|Show in File Explorer")
+    test.equal(menu_labels(menu("icons")), "New Terminal|New Pi|New File Tree|-|Open Diff|-|Copy Path|Show in File Explorer")
+    test.equal(menu_labels(menu("master")),
+      "New Terminal|New Pi|New Empty Text Editor|New File Tree|-|Local Changes|-|Copy Path|Show in File Explorer")
+    choose(menu("side"), "New Pi")
+    test.same(actions[#actions], {"request", "select", "C:/Shop", {action="perform", command="terminal:open_pi", branch="side"}})
+    choose(menu("side"), "Unload All Terminals")
+    test.same(actions[#actions], {"request", "direct", "C:/Shop", {action="unload_terminals", branch="side"}})
+    choose(menu("icons"), "Copy Path")
+    test.same(actions[#actions], {"request", "direct", "C:/Shop", {action="perform", command="git:copy_checkout_path", branch="icons"}})
+    choose(menu("master"), "Local Changes")
+    test.same(actions[#actions],
+      {"request", "select", "C:/Shop", {action="perform", command="git:open_checkout_diff", branch="/main"}})
+    -- The group of old branches has no folder.
+    local before = #actions
+    view:on_mouse_pressed("right", 60, branch_y(view, "Older"))
+    test.equal(#actions, before)
   end)
 
   test.it("stays inside a narrow Sidebar", function()

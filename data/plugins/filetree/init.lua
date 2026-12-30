@@ -3948,7 +3948,7 @@ end
 command.add(nil, {
   ["filetree:open_at_project_root"] = command.palette(function()
     local context, pane, source_view = command_context()
-    return open_root_in_context(nil, context, pane, source_view) ~= nil
+    return open_root_in_context(context.directory, context, pane, source_view) ~= nil
   end, {
     keywords = { "files", "folders", "view" },
     supports_placement = true,

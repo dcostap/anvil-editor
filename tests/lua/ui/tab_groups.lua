@@ -388,28 +388,69 @@ test.describe("Tabs by branch", function()
     core.root_panel, core.set_active_view, core.active_view = saved.root, saved.focus, saved.active
   end)
 
+  local function trees(...)
+    local list = {{path = "C:/shop"}, {path = "C:/shop/trees/side", branch = "side"}, {path = "C:/shop-fix", branch = "fix"}}
+    for _, tree in ipairs {...} do list[#list + 1] = tree end
+    panes.set_trees(list)
+  end
+  -- A Terminal whose shell or agent works in `folder`.
+  local function terminal(name, folder)
+    return panes.create {factory = function()
+      local view = Tab(name)
+      function view:reported_local_directory() return self.folder end
+      view.folder = folder
+      return view
+    end}
+  end
+
   test.it("keeps the main branch first, then each branch together, then the Tab Groups", function()
-    local e, d, c, b, a = open "e", open "d", open "c", open "b", open "a"
+    local e, d, c = terminal("e", "C:/shop/src"), terminal("d", "C:/shop/trees/side"), terminal("c", "C:/shop-fix/src")
+    local b, a = terminal("b", "C:/elsewhere"), terminal("a", "C:/shop/trees/side/src")
     local work = test.ok(tab_groups.create {name = "work"})
     test.ok(panes.set_tab_group({b}, work.id))
     test.equal(shown(), "[work: b] a c d e")
-    panes.set_branches {a = "side", d = "side", c = "fix", e = false}
+    trees()
     test.equal(shown(), "e a d c [work: b]")
     test.equal(panes.branch(d), "side")
     test.equal(pane_report.build()[2].branch, "side")
     -- A drop anywhere lands in the Tab's own branch.
     request {action = "move", pane = b.id, target = {mode = "group"}}
     test.equal(shown(), "e b a d c [work]")
-    panes.set_branches {b = "fix"}
+    b.current_view.folder = "C:/shop-fix"
+    pane_report.publish()
+    panes.sort_branches()
     test.equal(shown(), "e a d b c [work]", "A moved agent did not go to its branch")
     -- A split stays with its first Pane.
     request {action = "move", pane = c.id, target = {mode = "join", anchor = a.id, side = "after"}}
     test.equal(shown(), "e a+c d b [work]")
+    -- A new Tab goes before the others of its branch, and its branch keeps its place.
+    terminal("f", "C:/shop-fix")
+    test.equal(shown(), "e a+c d f b [work]")
+  end)
+
+  test.it("places files, File Trees and Git Views by their folder", function()
+    local function view(name, fields)
+      return panes.create {factory = function()
+        local opened = View()
+        opened.get_name = function() return name end
+        for key, value in pairs(fields) do opened[key] = value end
+        return opened
+      end}
+    end
+    local file, tree = view("file", {path = "C:/shop-fix/a.lua"}), view("tree", {root_dir = "C:/shop/trees/side"})
+    local log, empty = view("log", {project = {path = "C:/shop-fix"}}), view("empty", {})
+    trees()
+    test.equal(panes.branch(file), "fix")
+    test.equal(panes.branch(tree), "side")
+    test.equal(panes.branch(log), "fix")
+    test.is_nil(panes.branch(empty))
+    test.equal(shown(), "empty log file tree")
   end)
 
   test.it("moves a complete branch, but not before the main branch", function()
-    local d, c, b, a = open "d", open "c", open "b", open "a"
-    panes.set_branches {b = "side", c = "fix", d = "side"}
+    local d, c = terminal("d", "C:/shop/trees/side"), terminal("c", "C:/shop-fix")
+    local b, a = terminal("b", "C:/shop/trees/side"), terminal("a", "C:/shop")
+    trees()
     test.equal(shown(), "a b d c")
     request {action = "branch", pane = c.id, anchor = b.id, side = "before"}
     test.equal(shown(), "a c b d")
@@ -421,35 +462,76 @@ test.describe("Tabs by branch", function()
   end)
 
   test.it("keeps the order when the Project has no known repository", function()
-    open "c"
-    local b = open "b"
-    open "a"
-    panes.set_branches {b = "side"}
+    terminal("c", "C:/shop")
+    local b = terminal("b", "C:/shop-fix")
+    terminal("a", "C:/shop")
+    trees()
     test.equal(shown(), "a c b")
-    panes.set_branches(nil)
+    panes.set_trees(nil)
     panes.focus(b)
     request {action = "move", pane = b.id, target = {mode = "group", anchor = panes.ordered()[1].id, side = "before"}}
     test.equal(shown(), "b a c")
     test.is_nil(pane_report.build()[1].branch)
   end)
 
-  test.it("remembers the branch of an agent that has not started yet", function()
-    open "b"
-    open "a"
-    panes.set_branches {a = "side", b = false}
-    local function save()
-      return panes.save_workspace_state(function(view) return {module = "test", state = {session_id = view.name}} end)
-    end
-    local state = save()
-    test.same(state.branches, {a = "side"})
-    test.ok(panes.restore_workspace_state(state, function(saved) return Tab(saved.state.session_id) end))
-    test.equal(shown(), "b a")
-    -- The Terminal of "a" did not report its folder yet.
-    panes.set_branches {b = false}
-    test.equal(shown(), "b a")
-    test.equal(pane_report.build()[2].branch, "side")
-    panes.set_branches {a = false, b = false}
-    test.is_nil(pane_report.build()[2].branch)
-    test.is_nil(save().branches)
+  test.it("opens a branch's Terminal, Pi and File Tree in its folder, below the branch", function()
+    local folder = USERDIR .. PATHSEP .. "branch-commands"
+    test.ok(common.mkdirp(folder))
+    terminal("a", "C:/shop")
+    pane_report.arrange {root = {}, branches = {}, sessions = {}, trees = {{path = "C:/shop"}, {path = folder, branch = "fix"}},
+      checkouts = {fix = {path = folder, name = "fix"}}}
+    local terminals = require "plugins.terminal"
+    local original, opened = terminals.open, {}
+    terminals.open = function(options) opened[#opened + 1] = options; return true end
+    request {action = "perform", command = "terminal:open_at_project_root", branch = "fix"}
+    request {action = "perform", command = "terminal:open_pi", branch = "fix"}
+    terminals.open = original
+    test.equal(#opened, 2)
+    test.equal(opened[1].cwd, folder)
+    test.is_nil(opened[1].pi)
+    test.equal(opened[2].cwd, folder)
+    test.ok(opened[2].pi)
+    request {action = "perform", command = "filetree:open_at_project_root", branch = "fix"}
+    local tree = panes.ordered()[2]
+    test.ok(common.path_equals(tree.current_view.root_dir, folder))
+    test.equal(panes.branch(tree), "fix")
+    local set_clipboard, copied = system.set_clipboard, nil
+    system.set_clipboard = function(text) copied = text end
+    request {action = "perform", command = "git:copy_checkout_path", branch = "fix"}
+    system.set_clipboard = set_clipboard
+    test.ok(common.path_equals(copied, folder))
+    panes.close(tree, {force = true})
+    test.ok(test.remove_tree(folder))
+  end)
+
+  test.it("runs a branch's commands in its folder and unloads only its Terminals", function()
+    local a, b = terminal("a", "C:/shop"), terminal("b", "C:/shop-fix")
+    terminal("grouped", "C:/shop-fix")
+    local work = test.ok(tab_groups.create {name = "work"})
+    test.ok(panes.set_tab_group({panes.ordered()[1]}, work.id))
+    local checkout = {path = "C:/shop-fix", name = "fix", ahead = 1, head = "1234"}
+    pane_report.arrange {root = {}, branches = {}, sessions = {}, trees = {{path = "C:/shop"}, {path = "C:/shop-fix", branch = "fix"}},
+      checkouts = {["/main"] = {path = "C:/shop"}, fix = checkout}}
+    local seen
+    command.add(nil, {["test:branch"] = function() seen = command.get_invocation_context() end})
+    request {action = "perform", command = "test:branch", branch = "fix"}
+    test.equal(seen.directory, "C:/shop-fix")
+    test.equal(seen.checkout, checkout)
+    test.equal(seen.placement, "new")
+    seen = nil
+    request {action = "perform", command = "test:branch", branch = "gone"}
+    test.is_nil(seen, "A command ran without its branch")
+    command.map["test:branch"] = nil
+    local terminals = require "plugins.terminal"
+    local unload, views = terminals.unload, nil
+    terminals.unload = function(list) views = list; return true end
+    request {action = "unload_terminals", branch = "fix"}
+    local fix = views
+    request {action = "unload_terminals", branch = "/main"}
+    terminals.unload = unload
+    test.equal(#fix, 1)
+    test.equal(fix[1], b.current_view)
+    test.equal(#views, 1)
+    test.equal(views[1], a.current_view)
   end)
 end)

@@ -3903,7 +3903,7 @@ command.add(nil, {
       placement = context.placement or "current",
       direction = context.direction,
       focus = true,
-      cwd = start_directory("project"),
+      cwd = context.directory or start_directory("project"),
       reason = "terminal-open-project-root",
     } ~= nil
   end, {
@@ -3919,7 +3919,7 @@ command.add(nil, {
       placement = context.placement or "current",
       direction = context.direction,
       focus = true,
-      cwd = not host and start_directory("project") or nil,
+      cwd = context.directory or not host and start_directory("project") or nil,
       host = host,
       pi = true,
       reason = "terminal-open-pi",

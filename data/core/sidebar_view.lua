@@ -156,11 +156,13 @@ function SidebarView:metrics()
     pad = pad,
     gap = 16 * SCALE,
     -- The space above each loaded Project after the first.
-    project_gap = 18 * SCALE,
+    project_gap = 24 * SCALE,
     search_y = caption + 2 * SCALE + (notice > 0 and notice + 8 * SCALE or 0),
     search = math.floor(h + 12 * SCALE + 0.5),
     group = h + 16 * SCALE,
     project = h + 16 * SCALE,
+    -- A loaded Project's row is lower, so its first item is close to its name.
+    loaded = h + 10 * SCALE,
     terminal = h + 9 * SCALE,
     -- An agent's Tab adds a line for what the agent does.
     agent = 2 * h + 11 * SCALE,
@@ -316,8 +318,12 @@ end, {
     view.action("request", "select", path, {action = "close", pane = pane})
   end,
   -- An unload does not show its Project. The Project asks to be shown when it has a question.
-  ["sidebar:unload_terminals"] = function(view, path, pane)
-    view.action("request", "direct", path, {action = "unload_terminals", pane = pane or nil})
+  ["sidebar:unload_terminals"] = function(view, path, pane, branch)
+    view.action("request", "direct", path, {action = "unload_terminals", pane = pane or nil, branch = branch})
+  end,
+  -- A command in the checkout of a branch's row. `route` is "direct" when the command needs no visible Project.
+  ["sidebar:perform_in_branch"] = function(view, path, name, branch, route)
+    view.action("request", route or "select", path, {action = "perform", command = name, branch = branch})
   end,
   ["sidebar:move_project"] = function(view, project, window_id) view.action("move", project.row_id, window_id) end,
   ["sidebar:open_project_window"] = function(view, project) view.action("open_window", project.row_id) end,
@@ -417,6 +423,37 @@ function SidebarView:context_menu(row)
     items[#items + 1] = {label = "Duplicate", icon = icons.split_right, command = "sidebar:perform",
       args = {self, path, "pane:copy_view_to_new_group", pane}}
     items[#items + 1] = {label = "Close", icon = icons.close, command = "sidebar:close_pane", args = {self, path, pane}}
+    return items
+  end
+  -- A branch's row has the Project's commands that work in a folder.
+  if row.kind == "git" then
+    if row.line.branch == nil then return nil end
+    local path, items = row.project.path, {}
+    local function add(label, icon, name, route)
+      items[#items + 1] = {label = label, icon = icon, command = "sidebar:perform_in_branch",
+        args = {self, path, name, row.branch_id, route}}
+    end
+    if not config.simple_mode then
+      add("New Terminal", icons.terminal, "terminal:open_at_project_root")
+      add("New Pi", icons.pi, "terminal:open_pi")
+    end
+    -- An empty file has no folder yet, so it belongs to the Project's own checkout.
+    if row.main then add("New Empty Text Editor", icons.new_file, "editor:open") end
+    add("New File Tree", icons.file_tree, "filetree:open_at_project_root")
+    for _, item in ipairs(row.items) do
+      if unloadable(row.project, item) then
+        items[#items + 1] = {label = "Unload All Terminals", icon = tab.UNLOADED_ICON,
+          command = "sidebar:unload_terminals", args = {self, path, false, row.branch_id}}
+        break
+      end
+    end
+    if row.work then
+      items[#items + 1] = "-"
+      add(row.main and "Local Changes" or "Open Diff", nil, "git:open_checkout_diff")
+    end
+    items[#items + 1] = "-"
+    add("Copy Path", icons.path, "git:copy_checkout_path", "direct")
+    add("Show in File Explorer", icons.reveal, "git:show_checkout_in_folder", "direct")
     return items
   end
   if row.kind == "tab_group" then
@@ -685,7 +722,11 @@ function SidebarView:activate_row(row, from_keyboard)
     end
   elseif row.kind == "tab" then self.action("request", "select", row.project.path, {action = "focus", pane = row.tab.id})
   elseif row.kind == "terminal" then self.action("select_terminal", row.project.row_id, row.terminal.id)
-  elseif row.key then self:toggle(row.key, row.collapsed) end
+  elseif row.key then self:toggle(row.key, row.collapsed)
+  elseif row.work then
+    self.action("request", "select", row.project.path,
+      {action = "perform", command = "git:open_checkout_diff", branch = row.branch_id})
+  end
 end
 
 -- The Peek of the cursor row: a Project id and a Pane number. Zero shows the Selected Project as it is.
@@ -870,8 +911,6 @@ function SidebarView:on_key_pressed(key, repeating)
     local index = key == "home" and 1 or key == "end" and #self.rows
       or (self.cursor or 1) + (key == "up" and -1 or 1)
     index = math.max(1, math.min(#self.rows, index))
-    local step = (key == "up" or key == "end") and -1 or 1
-    while self.rows[index] and self.rows[index].kind == "git" and not self.rows[index].key do index = index + step end
     if self.rows[index] and self.rows[index].kind ~= "empty" then self.cursor = index end
     self:reveal_cursor()
   elseif row and (key == "left" or key == "right") and self.query == "" then
@@ -884,8 +923,7 @@ function SidebarView:on_key_pressed(key, repeating)
       for index = self.cursor - 1, 1, -1 do
         local parent = self.rows[index]
         if parent.project == row.project
-          and (parent.kind == "project" or parent == row.parent or parent == row.section
-            or (row.depth or 1) > (parent.depth or 1) and parent.kind == "terminal_group") then
+          and (parent.kind == "project" or parent == row.parent or parent == row.section) then
           self.cursor = index
           break
         end
@@ -1101,9 +1139,9 @@ function SidebarView:rebuild_rows()
     if (only_attention or group and group.collapsed and not searching) and not row.attention then return end
     add(row, tab_height(row))
   end
-  local function add_terminal(project, terminal, depth)
+  local function add_terminal(project, terminal, fold)
     local item = tab.describe_session(terminal)
-    add_tab({kind = "terminal", project = project, terminal = terminal, depth = depth, tab = item,
+    add_tab({kind = "terminal", project = project, terminal = terminal, depth = fold and 2, section = fold, tab = item,
       id_key = "terminal:" .. project.path .. ":" .. terminal.id}, item.agent)
   end
   -- Another Window's Project stays collapsed and has no fold key, so it does not toggle.
@@ -1142,7 +1180,7 @@ function SidebarView:rebuild_rows()
       -- Its section header counts the Tabs that it hides.
       project_row.label, project_row.count = look.name(project), collapsed and #panes > 0 and #panes or nil
     end
-    add(project_row, m.project)
+    add(project_row, area == "main" and m.loaded or m.project)
     local entry = tables[project]
     local sections = entry and entry.sections
     if entry and not sections then project_row.git = entry.line end
@@ -1167,11 +1205,16 @@ function SidebarView:rebuild_rows()
       local fold = {kind = "terminal_group", project = project, label = "Snoozed", count = #rows, key = fold_key,
         id_key = fold_key, snoozed = true, collapsed = self:is_collapsed(fold_key, true), parent = parent,
         depth = parent and 2 or nil}
+      fold.line = sidebar_git.group_line(fold.label, fold.collapsed and #rows,
+        m.tab_x + ((fold.depth or 1) - 1) * m.indent)
       for _, row in ipairs(rows) do fold.attention = fold.attention or needs_user(row.attention, row.agent) end
       local hidden = only_attention or parent and parent.collapsed and not searching
       if not hidden or fold.attention then add(fold, m.terminal) end
       if not hidden and (searching or not fold.collapsed) then
-        for _, row in ipairs(rows) do add(row, tab_height(row)) end
+        for _, row in ipairs(rows) do
+          row.section = fold
+          add(row, tab_height(row))
+        end
       end
     end
     local open_group
@@ -1245,11 +1288,13 @@ function SidebarView:rebuild_rows()
       -- A branch without Tabs does not fold.
       local row = {kind = "git", project = project, line = section.line, name = section.name, main = section.main,
         first = first and first.id, key = section.collapsed ~= nil and key or nil, collapsed = section.collapsed,
+        branch_id = section.id, items = {}, work = sidebar_git.has_work(section.item),
         id_key = key, depth = section.depth, section = section.parent and section.parent.row}
       section.row = row
       add(row, m.terminal)
       for _, index in ipairs(section.tabs) do
         placed[index] = true
+        row.items[#row.items + 1] = panes[index]
         add_pane(index, row)
       end
     end
@@ -1274,7 +1319,7 @@ function SidebarView:rebuild_rows()
         older[bucket] = older[bucket] or {}
         table.insert(older[bucket], terminal)
       else
-        add_terminal(project, terminal, 1)
+        add_terminal(project, terminal)
       end
     end
     for _, group in ipairs(GROUPS) do
@@ -1282,10 +1327,12 @@ function SidebarView:rebuild_rows()
       if terminals and not only_attention then
         local group_key = "terminals:" .. group.bucket .. ":" .. project.path
         local group_collapsed = self:is_collapsed(group_key, true)
-        add({kind = "terminal_group", project = project, bucket = group.bucket, label = group.terminal_label,
-          count = #terminals, key = group_key, id_key = group_key, collapsed = group_collapsed}, m.terminal)
+        local fold = {kind = "terminal_group", project = project, bucket = group.bucket, label = group.terminal_label,
+          count = #terminals, key = group_key, id_key = group_key, collapsed = group_collapsed,
+          line = sidebar_git.group_line(group.terminal_label, group_collapsed and #terminals, m.tab_x)}
+        add(fold, m.terminal)
         if searching or not group_collapsed then
-          for _, terminal in ipairs(terminals) do add_terminal(project, terminal, 2) end
+          for _, terminal in ipairs(terminals) do add_terminal(project, terminal, fold) end
         end
       end
     end
@@ -1374,7 +1421,7 @@ function SidebarView:rebuild_rows()
     elseif previous and previous.area == row.area and previous.project == row.project and previous.kind ~= "project"
       and ((previous.kind == "tab_group" and previous or previous.parent)
         ~= (row.kind == "tab_group" and row or row.parent)
-        or (previous.kind == "git" or previous.section) and not (row.kind == "git" or row.section)) then
+        or (previous.line or previous.section) and not (row.line or row.section)) then
       if row.area == "main" then main_y = main_y + m.tab_group_gap else bottom_y = bottom_y + m.tab_group_gap end
     end
     previous = row
@@ -1649,16 +1696,16 @@ function SidebarView:on_mouse_pressed(button, x, y)
     if button == "left" then self:toggle(row.key, row.collapsed) end
     return
   end
-  if row.kind == "git" then
-    if button == "left" and row.key then self.press = {key = row.id_key, x = x, y = y, click = true} end
-    return
-  end
   if row.kind == "terminal" then
     if button == "left" then self:activate_row(row) end
     return
   end
   if button == "right" then
     self:open_menu(row, x, y, button)
+    return
+  end
+  if row.kind == "git" then
+    if button == "left" then self.press = {key = row.id_key, x = x, y = y, click = true} end
     return
   end
   if row.kind == "tab" then
@@ -1736,7 +1783,7 @@ end
 function SidebarView:update_hover()
   local inside = self.hover_x and self.hover_x >= 0 and self.hover_x < self.width
   local row = inside and not self.drag and not self.reorder and self:row_at(self.hover_y)
-  local hover = row and row.kind ~= "empty" and (row.kind ~= "git" or row.key) and row or nil
+  local hover = row and row.kind ~= "empty" and row or nil
   local scrollbar = self.hover_x and self:scrollbar_at(self.hover_x, self.hover_y)
   local pill = inside and not self.drag and not self.reorder and self:attention_pill_at(self.hover_x, self.hover_y)
   if scrollbar or pill then hover = nil end
@@ -1819,7 +1866,7 @@ function SidebarView:on_mouse_moved(x, y)
   local press = self.press
   if press and math.max(math.abs(x - press.x), math.abs(y - press.y)) >= DRAG_THRESHOLD * SCALE then
     local row, index = self:row_by_key(press.key)
-    if not press.click or row and (row.kind == "tab_group" or row.kind == "git" and row.name) then
+    if not press.click or row and (row.kind == "tab_group" or row.kind == "git" and row.name and row.first) then
       self.press = nil
       if row then
         self.drag = {key = press.key, row = row}
@@ -1865,7 +1912,8 @@ function SidebarView:pointer_cursor()
   if self.press then return "hand" end
   if self.pill_hover or self:in_notice(self.hover_x, self.hover_y) then return "hand" end
   if self:scrollbar_at(self.hover_x, self.hover_y) then return "arrow" end
-  return self.hover and "hand" or "arrow"
+  local hover = self.hover
+  return hover and (hover.kind ~= "git" or hover.key or hover.work) and "hand" or "arrow"
 end
 
 ------------------------------------------------------------------------------------------------------------------
@@ -1988,18 +2036,23 @@ local function keeps_snooze(row, source)
   return source and source.tab.snoozed and row.tab and row.tab.snoozed and row.project.path == source.project.path
 end
 
+-- Whether `section` is the row of the branch `name`, or of the Project's own checkout for nil.
+local function in_branch(section, name)
+  return section ~= nil and section.kind == "git" and section.name == name and (name ~= nil or section.main == true)
+end
+
 -- Where `project` puts the dragged Tab `source`, which goes to its own branch wherever the user drops it: after the
 -- last Tab of that branch. Nil when it is there already. A file goes to the main branch.
 function SidebarView:branch_target(project, source)
   local moves = source and source.project.path == project.path
-  if moves and source.section and source.section.name == source.tab.branch and not source.bracket then return nil end
+  if moves and in_branch(source.section, source.tab.branch) and not source.bracket then return nil end
   local known = not source or moves or not source.tab.terminal
   local name = moves and source.tab.branch or nil
   local target
   for _, row in ipairs(self.rows) do
     if row.project and row.project.path == project.path then
       local section = row.kind == "git" and row or row.section
-      if row.kind == "project" or known and section and section.name == name and (section.name or section.main) then
+      if row.kind == "project" or known and in_branch(section, name) then
         target = row
       end
     end
@@ -2028,7 +2081,7 @@ function SidebarView:drop_target_at(x, y, source)
     or place.tab_group == nil and place.anchor and row.parent then return target end
   local name = source and source.tab.branch or nil
   local known = not source or source.project.path == project.path or not source.tab.terminal
-  if known and row.section and row.section.name == name then return target end
+  if known and in_branch(row.section, name) then return target end
   return self:branch_target(project, source)
 end
 
@@ -2053,7 +2106,7 @@ function SidebarView:tab_target(y, source)
   if row.kind == "git" then
     -- A branch's row takes a drop before its first Tab.
     local first = self.rows[index + 1]
-    return lines and first and first.section == row and self:line_target(first, "before", true, source, true) or nil
+    return lines and first and first.tab and first.section == row and self:line_target(first, "before", true, source, true) or nil
   end
   local fold = (row.snoozed or row.kind == "tab" and row.tab.snoozed) and not keeps_snooze(row, source)
   -- A Tab Group's row, and the Snoozed fold inside it, take a drop at the end of the group.
@@ -3156,7 +3209,9 @@ function SidebarView:draw_row(row, y, width, now)
     self:label_with_note(row.label, style.dim, nil, left + 8 * SCALE, y, row, right)
     return
   end
-  if row.kind == "git" then
+  if row.line then
+    -- The Snoozed fold carries the mark of a Snoozed Pane that needs the user.
+    if row.attention then self:draw_attention(row, y, width) end
     -- A branch's icon becomes the fold mark under the pointer, like a Project's badge.
     local hovered, cy = row.key and self.hover == row, y + row.h / 2
     local folds = hovered or not row.line.branch
@@ -3177,12 +3232,6 @@ function SidebarView:draw_row(row, y, width, now)
   end
   if row.kind == "tab_group" then
     self:draw_tab_group(row, y, width)
-    return
-  end
-  if row.kind == "terminal_group" then
-    -- The Snoozed fold carries the mark of a Snoozed Pane that needs the user.
-    if row.attention then self:draw_attention(row, y, width) end
-    self:draw_section(row, m.tab_x + ((row.depth or 1) - 1) * m.indent, y, right)
     return
   end
   if row.kind == "tab" or row.kind == "terminal" then

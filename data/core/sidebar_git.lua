@@ -31,6 +31,11 @@ function sidebar_git.place_name(place)
   return place.repo and place.branch and place.repo .. "/" .. place.branch or place.repo or place.branch
 end
 
+---Whether a branch's Git `item` has commits or changes to show.
+function sidebar_git.has_work(item)
+  return item ~= nil and ((item.ahead or 0) > 0 or item.added ~= nil or item.files ~= nil or item.unknown ~= nil)
+end
+
 ---The sections of an open Project, in their order: the main branch, the other branches with Tabs, the branches with
 ---work but without Tabs, and `Older` with the old ones. Each section has an `id`, its Git `item`, the `tabs` in it by
 ---their index in `panes`, and its branch `name`, which the main branch does not have. A section inside another one has
@@ -55,7 +60,7 @@ function sidebar_git.sections(panes, is_collapsed)
   local old = {}
   for _, item in ipairs(panes.git.branches) do
     if by_name[item.branch] then by_name[item.branch].item = item
-    elseif (item.ahead or 0) > 0 or item.added or item.files or item.unknown then
+    elseif sidebar_git.has_work(item) then
       local list = item.old and old or sections
       list[#list + 1] = {id = item.branch, name = item.branch, item = item, tabs = {}}
     end
@@ -96,6 +101,11 @@ local function new_line(section, now)
   line.age = tab.age_text(item.time, now)
   line.age_w = line.age and font:get_width(line.age) or 0
   return line
+end
+
+---The line of a group without a branch, such as Snoozed, at `x`. A folded one has the `count` of what it hides.
+function sidebar_git.group_line(label, count, x)
+  return {label = label, parts = {}, x = x, text_x = x + icon_step(), count = count and tostring(count)}
 end
 
 -- The space that the ages of a Project take. They share one column.
@@ -161,7 +171,7 @@ function sidebar_git.draw(line, cy, dx, no_icon)
   if line.count then
     draw_text(count_font(), line.count, line.text_x + dx + font:get_width(line.label) + GAP * SCALE, cy, style.dim)
   end
-  local x = line.numbers_right + dx
+  local x = (line.numbers_right or 0) + dx
   for index = #line.parts, 1, -1 do
     local part = line.parts[index]
     x = x - part.w

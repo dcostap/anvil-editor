@@ -17,9 +17,9 @@ local function write(path, text)
   file:close()
 end
 
-local function load(folder, sessions)
+local function load(folder, sessions, used)
   local result, failure
-  status.load(folder, sessions or {}, function(value, err) result, failure = value, not value and (err or "failed") end)
+  status.load(folder, sessions or {}, used or {}, function(value, err) result, failure = value, not value and (err or "failed") end)
   local deadline = system.get_time() + 60
   while not result and not failure and system.get_time() < deadline do coroutine.yield(0.01) end
   return result, failure
@@ -114,6 +114,14 @@ test.describe("Project Sidebar Git status", function()
     test.equal(names(result.branches), "side")
     test.not_nil(result.branches[1].time)
     test.same(test.not_nil(load(context.repo)).branches, {})
+    -- So does a file or a File Tree in it.
+    test.equal(names(test.not_nil(load(context.repo, {}, {tree})).branches), "side")
+    local folders = {}
+    for _, item in ipairs(result.trees) do folders[item.branch or "/main"] = common.path_compare_key(item.path) end
+    test.same(folders, {["/main"] = common.path_compare_key(context.repo), side = common.path_compare_key(tree)})
+    test.equal(common.path_compare_key(result.checkouts.side.path), folders.side)
+    test.equal(result.checkouts.side.main, "main")
+    test.equal(result.checkouts.side.ahead, 0)
   end)
 
   test.it("names the repository of a Pi that works outside the Project's repository", function(context)

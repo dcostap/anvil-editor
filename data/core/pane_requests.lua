@@ -97,15 +97,16 @@ end
 
 local schemas = {
   key = {pane = true, stroke = true, keep_sidebar = true, project_row = true},
-  -- `tab_group` names the Tab Group that takes the Panes that the command opens.
-  perform = {pane = true, command = true, machine = true, tab_group = true},
+  -- `tab_group` names the Tab Group that takes the Panes that the command opens. `branch` is the ID of a branch's row.
+  -- The command works in that checkout.
+  perform = {pane = true, command = true, machine = true, tab_group = true, branch = true},
   focus = {pane = true, feedback = true, history = true}, close = {pane = true}, move = {pane = true, target = true},
   -- Tab Groups. `op` is "create" from an optional Pane, "add" and "leave" for a Pane, "customize", "remove", or "move"
   -- beside `anchor`, a Pane or a Tab Group.
   tab_group = {op = true, id = true, tab = true, anchor = true, side = true},
   -- Moves the Tabs of the Pane's branch beside those of the branch of `anchor`, a Pane.
   branch = {pane = true, anchor = true, side = true},
-  snooze = {pane = true}, unsnooze = {pane = true}, unload_terminals = {pane = true, shown = true},
+  snooze = {pane = true}, unsnooze = {pane = true}, unload_terminals = {pane = true, branch = true, shown = true},
   open = {files = true, text = true, target = true},
   launch = {files = true},
   open_project = {keyboard = true},
@@ -143,6 +144,7 @@ local function validate(request)
   end
   if request.action == "branch" and (not identifier(request.anchor)
       or request.side ~= "before" and request.side ~= "after") then return nil, "invalid branch move" end
+  if request.branch ~= nil and not identifier(request.branch) then return nil, "invalid branch" end
   if request.action == "perform" and not identifier(request.command) then return nil, "invalid command" end
   -- A Sidebar item can name the Machine of its command, such as New Pi on a Machine. The command gets it as its
   -- argument.
@@ -302,10 +304,16 @@ local function execute(request, x, y)
   if action == "perform" then
     local command = require "core.command"
     if not command.map[request.command] then return nil, "unknown command" end
+    local checkout
+    if request.branch then
+      checkout = require("core.pane_report").checkout(request.branch)
+      if not checkout then return nil, "branch not found" end
+    end
     if pane then panes.focus(pane) end
     local before = {}
     for _, open in ipairs(request.tab_group and panes.ordered() or {}) do before[open] = true end
-    local performed = command.perform_with_context(request.command, {placement = "new"}, request.machine)
+    local performed = command.perform_with_context(request.command,
+      {placement = "new", directory = checkout and checkout.path, checkout = checkout}, request.machine)
     if request.tab_group then
       local opened = {}
       for _, open in ipairs(panes.ordered()) do if not before[open] then opened[#opened + 1] = open end end
@@ -350,9 +358,20 @@ local function execute(request, x, y)
   if action == "unload_terminals" then
     local reroute = not request.shown and function()
       return system.pane_request("select", require("core.machine_project").root_key(core.root_project().path),
-        common.serialize({action = "unload_terminals", pane = request.pane, shown = true}, {escape = true}))
+        common.serialize({action = "unload_terminals", pane = request.pane, branch = request.branch, shown = true}, {escape = true}))
     end
-    return require("plugins.terminal").unload(pane and panes.views(pane), reroute or nil)
+    local views = pane and panes.views(pane)
+    if request.branch then
+      -- The Tabs that the branch's row has below it.
+      views = {}
+      for _, member in ipairs(panes.ordered()) do
+        if not member.group.tab_group and not member.group.snoozed
+            and (panes.branch(member) or "/main") == request.branch then
+          for _, view in ipairs(panes.views(member)) do views[#views + 1] = view end
+        end
+      end
+    end
+    return require("plugins.terminal").unload(views, reroute or nil)
   end
   if action == "move" then
     local placed, err = M.place(pane, request.target)

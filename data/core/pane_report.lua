@@ -7,7 +7,6 @@ local panes = require "core.panes"
 local tab = require "core.tab"
 local recent_panes = require "core.recent_panes"
 local pane_history = require "core.pane_history"
-local sidebar_git = require "core.sidebar_git"
 
 local pane_report = {}
 
@@ -21,6 +20,8 @@ local sent, built_at
 local closed = {}
 local wakes
 local git, watching
+-- What the Git commands of a branch's row need, by the row's ID. The Sidebar does not get it.
+local checkouts = {}
 
 -- The directory of each Pi in a Pane, by its Terminal Session ID.
 local function pi_directories()
@@ -34,15 +35,23 @@ local function pi_directories()
   return sessions
 end
 
--- Puts each Pi of `sessions` with the Tabs of its branch, from the repository's status `value`.
-function pane_report.arrange(sessions, value)
-  if not value or not value.root then return panes.set_branches(nil) end
-  local known = {}
-  for id in pairs(sessions) do
-    local place = value.sessions[id]
-    known[id] = place and sidebar_git.place_name(place) or false
+---Takes the repository's status `value`, or nil, and sorts the Tabs by its branches.
+function pane_report.arrange(value)
+  git, checkouts = value, value and value.checkouts or {}
+  panes.set_trees(value and value.root and value.trees)
+end
+
+---The checkout of the Sidebar's branch row `id`: "/main" for the Project's own, or a branch.
+function pane_report.checkout(id) return checkouts[id] end
+
+-- The worktrees that Tabs use, so a clean one shows its age.
+local function used_folders()
+  local used = {}
+  for _, pane in ipairs(panes.ordered()) do
+    local tree = panes.tree(pane)
+    if tree and tree.branch then used[#used + 1] = tree.path end
   end
-  panes.set_branches(known)
+  return used
 end
 
 -- Collect directories outside drawing. A suspended Project still sends changes to its Sidebar.
@@ -55,11 +64,10 @@ local function watch_git()
     while core.root_project() == project do
       local sessions = pi_directories()
       local busy = true
-      status.load(project.path, sessions, function(value)
+      status.load(project.path, sessions, used_folders(), function(value)
         busy = false
         if core.root_project() ~= project then return end
-        git = value
-        pane_report.arrange(sessions, value)
+        pane_report.arrange(value)
         pane_report.publish(false)
       end)
       while busy do coroutine.yield(0.5) end
@@ -68,7 +76,7 @@ local function watch_git()
       repeat coroutine.yield(1)
       until system.get_time() >= deadline or common.serialize(pi_directories(), {sort = true}) ~= known
     end
-    git, watching = nil, nil
+    git, checkouts, watching = nil, {}, nil
   end)
 end
 
@@ -85,7 +93,7 @@ function pane_report.set_session_closed(id, marked)
 end
 
 -- The report: one Tab item per Pane in Pane order, each with its Pane Group's one-based index and the time it last
--- took focus, `snoozed` for a Snoozed Pane, its Tab Group's ID, and the branch of an agent outside the main branch. `tab_groups` lists the Tab Groups in order.
+-- took focus, `snoozed` for a Snoozed Pane, its Tab Group's ID, and the branch of a Tab outside the Project's own checkout. `tab_groups` lists the Tab Groups in order.
 -- `active` is the active Pane's position and `visible` the visible Pane Group's index. `held` lists the Terminal Sessions that Panes keep in their history but do not show. `history` holds
 -- the Project's Pane History entries.
 -- A Project on a Machine also sends `terminals`, the Machine's Terminal Sessions of the Project. The shell's scan
@@ -102,6 +110,12 @@ function pane_report.build()
     local item = tab.describe(pane)
     item.group, item.focused = groups[pane.group], recent_panes.focused_at(pane)
     item.snoozed, item.tab_group, item.branch = pane.group.snoozed, pane.group.tab_group, panes.branch(pane)
+    local tree = item.dir and item.branch and panes.tree(pane)
+    -- The branch's row already tells the worktree's folder.
+    if tree then
+      local dir = common.relative_path(tree.path, common.normalize_path(pane.tree_path))
+      item.dir = dir:match("^(.*[/\\])[^/\\]*$")
+    end
     if pane == active then report.active = number end
     if pane.group == visible then report.visible = item.group end
     report[number] = item
@@ -123,13 +137,14 @@ function pane_report.build()
   local history = pane_history.entries()
   if #history > 0 then report.history = {table.unpack(history)} end
   if fs.machine then report.terminals = require("core.machine_terminal").sessions(fs.machine, fs.roots[1]) end
-  report.git = git
+  report.git = git and {root = git.root, branches = git.branches, sessions = git.sessions}
   return report
 end
 
 -- Sends the report when it changed. `suspended` limits how often a Project that does not render builds it.
 function pane_report.publish(suspended, force)
   recent_panes.observe(panes.active())
+  panes.sort_branches()
   if not system.is_hosted_surface() then return end
   if not watching then watch_git() end
   local now = system.get_time()
@@ -176,7 +191,7 @@ end
 
 function pane_report.reset_for_tests()
   sent, built_at, wakes = nil, nil, nil
-  closed = {}
+  closed, git, checkouts = {}, nil, {}
 end
 
 return pane_report
