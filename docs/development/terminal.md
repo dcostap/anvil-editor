@@ -44,7 +44,7 @@ In both Views, clicking a local file link shows its actions. `core.file_link_men
 
 Links to CSV, TSV, PSV and SSV files offer [Open as Table](editing.md#tabular-data-preview) first. Links to a line or heading keep their text destination.
 
-A local folder link offers **Open in Anvil File Tree** and **Open in OS File Explorer**. Both show the folder contents. A supported local image still opens directly in the Image Overlay. Right-click its file link for the other actions. In a live Terminal, right-click still copies an existing selection first. Web links, Machine paths, and keyboard navigation retain their direct actions.
+A local folder link offers **Open in Anvil File Tree** and **Open in OS File Explorer**. Both show the folder contents. A supported local image still opens directly in the Image Overlay. Right-click its file link for the other actions. In a live Terminal, right-click still copies an existing selection first. Web links and keyboard navigation retain their direct actions. A click on a Machine's file opens it directly. Its right-click menu opens it in Anvil or [downloads it](machines.md#downloads).
 
 Remote POI Navigation uses only the file locations. Run `ui/terminal.lua` and `runtime/terminal_native.lua` after changes.
 
