@@ -1240,3 +1240,127 @@ test("Pi gives Anvil's Conversation its commands, usage and live text, and goes 
     await fs.rm(dir, {recursive: true, force: true});
   }
 });
+
+// Seam: the Machine's exchange with a live Pi whose optional extension runs subagents. The session file is real.
+test("Pi shows its subagents to Anvil, with the conversation of each one, and passes messages and stops on", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "anvil-pi-subagents-"));
+  const old = process.env.ANVIL_TERMINAL_AGENT_REPORT;
+  process.env.ANVIL_TERMINAL_AGENT_REPORT = path.join(dir, "terminal-sessions", "lead.agent");
+  const handlers = new Map(), listeners = new Map(), replies = new Map();
+  let commands = [], requests = [], latest, count = 0;
+  const line = (id, parentId, message) => JSON.stringify({type: "message", id, parentId, timestamp: "2026-01-01T00:00:00.000Z", message}) + "\n";
+  const file = path.join(dir, "child.jsonl");
+  const answer = text => ({role: "assistant", content: [{type: "text", text}]});
+  const launch = {role: "toolResult", toolName: "subagent_start", toolCallId: "c1", content: [{type: "text", text: "Started 1 subagent"}],
+    details: {agents: [{id: "sa-1", sessionFile: file}], displayAgents: [{id: "sa-1"}]}};
+  const update = {type: "custom_message", id: "update", parentId: "launch", customType: "subagent-updates", content: "# Finished",
+    details: {updates: [{kind: "completion", id: "sa-1"}, {kind: "completion_group", ids: ["sa-1", "sa-2"]}]}};
+  const branch = [{type: "message", id: "launch", parentId: null, timestamp: "2026-01-01T00:00:00.000Z", message: launch}, update];
+  const ctx = {mode: "tui", isIdle: () => true, model: {provider: "local", id: "deep"}, ui: {getEditorText: () => ""},
+    sessionManager: {getSessionFile: () => "lead.jsonl", getBranch: () => branch, getEntries: () => branch, getLeafId: () => "update"}};
+  const pi = {on(name, fn) {
+      const previous = handlers.get(name);
+      handlers.set(name, async (...args) => { await previous?.(...args); return fn(...args); });
+    }, registerTool() {}, registerMcpServer() {}, unregisterMcpServer() {}, registerCommand() {}, getThinkingLevel: () => "high",
+    appendEntry() {}, events: {on(name, fn) { listeners.set(name, fn); }, emit(name, value) { listeners.get(name)?.(value); }}};
+  const server = http.createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    latest = JSON.parse(body);
+    commands = commands.filter(command => !latest.receipts?.some(receipt => receipt.id === command.id));
+    for (const reply of latest.transcripts || []) {
+      replies.set(reply.id, reply);
+      requests = requests.filter(request => request.id !== reply.id);
+    }
+    res.writeHead(200, {"content-type": "application/json"});
+    res.end(JSON.stringify({commands, transcript_requests: requests,
+      transcript_acks: (latest.transcripts || []).map(reply => reply.id)}));
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  const read = async options => {
+    const id = "read-" + ++count;
+    requests = [{id, options: {format: "json", ...options}}];
+    await until(() => replies.has(id));
+    return replies.get(id);
+  };
+  const act = async (id, value) => {
+    commands = [{id, action: "subagent", instance: latest.instance, ...value}];
+    let receipt;
+    await until(() => (receipt = latest.receipts?.find(r => r.id === id)));
+    return [receipt.status, receipt.error];
+  };
+  try {
+    await fs.writeFile(file, JSON.stringify({type: "session", version: 3, id: "child"}) + "\n"
+      + line("task", null, {role: "user", content: "Size the grid"}) + line("left", "task", answer("A left branch"))
+      + line("half", "task", answer("Halfway")));
+    await fs.mkdir(path.join(dir, "machine", "agents"), {recursive: true});
+    await fs.writeFile(path.join(dir, "machine", "agents", "lead.json"), JSON.stringify({
+      version: 1, url: `http://127.0.0.1:${server.address().port}`, token: "test-secret"}));
+    require("../data/tools/agent-sessions/pi-control.cjs")(pi);
+    await handlers.get("session_start")({reason: "startup"}, ctx);
+    await until(() => latest);
+    assert.equal((await read({subagents: 0})).result.subagents, undefined, "Without the extension, nothing shows");
+    assert.match((await read({subagent: "sa-1"})).error, /no such subagent/i);
+
+    const row = {id: "sa-1", title: "Grid sizing", status: "running", active: true, managed: true, model: {provider: "local", id: "fast"},
+      thinking: "low", started_at: 5000, cost: 0.5, context_tokens: 50, context_window: 200, usage: {input: 1}, session_file: file};
+    const many = Array.from({length: 70}, (_, i) => ({id: "old-" + i, title: "Old", status: "completed", active: false, session_file: file}));
+    let live, seen;
+    listeners.set("subagents:read", request => {
+      request.agents = [...many, {...row, ...(request.id === "sa-1" ? {text: live, tools: [{id: "c9", name: "bash", since: 7}]} : {})}];
+    });
+    // Rows come in pages, and then only when they change.
+    let page = (await read({subagents: 0})).result;
+    assert.equal(page.subagents.agents.length, 64);
+    assert.equal(page.subagents.more, true);
+    page = (await read({subagents: page.subagents.revision})).result;
+    assert.equal(page.subagents.agents.length, 7);
+    const {session_file, ...shown} = row;
+    assert.deepEqual(page.subagents.agents.at(-1), shown, "The path of the session stays here");
+    const {revision} = page.subagents;
+    assert.deepEqual((await read({subagents: revision})).result.subagents, {revision, agents: [], more: false});
+    row.activity = "bash — make";
+    assert.deepEqual((await read({subagents: revision})).result.subagents.agents.map(agent => agent.activity), ["bash — make"]);
+    assert.equal((await read({})).result.subagents, undefined, "Other readers get no rows");
+    const launched = (await read({include_tools: true})).result.messages;
+    assert.deepEqual(launched.map(message => message.subagents), [["sa-1"], ["sa-1", "sa-2"]]);
+
+    // The conversation of one subagent: its own branch, its live text, and what it added since.
+    live = "And now";
+    seen = (await read({subagent: "sa-1", include_partial: true})).result;
+    assert.deepEqual(seen.messages.map(message => message.text), ["Size the grid", "Halfway"]);
+    assert.equal(seen.active_turn, true);
+    assert.equal(seen.partial_message.text, "And now");
+    assert.deepEqual([seen.context.tokens, seen.context.window, seen.context.percent, seen.context.usage.cost], [50, 200, 25, 0.5]);
+    assert.deepEqual([seen.subagent.id, seen.subagent.tools[0].id, seen.subagent.session_file], ["sa-1", "c9", undefined]);
+    // An entry can arrive in two writes, with a character cut in half.
+    live = undefined;
+    const bytes = Buffer.from(line("done", "half", answer("Finished ✓"))), cut = bytes.indexOf(0xe2) + 1;
+    await fs.appendFile(file, bytes.subarray(0, cut));
+    assert.deepEqual((await read({subagent: "sa-1", after: "half"})).result.messages, []);
+    await fs.appendFile(file, bytes.subarray(cut));
+    seen = (await read({subagent: "sa-1", after: "half"})).result;
+    assert.deepEqual(seen.messages.map(message => message.text), ["Finished ✓"]);
+    assert.equal((await read({subagent: "sa-1", entry_id: "done"})).result.messages[0].text, "Finished ✓");
+
+    const asked = [];
+    listeners.set("subagents:act", request => {
+      if (request.id !== "sa-1") return;
+      request.accepted = true;
+      asked.push([request.action, request.text]);
+      setTimeout(() => request.done(request.text === "bad" ? new Error("Not now") : undefined), 50);
+    });
+    assert.deepEqual(await act("tell", {agent: "sa-1", operation: "send", text: "Use tabs"}), ["accepted", undefined]);
+    assert.deepEqual(await act("bad", {agent: "sa-1", operation: "send", text: "bad"}), ["failed", "Not now"]);
+    assert.deepEqual(await act("stop", {agent: "sa-1", operation: "stop"}), ["accepted", undefined]);
+    assert.equal((await act("nested", {agent: "sa-2", operation: "stop"}))[0], "failed");
+    assert.equal((await act("stale", {agent: "sa-1", operation: "stop", instance: "other"}))[0], "failed");
+    assert.deepEqual(asked, [["send", "Use tabs"], ["send", "bad"], ["stop", undefined]]);
+  } finally {
+    await handlers.get("session_shutdown")?.({reason: "quit"}, ctx);
+    await new Promise(resolve => server.close(resolve));
+    if (old === undefined) delete process.env.ANVIL_TERMINAL_AGENT_REPORT;
+    else process.env.ANVIL_TERMINAL_AGENT_REPORT = old;
+    await fs.rm(dir, {recursive: true, force: true});
+  }
+});

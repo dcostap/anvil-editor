@@ -106,8 +106,9 @@ local LINES = {model = "Model", thinking_level = "Thinking"}
 ---  "assistant"  text from Pi, with `text`, `message` and `part`: its number among the texts of that message
 ---  "run"        tool calls and notices in a row, with `steps`. Each step has `key`, `name`, `summary`, `failed`,
 ---               `running`, `seconds`, `arguments`, `output` and `entries`: the entries to load when Pi cut them.
----               A call also has its `id`, and `batch`: the ID of the message that made it.
+---               A step about subagents has their IDs in `agents`. A call also has its `id`, and `batch`: the ID of the message that made it.
 ---  "summary"    Pi's summary of earlier turns, with `title` and `text`
+---  "agents"     the subagents that Pi just started, with their IDs in `agents`
 ---  "line"       a change of model or thinking level, or a cache miss, with `text` and `tone`
 ---Blocks and steps have the `time` of their entry, as Pi writes it.
 function M.blocks(messages, root)
@@ -161,13 +162,20 @@ function M.blocks(messages, root)
       call.output, call.running, call.failed = text, nil, failed(message) or nil
       call.seconds = type(message.duration_ms) == "number" and message.duration_ms / 1000 or nil
       if message.truncated then call.entries[#call.entries + 1] = message end
+      call.agents = type(message.subagents) == "table" and message.subagents or nil
+      if call.agents and call.name == "subagent_start" then
+        -- Calls that ran at once show their subagents together.
+        local last = blocks[#blocks]
+        if last.kind ~= "agents" then last = add {kind = "agents", key = id .. ":agents", agents = {}} end
+        for _, agent in ipairs(call.agents) do last.agents[#last.agents + 1] = agent end
+      end
     elseif role == "custom" then
       local author, body = sent_by_agent(message)
       if author then
         add {kind = "user", key = id, text = body, author = author, message = message, time = message.timestamp}
       else
         step {key = id, name = (message.custom_type or "notice"):gsub("[-_]", " "), summary = first_line(text), output = text,
-          notice = true, time = message.timestamp, entries = message.truncated and {message} or {}}
+          agents = type(message.subagents) == "table" and message.subagents or nil, notice = true, time = message.timestamp, entries = message.truncated and {message} or {}}
       end
     elseif role == "compaction_summary" or role == "branch_summary" then
       local title = role == "branch_summary" and "Summary of the other branch" or "Compacted context"
@@ -340,16 +348,22 @@ function M.pace(limits, key, now)
   return math.max(0, math.min(100, (1 - (reset / 1000 - now) / window) * 100))
 end
 
----The local time of an entry, "14:32", with its date when that is not today. Nil without a valid time.
-function M.clock(timestamp, now)
+---The time of an entry in seconds, as `os.time` gives it. Nil without a valid time.
+function M.time(timestamp)
   local year, month, day, hour, min, sec = tostring(timestamp or ""):match("^(%d+)%-(%d+)%-(%d+)T(%d+):(%d+):(%d+)")
   if not year then return nil end
-  now = now or os.time()
   -- Pi writes UTC. `os.time` reads its table as local time, so move it by the offset of that day.
   local as_local = os.time {year = year, month = month, day = day, hour = hour, min = min, sec = sec}
   local utc = os.date("!*t", as_local)
   utc.isdst = os.date("*t", as_local).isdst
-  local time = as_local + os.difftime(as_local, os.time(utc))
+  return as_local + os.difftime(as_local, os.time(utc))
+end
+
+---The local time of an entry, "14:32", with its date when that is not today. Nil without a valid time.
+function M.clock(timestamp, now)
+  local time = M.time(timestamp)
+  if not time then return nil end
+  now = now or os.time()
   local today = os.date("%Y%m%d", time) == os.date("%Y%m%d", now)
   return (os.date(today and "%H:%M" or "%b %d, %H:%M", time))
 end

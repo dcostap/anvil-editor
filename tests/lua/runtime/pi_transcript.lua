@@ -24,6 +24,19 @@ test.describe("Pi transcript", function()
     test.same({text, failures}, {"2 bash · 1 read", 1})
   end)
 
+  test.it("puts the subagents of parallel starts in one block after their calls", function()
+    local start = call("subagent_start", {title = "A"})
+    local blocks = transcript.blocks {
+      {id = "1", role = "assistant", text = start .. "\n" .. start, tool_call_ids = {"a", "b"}},
+      {id = "2", role = "toolResult", tool_name = "subagent_start", tool_call_id = "a", text = "Started", subagents = {"sa-1"}},
+      {id = "3", role = "toolResult", tool_name = "subagent_start", tool_call_id = "b", text = "Started", subagents = {"sa-2"}},
+      {id = "4", role = "custom", custom_type = "subagent-updates", text = "# Done", subagents = {"sa-1"}},
+    }
+    test.same({#blocks, blocks[1].kind, blocks[2].kind, blocks[3].kind}, {3, "run", "agents", "run"})
+    test.same(blocks[2].agents, {"sa-1", "sa-2"})
+    test.same(blocks[3].steps[1].agents, {"sa-1"})
+  end)
+
   test.it("tells how much of a usage limit's time has gone", function()
     local now = 1000000
     local limits = {sessionResetAt = (now + 2 * 3600) * 1000, weeklyResetAt = (now + 86400) * 1000, weeklyWindowMinutes = 2880}

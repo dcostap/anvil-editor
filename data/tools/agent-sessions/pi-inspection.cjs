@@ -1,5 +1,6 @@
 // Read-only Pi data. Never send prompts or append entries. Thinking text appears only on request.
 "use strict";
+const {mentioned} = require("./pi-subagents.cjs");
 
 // Clip to `max` UTF-16 units without splitting a surrogate pair.
 function clip(text, max) {
@@ -61,6 +62,7 @@ function conversationEntry(entry, options, toolChars, save) {
         else if (Array.isArray(jobs) && jobs.some(job => job?.status === "killed")) result.interrupted = "stopped";
       }
       if (Number.isFinite(message.durationMs)) result.duration_ms = message.durationMs;
+      if (/(^|__)subagent_/.test(message.toolName || "")) result.subagents = mentioned(message.details);
     } else if (message.role !== "user" && message.role !== "assistant" && message.role !== "custom") return;
     result.role = message.role;
     const state = {};
@@ -72,6 +74,7 @@ function conversationEntry(entry, options, toolChars, save) {
     }
     if (message.role === "custom") {
       result.custom_type = message.customType;
+      if (message.customType === "subagent-updates" && options.include_tools) result.subagents = mentioned(message.details);
       if (message.customType === "anvil-task" || message.customType === "anvil-steering" || message.customType === "anvil-reply") {
         result.from = message.details?.from;
         result.reply_to = message.details?.replyTo;
@@ -393,6 +396,7 @@ module.exports = function inspection(pi, save) {
         tools_truncated: tools.size > 32, prompt};
     },
     transcript: (ctx, options, busy) => readTranscript(ctx, options, partial, save, busy),
+    readTranscript,
     compacting: () => compacting,
     // When Pi started the work that it does now, or undefined while it is idle.
     turnSince: () => phase === "idle" ? undefined : turnSince,

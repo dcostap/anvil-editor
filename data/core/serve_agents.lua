@@ -210,7 +210,10 @@ function M.new(server, live_record, open_ids, saved_session, wakeup_terminal)
         -- Device-only transcript options, not part of the MCP tool.
         local images = method == "agent_transcript" and args.images == true
         local background, draft = args.background, args.draft == true
-        args.images, args.background, args.draft = nil, nil, nil
+        local subagent, subagents = args.subagent, args.subagents
+        args.images, args.background, args.draft, args.subagent, args.subagents = nil, nil, nil, nil, nil
+        -- An older Pi ignores this, so its reply has no `subagent`, and the View does not take it for that conversation.
+        assert(subagent == nil or type(subagent) == "string" and #subagent <= 64 and subagent:match("^[%w_%-]+$"), "Invalid subagent")
         local value = control:call(method, args, sender, info)
         -- The sending Pi gets an explicit reply, as for its own `agent_send`.
         local peer = origin and origin.control.peers[origin_id]
@@ -223,6 +226,8 @@ function M.new(server, live_record, open_ids, saved_session, wakeup_terminal)
           local query = value
           query.options.images = images or nil
           query.options.draft = draft or nil
+          query.options.subagent = subagent
+          if type(subagents) == "number" and subagents >= 0 and subagents % 1 == 0 then query.options.subagents = subagents end
           if type(background) == "string" and #background <= 15 and (background == "" or background:match("^bg%-%d+$")) then
             query.options.background = background
           end
@@ -510,6 +515,17 @@ function M.new(server, live_record, open_ids, saved_session, wakeup_terminal)
       return server.fail(client, id, "invalid_request", "Name the conversation, and a draft of at most 32768 bytes")
     end
     pi_command(client, id, params, {action = "draft", text = text, base = base}, "Pi did not take the draft")
+  end
+  -- `pi.subagent {project, terminal, instance, agent, operation, text}` sends `text` to a subagent of an optional Pi
+  -- extension (`operation = "send"`), or stops it ("stop"). A finished one goes on with the message.
+  methods["pi.subagent"] = function(client, id, params)
+    local stop, text = params.operation == "stop", params.text
+    if type(params.instance) ~= "string" or type(params.agent) ~= "string" or #params.agent > 64
+        or not stop and (params.operation ~= "send" or type(text) ~= "string" or #text > 32768) then
+      return server.fail(client, id, "invalid_request", "Name the conversation, a subagent, and a message or a stop")
+    end
+    pi_command(client, id, params, {action = "subagent", agent = params.agent, operation = params.operation,
+      text = not stop and text or nil}, "The subagent did not confirm it")
   end
   -- `pi.compact {project, terminal, instance, provider, model, instructions}` compacts Pi's context while Pi is idle.
   -- With a model, a Pi extension compacts with that model. The reply comes when Pi starts the compaction; the

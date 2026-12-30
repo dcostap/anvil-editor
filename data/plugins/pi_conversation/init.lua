@@ -51,7 +51,7 @@ end
 local function shown(view) return view.conversation_shown and view.conversation or nil end
 
 -- A Conversation has the focus through the box that takes its keys.
-local function has_focus(conversation) return conversation ~= nil and core.active_view == conversation.focused end
+local function has_focus(conversation) return conversation ~= nil and core.active_view == conversation:focus_box() end
 
 ---Shows Pi's Conversation in `view`, or its Terminal when `on` is false.
 function M.show(view, on)
@@ -63,20 +63,20 @@ function M.show(view, on)
   if view.conversation then view.conversation.hurry = true end
   view:clear_point_hover()
   if on then panes.register_focus_target(view, view.conversation) end
-  if focused then core.set_active_view(on and view.conversation.focused or view) end
+  if focused then core.set_active_view(on and view.conversation:focus_box() or view) end
   core.redraw = true
 end
 
 -- The Terminal View gives its place, its input and its focus to the Conversation while it shows one.
 function TerminalView:get_focus_view()
   local conversation = shown(self)
-  return conversation and conversation.focused
+  return conversation and conversation:focus_box()
 end
 
 local get_surface_focus_targets = TerminalView.get_surface_focus_targets
 function TerminalView:get_surface_focus_targets()
   local conversation = shown(self)
-  if conversation then return {conversation.focused} end
+  if conversation then return {conversation:focus_box()} end
   return get_surface_focus_targets(self)
 end
 
@@ -95,7 +95,7 @@ function TerminalView:update()
   end
   local conversation = shown(self)
   if not conversation then return end
-  if core.active_view == self then core.set_active_view(conversation.focused) end
+  if core.active_view == self then core.set_active_view(conversation:focus_box()) end
   conversation.position.x, conversation.position.y = self.position.x, self.position.y
   conversation.size.x, conversation.size.y = self.size.x, self.size.y
   conversation:update()
@@ -114,7 +114,7 @@ for _, method in ipairs {"on_mouse_pressed", "on_mouse_moved", "on_mouse_release
   TerminalView[method] = function(self, ...)
     local conversation = shown(self)
     if not conversation then return original(self, ...) end
-    if method == "on_mouse_pressed" and not has_focus(conversation) then core.set_active_view(conversation.focused) end
+    if method == "on_mouse_pressed" and not has_focus(conversation) then core.set_active_view(conversation:focus_box()) end
     local result = conversation[method](conversation, ...)
     self.cursor = conversation.cursor
     return result
@@ -215,12 +215,17 @@ command.add(in_box(), {
     {keywords = {"pi", "agent", "context", "tokens", "limits", "cost"}}),
 })
 
+command.add(in_box(function(conversation) return (conversation.agent_count or 0) > 0 end), {
+  ["conversation:show_subagents"] = command.palette(function(conversation) conversation:pick_agent() end,
+    {keywords = {"pi", "agent", "session", "child", "batch", "list"}}),
+})
+
 command.add(in_box(function(conversation, box) return conversation:can_send(box) end), {
   ["conversation:send_edited"] = function(conversation, box) conversation:send(box) end,
   ["conversation:send_after_work"] = function(conversation, box) conversation:send(box, true) end,
 })
 
-command.add(in_box(function(conversation) return conversation.working end), {
+command.add(in_box(function(conversation) return conversation.working and not conversation.subagent end), {
   ["conversation:take_queue_back"] = function(conversation) conversation:take_queue() end,
 })
 

@@ -537,6 +537,14 @@ During compaction, Anvil's Pi extension accepts messages into a queue for that c
 
 Run `tests/pi-control.test.cjs`, `runtime/machine_terminal.lua`, `runtime/machine_external.lua`, and `ui/external_agent_view.lua` after changes. Use the `project-chat` render scenario for a selected reply target and a draft.
 
+### Pi subagents
+
+An optional Pi extension can run subagents. Anvil's Pi extension (`pi-subagents.cjs`) asks for them on Pi's event bus. `subagents:read` with `{id}` gets `agents` synchronously: a row for each subagent with its title, status, model, times, cost, context and `session_file`. The row of `id` also has its live `text` and running `tools`. `subagents:act` with `{id, action, text, accepted: false, done}` sends `text` to a subagent or stops it. The extension sets `accepted` for a subagent that it runs, and calls `done(error)` once.
+
+A JSON `agent_transcript` takes two more options from a device; the MCP tool does not have them. `subagents` is the `revision` of the last answer, or 0. The reply then has `subagents` with the rows that changed since, `revision`, and `more` when another read has the rest. `subagent` names one: the reply is that subagent's own conversation from its session file, with its row in `subagent`. A reply without `subagent` comes from an older extension and holds Pi's own conversation. Session file paths stay on the Machine. Tool results and notices about subagents have the IDs in `subagents`.
+
+`pi.subagent {project, terminal, instance, agent, operation, text}` sends `text` to a subagent (`send`) or stops it (`stop`). A finished subagent goes on with the message. It fails for a subagent of another subagent.
+
 ## Companion (Android)
 
 `android/` is the Companion's Gradle project (`io.github.dcostap.anvil`). It is a Client of the Machine server. See [Machines](../machines.md).
