@@ -50,11 +50,21 @@ A move during the Saved Screen changes the row that the restore selects. Pages d
 
 It is not the default selection: the next row is, if one exists (`skip_create_path_row`). The user selects it with a move, and a refresh keeps that choice. Each typed character makes a new path, which a worker reads.
 
+Confirming a Create Path Result asks before it creates the file or folder. Cancel returns to the query.
+
 While the top row is a Create Path Result, the new path's Create Path Result takes its place during the read, so the rows do not move. The read's result then replaces it. Enter during the read reads the path first, so it never creates an existing path.
 
 Run `ui/fuzzy_searcher_path_search.lua` after changes. Each query makes new rows. A row's size and edited time come from a worker, which remembers the last answer for each path (`fuzzy_searcher.file_infos`).
 
 A new row of the same file shows that answer at once, and the worker reads the file again. Run `ui/fuzzy_searcher_scrolling.lua` after changes.
+
+## File menu
+
+A right-click on a row with a file or folder opens its Context Menu, and so do Alt+Enter, Shift+F10 and the Menu key on the selected row. The items are in `plugins.fuzzy_searcher.file_menu`. They are the File Tree's actions that need no tree: no Cut, Copy, Paste or Sort. Several selected files have only Open, Delete and the commit actions.
+
+Copy Path keeps the picker open. An action that opens a prompt or a View goes through `fuzzy:close_and_perform`, which closes the picker first. `file:rename` and `file:delete` take paths, so other lists can use them. A row of another Project has no action that changes its files, because that Project's process holds the open Buffers. Project rows and the file picker have no file menu.
+
+Run `ui/fuzzy_searcher_file_menu.lua` after changes. Check the `fuzzy-picker-menu` and `fuzzy-picker-create` render scenarios after visual changes.
 
 ## File drag
 

@@ -45,6 +45,7 @@ local fuzzy_searcher = {
   terminals = require "plugins.fuzzy_searcher.terminals",
   other_projects = require "plugins.fuzzy_searcher.other_projects",
   item_rows = require "plugins.fuzzy_searcher.item_rows",
+  file_menu = require "plugins.fuzzy_searcher.file_menu",
   project_look = require "core.project_look",
   copy_feedback = require "core.copy_feedback",
   encoded_data = require "core.encoded_data",
@@ -232,6 +233,7 @@ local function modal_picker_command_allowed(cmd)
   if type(cmd) ~= "string" then return false end
   return cmd:match("^fuzzy:") ~= nil
       or cmd == "core:open_text_capture"
+      or cmd == "core:show_context_menu"
       or cmd == "core:activate_point_of_interest"
       or cmd == "core:activate_point_of_interest_alternate"
       or cmd == "pane:focus_local_next"
@@ -5161,6 +5163,8 @@ function FSView:on_modal_key_pressed(key, ...)
     else
       return "keymap"
     end
+  elseif picker_cmd == "core:show_context_menu" then
+    self:show_result_menu(self.selected)
   elseif picker_cmd then
     ensure_input_focus(self)
     fuzzy_focus_log("key-picker-command", self,
@@ -5222,6 +5226,29 @@ function FSView:result_at_point(x, y)
   return nil
 end
 
+---Opens the menu of a row: a Bookmark's actions, or the Context Menu of a file or folder. A menu from the keyboard
+---has no point.
+function FSView:show_result_menu(index, x, y)
+  local r = self.results[index]
+  if not r or r.header or self.file_picker then return false end
+  if r.kind == "bookmark" then
+    local source = self.source_view
+    self:close()
+    require("plugins.bookmarks").actions(r.bookmark, source)
+    return true
+  end
+  local items = fuzzy_searcher.file_menu.items(self, index)
+  if not items then return false end
+  local m = self:list_metrics(style.code_font)
+  local first, shift = self:displayed_list_offset(m)
+  local inset = fuzzy_searcher.card_inset()
+  -- The wheel can scroll the selected row out of the list.
+  local row_y = common.clamp(m.results_top + (index - first) * m.lh - shift, m.results_top, m.results_bottom - m.lh)
+  local anchor = { x = m.x + inset, y = row_y, w = m.list_w - 2 * inset, h = m.lh }
+  return require("core.context_menu").open(x or anchor.x, y or anchor.y + anchor.h, items,
+    { button = x and "right" or nil, anchor = anchor })
+end
+
 function FSView:on_mouse_pressed(button, x, y, clicks)
   if self.closing then return false end
   self.mouse.x, self.mouse.y = x, y
@@ -5266,10 +5293,10 @@ function FSView:on_mouse_pressed(button, x, y, clicks)
   end
 
   local hit = self:result_at_point(x, y)
-  if button == "right" and type(hit) == "number" and self.results[hit].kind == "bookmark" then
-    local mark, source = self.results[hit].bookmark, self.source_view
-    self:close()
-    require("plugins.bookmarks").actions(mark, source)
+  if button == "right" and type(hit) == "number" and not self.results[hit].header then
+    -- A right-click on a row outside the selection selects that row.
+    if #self:target_results(hit) == 1 then self:select_result(hit) end
+    self:show_result_menu(hit, x, y)
     return true
   end
   if hit == "scroll-up" then
@@ -8149,8 +8176,21 @@ function FSView:result_file_path(r)
     return common.normalize_path(fullpath(r))
   end
 
+  -- A folder that Path Search found outside the file index.
+  if r.kind == "path" and r.is_folder then return common.normalize_path(r.path) end
+
   local path = r.buffer and r.buffer.abs_filename
   if path and path ~= "" then return common.normalize_path(path) end
+end
+
+---The selected rows when the row is one of them, or else only that row.
+function FSView:target_results(index)
+  local rows, included = {}, false
+  for _, i in ipairs(self:get_selected_result_indices()) do
+    rows[#rows + 1] = self.results[i]
+    included = included or i == index
+  end
+  return included and rows or { self.results[index] }
 end
 
 function FSView:reveal_selected_in_explorer()
@@ -8171,13 +8211,8 @@ end
 -- A drag takes the selected rows when it starts on one of them, or else only its own row. Files on another
 -- Machine have no path on this PC, so they stay out.
 function FSView:drag_file_paths(index)
-  local indices = self:get_selected_result_indices()
-  local selected = false
-  for _, i in ipairs(indices) do selected = selected or i == index end
-  if not selected then indices = { index } end
   local paths, seen = {}, {}
-  for _, i in ipairs(indices) do
-    local r = self.results[i]
+  for _, r in ipairs(self:target_results(index)) do
     local path = self:result_file_path(r)
     local key = path and common.path_compare_key(path)
     if path and not seen[key] and not require("core.fs").on_machine(path)
@@ -8216,6 +8251,23 @@ function FSView:open_selected_in_filetree()
   }
   self:close()
   return command.perform_with_context("filetree:open_at_current_path", context, path)
+end
+
+---Opens the selected file in the Pane to the right, or in a new split.
+function FSView:open_selected_right()
+  local r, path = self:selected_result(), self:selected_file_path()
+  local source = panes.find(self.source_pane) or panes.active()
+  if not path or not source then return false end
+  local right = panes.neighbor(source, "right")
+  self:close()
+  return core.open_file(path, {
+    pane = right or source,
+    placement = right and "current" or "split",
+    direction = not right and "right" or nil,
+    line = r.line, col = r.col,
+    focus = true,
+    reason = "fuzzy-searcher-open-right",
+  }) ~= nil
 end
 
 function FSView:restore_activation_focus(new_group)
@@ -8427,9 +8479,18 @@ function FSView:activate_create_path(r, new_group)
     return self:open_file_result({ kind = "path", file = path, abs_path = path, line = r.line }, new_group)
   end
 
+  -- Enter can reach this row by mistake, so the disk changes only after a confirmation.
+  core.nag_view:show(r.is_folder and "Create Folder?" or "Create File?", common.home_encode(path), {
+    { text = "Create", default_yes = true },
+    { text = "Cancel", default_no = true },
+  }, function(option)
+    if option.default_yes then self:create_path(r, path, new_group) end
+  end)
+end
+
+function FSView:create_path(r, path, new_group)
   -- On a Machine each change waits for the Machine's reply, so it runs in a thread.
   local file_ops = require("core.file_ops")
-  local opened
   file_ops.run(path, function()
     if r.is_folder then
       local created, err = file_ops.mkdirp(path)
@@ -8466,9 +8527,8 @@ function FSView:activate_create_path(r, new_group)
     end
     core.log_quiet("Fuzzy Path Search: created file path_len=%d", #path)
     path_search.forget_direct_info(path)
-    opened = self:open_file_result({ kind = "path", file = path, abs_path = path, line = r.line }, new_group)
+    self:open_file_result({ kind = "path", file = path, abs_path = path, line = r.line }, new_group)
   end)
-  return opened
 end
 
 -- The Machine adds the folder to its Projects, then the folder opens as a Project, as the Machines dialog opens one.
@@ -9646,6 +9706,10 @@ end, {
   ["fuzzy:confirm"] = picker_confirm,
   ["fuzzy:confirm_new_group"] = picker_confirm_new_group,
   ["fuzzy:reveal_selected_in_explorer"] = picker_reveal_selected_in_explorer,
+  ["fuzzy:open_selected_right"] = function()
+    local view = current_picker()
+    if view then return view:open_selected_right() end
+  end,
   ["fuzzy:fill_prompt_from_selected"] = function()
     local view = current_picker()
     if view then return view:fill_prompt_from_selected() end
@@ -9686,8 +9750,25 @@ command.set_metadata("fuzzy:select_next", { record_last = false })
 command.set_metadata("fuzzy:select_previous", { record_last = false })
 command.set_metadata("fuzzy:toggle_result_marks", { record_last = false })
 command.set_metadata("fuzzy:fill_prompt_from_selected", { record_last = false })
+command.set_metadata("fuzzy:close_and_perform", { record_last = false })
 command.set_metadata("fuzzy:prompt_history_previous", { record_last = false })
 command.set_metadata("fuzzy:prompt_history_next", { record_last = false })
+
+-- Performs another command for the selected row. The row's path takes the place of the command's source View.
+command.add(function(name, ...)
+  return picker_active() and type(name) == "string" and command.is_valid(name, ...)
+end, {
+  ["fuzzy:close_and_perform"] = function(name, ...)
+    local view = current_picker()
+    local context = {
+      source_view = view:selected_file_path(),
+      source_pane = panes.find(view.source_pane) or panes.active(),
+      placement = "current",
+    }
+    view:close()
+    return command.perform_with_context(name, context, ...)
+  end,
+})
 
 command.add(picker_active, {
   ["fuzzy:open_selected_in_filetree"] = function()

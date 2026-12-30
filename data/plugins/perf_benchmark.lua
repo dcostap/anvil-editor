@@ -1018,7 +1018,7 @@ local function setup_scenario()
   if benchmark.scenario:find("^fuzzy%-picker") then
     local query = ({ ["fuzzy-picker-text"] = "#value", ["fuzzy-picker-commands"] = ">editor",
       ["fuzzy-picker-projects"] = "@", ["fuzzy-picker-other-projects"] = "render-bench",
-      ["fuzzy-picker-other-text"] = "#render-bench" })[benchmark.scenario]
+      ["fuzzy-picker-other-text"] = "#render-bench", ["fuzzy-picker-create"] = "./notes/new.md" })[benchmark.scenario]
       or "bench"
     if benchmark.scenario == "fuzzy-picker-projects" then
       -- The Project Sidebar's scene model, as the shell reports it.
@@ -1058,7 +1058,11 @@ local function setup_scenario()
     -- The picker needs the window's final layout.
     core.add_thread(function()
       coroutine.yield(0.2)
-      require("plugins.fuzzy_searcher").open(query)
+      local picker = require("plugins.fuzzy_searcher").open(query)
+      local create = benchmark.scenario == "fuzzy-picker-create"
+      if not create and benchmark.scenario ~= "fuzzy-picker-menu" then return end
+      repeat coroutine.yield(0.05) until picker:selected_result() and not picker:search_running()
+      if create then picker:confirm() else picker:show_result_menu(picker.selected) end
     end)
   end
 

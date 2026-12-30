@@ -187,6 +187,7 @@ test.describe("File Search on a Machine", function()
     end
     test.ok(wait_until(create_row), "status=" .. tostring(picker.status))
     picker:activate_create_path(create_row())
+    command.perform("core:select_dialog_yes")
     test.ok(wait_until(function() return system.get_file_info(machine_copy(context, path)) ~= nil end),
       "The Machine has no new file")
     test.ok(wait_until(function()

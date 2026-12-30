@@ -262,6 +262,8 @@ SCENARIOS["fuzzy-picker-commands"] = dict(SCENARIOS["fuzzy-picker-files"])
 SCENARIOS["fuzzy-picker-projects"] = dict(SCENARIOS["fuzzy-picker-files"])
 SCENARIOS["fuzzy-picker-other-projects"] = dict(SCENARIOS["fuzzy-picker-files"])
 SCENARIOS["fuzzy-picker-other-text"] = dict(SCENARIOS["fuzzy-picker-files"])
+SCENARIOS["fuzzy-picker-menu"] = dict(SCENARIOS["fuzzy-picker-files"])
+SCENARIOS["fuzzy-picker-create"] = dict(SCENARIOS["fuzzy-picker-files"])
 # The Git View Log over a small fixture repository, with the newest commit's details.
 SCENARIOS["git-view"] = dict(SCENARIOS["fuzzy-picker-files"])
 SCENARIOS["git-view-light"] = dict(SCENARIOS["git-view"], theme="light")

@@ -604,12 +604,12 @@ local function create_empty_file(text, source_view)
   end
 end
 
--- Asks for a path below the default folder. A folder prompt creates a folder even without a trailing separator.
-local function enter_new_path(label, folder)
+-- Asks for a path below `directory`, or below the default folder. A folder prompt creates a folder even without a trailing separator.
+local function enter_new_path(label, folder, directory)
   local panes = require "core.panes"
   local source_view = panes.owner_for_view(core.active_view) or core.active_view
   core.global_prompt_bar:enter(label, {
-    text = default_new_file_text(),
+    text = type(directory) == "string" and prompt_text_for_directory(directory) or default_new_file_text(),
     submit = function(text)
       local trimmed = trim_path_input(text)
       if folder and trimmed ~= "" and not path_text_is_directory(trimmed) then text = trimmed .. PATHSEP end
@@ -625,8 +625,8 @@ local function enter_new_path(label, folder)
 end
 
 command.add(nil, {
-  ["editor:new_file_with_path"] = function() enter_new_path("New File or Folder") end,
-  ["editor:new_folder_with_path"] = command.palette(function() enter_new_path("New Folder", true) end),
+  ["editor:new_file_with_path"] = function(directory) enter_new_path("New File or Folder", false, directory) end,
+  ["editor:new_folder_with_path"] = command.palette(function(directory) enter_new_path("New Folder", true, directory) end),
 })
 
 keymap.add_direct {

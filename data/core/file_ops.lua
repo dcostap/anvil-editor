@@ -182,6 +182,23 @@ function file_ops.move(from, to)
   return os.rename(from, to)
 end
 
+-- Points open Buffers and Bookmarks at the new path of a file or folder that moved.
+function file_ops.follow_move(from, to, entry_type)
+  for _, buffer in ipairs(core.buffers) do
+    local filename, moved = buffer.abs_filename, nil
+    if filename and common.path_equals(filename, from) then
+      moved = to
+    elseif filename and entry_type == "dir" and common.path_belongs_to(filename, from) then
+      moved = to .. filename:sub(#from + 1)
+    end
+    if moved then
+      buffer:set_filename(core.normalize_to_project_dir(moved), moved)
+      buffer:reset_syntax()
+    end
+  end
+  require("core.bookmarks").move_path(from, to, entry_type)
+end
+
 -- Copies a file, or a folder with its content. Links are not copied. It fails when the target exists.
 function file_ops.copy(from, to)
   if fs.on_machine(from) or fs.on_machine(to) then return machine_change("files.copy", {from = from, to = to}) end

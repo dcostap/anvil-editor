@@ -304,22 +304,6 @@ local function in_project(abs, project_root)
   return common.path_equals(abs, project_root) or common.path_belongs_to(abs, project_root)
 end
 
-local function update_open_buffers_after_rename(old_abs, new_abs, entry_type)
-  for _, buffer in ipairs(core.buffers) do
-    local filename = buffer.abs_filename
-    local mapped
-    if common.path_equals(filename, old_abs) then
-      mapped = new_abs
-    elseif entry_type == "dir" and filename and common.path_belongs_to(filename, old_abs) then
-      mapped = new_abs .. filename:sub(#old_abs + 1)
-    end
-    if mapped then
-      buffer:set_filename(core.normalize_to_project_dir(mapped), mapped)
-      buffer:reset_syntax()
-    end
-  end
-end
-
 local function parent_dir(path)
   return common.dirname(path)
 end
@@ -3269,8 +3253,7 @@ local function apply_plan_now(self, plan)
     if not ok then core.error("File Tree: move failed: %s", err); return end
     selection_path_map[path_key(op.from)] = op.to
     selection_path_map.__moves[#selection_path_map.__moves + 1] = { from = op.from, to = op.to }
-    update_open_buffers_after_rename(op.from, op.to, op.type)
-    require("core.bookmarks").move_path(op.from, op.to, op.type)
+    file_ops.follow_move(op.from, op.to, op.type)
     core.log("File Tree: moved %s -> %s", op.from, op.to)
     changed = true
   end

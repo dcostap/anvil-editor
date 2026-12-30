@@ -490,8 +490,9 @@ local function on_mouse_pressed(button, x, y, clicks)
   end
   local host = state.host
   context_menu.close()
-  -- A right-click elsewhere opens the menu of that place instead.
-  if button == "right" and not host:on_mouse_pressed(button, x, y, clicks) then
+  -- A right-click elsewhere opens the menu of that place instead. The place can be a modal owner under this menu.
+  if button == "right" and not (host.dispatch_modal_input and host:dispatch_modal_input("mouse_pressed", button, x, y, clicks))
+      and not host:on_mouse_pressed(button, x, y, clicks) then
     keymap.on_mouse_pressed(button, x, y, clicks)
   end
   return true
