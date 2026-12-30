@@ -228,9 +228,21 @@ local function state_for(view)
   return state
 end
 
----The outline's rect, its entries, and the index of the current entry, or
----nil when the view shows no outline.
-function heading_outline.layout(view)
+local function ensure_entry_layout(heading, index, x, width, top, row_h, offset, font, title_gap, indent_step, min_width)
+  local text_x = x + title_gap + heading.depth * indent_step
+  local text_width = x + width - text_x
+  if heading.fit_width ~= text_width or heading.fit_font ~= font or heading.column_width ~= width then
+    heading.fit_width, heading.fit_font, heading.column_width = text_width, font, width
+    heading.shown_title = fit_text(font, heading.title, text_width)
+    -- Keep short labels easy to click without claiming the unused margin.
+    heading.w = math.min(width, math.max(min_width,
+      text_x - x + font:get_width(heading.shown_title) + title_gap))
+  end
+  heading.x, heading.y, heading.h = x, top + (index - 1) * row_h - offset, row_h
+  heading.text_x = text_x
+end
+
+local function layout_internal(view, populate_mode)
   if not (view.buffer and live_mode(view)) then return nil end
   local x, width = column(view)
   if not x then return nil end
@@ -249,27 +261,33 @@ function heading_outline.layout(view)
     offset_target = common.clamp((current - 0.5) * row_h - height / 2, 0, content_h - height)
   end
   local offset = math.min(state.offset, math.max(0, content_h - height))
-  -- The headings stay until the outline changes, so each one keeps its
-  -- entry fields. A long document has thousands of headings, and layout runs
-  -- in each update and draw.
-  for index, heading in ipairs(list) do
-    local text_x = x + scaled(TITLE_GAP) + heading.depth * scaled(INDENT)
-    local text_width = x + width - text_x
-    if heading.fit_width ~= text_width or heading.fit_font ~= font or heading.column_width ~= width then
-      heading.fit_width, heading.fit_font, heading.column_width = text_width, font, width
-      heading.shown_title = fit_text(font, heading.title, text_width)
-      -- Keep short labels easy to click without claiming the unused margin.
-      heading.w = math.min(width, math.max(scaled(MIN_WIDTH),
-        text_x - x + font:get_width(heading.shown_title) + scaled(TITLE_GAP)))
+  local title_gap = scaled(TITLE_GAP)
+  local indent_step = scaled(INDENT)
+  local min_width = scaled(MIN_WIDTH)
+  local first_visible, last_visible = 1, #list
+  if populate_mode == "visible" then
+    first_visible = math.max(1, math.floor(offset / row_h) + 1)
+    last_visible = math.min(#list, math.ceil((offset + height) / row_h) + 1)
+    for index = first_visible, last_visible do
+      ensure_entry_layout(list[index], index, x, width, top, row_h, offset, font, title_gap, indent_step, min_width)
     end
-    heading.x, heading.y, heading.h = x, top + (index - 1) * row_h - offset, row_h
-    heading.text_x = text_x
+  elseif populate_mode == "all" then
+    for index = 1, #list do
+      ensure_entry_layout(list[index], index, x, width, top, row_h, offset, font, title_gap, indent_step, min_width)
+    end
   end
   return {
     x = x, y = top, w = width, h = height, row_h = row_h, font = font,
     entries = list, current = current, offset = offset, offset_target = offset_target,
-    content_h = content_h,
+    content_h = content_h, first_visible = first_visible, last_visible = last_visible,
+    title_gap = title_gap, indent_step = indent_step, min_width = min_width,
   }
+end
+
+---The outline's rect, its entries, and the index of the current entry, or
+---nil when the view shows no outline.
+function heading_outline.layout(view)
+  return layout_internal(view, "all")
 end
 
 local function entry_at(layout, x, y)
@@ -278,12 +296,17 @@ local function entry_at(layout, x, y)
   then
     return nil
   end
-  for index, entry in ipairs(layout.entries) do
-    if y >= entry.y and y < entry.y + entry.h
-      and x >= entry.x and x < entry.x + entry.w
-    then
-      return index, entry
-    end
+  local index = math.floor((y - layout.y + layout.offset) / layout.row_h) + 1
+  local entry = layout.entries[index]
+  if not entry then return nil end
+  ensure_entry_layout(
+    entry, index, layout.x, layout.w, layout.y, layout.row_h, layout.offset,
+    layout.font, layout.title_gap, layout.indent_step, layout.min_width
+  )
+  if y >= entry.y and y < entry.y + entry.h
+    and x >= entry.x and x < entry.x + entry.w
+  then
+    return index, entry
   end
 end
 
@@ -333,7 +356,7 @@ end
 -- marker glides like the Project Sidebar's selection.
 local function animate(view)
   local state = view.__heading_outline
-  local layout = heading_outline.layout(view)
+  local layout = layout_internal(view, "none")
   if not layout then
     state.alpha = 0
     state.marker:reset()
@@ -355,7 +378,7 @@ end
 
 function heading_outline.draw(view)
   local state = view.__heading_outline
-  local layout = heading_outline.layout(view)
+  local layout = layout_internal(view, "visible")
   state.layout = layout
   if not layout or state.alpha <= 0 then return end
   local alpha = state.alpha
@@ -370,7 +393,9 @@ function heading_outline.draw(view)
   local dim = faded(state, "dim_color", style.dim, alpha)
   local bright = faded(state, "bright_color", style.text, alpha)
   local text_y = math.floor((layout.row_h - font:get_height()) / 2)
-  for index, entry in ipairs(layout.entries) do
+  local entries = layout.entries
+  for index = layout.first_visible, layout.last_visible do
+    local entry = entries[index]
     if entry.y + entry.h >= layout.y and entry.y <= layout.y + layout.h then
       local color = index == state.hover and bright or entry_color(state, index, layout.row_h, layout.offset, dim, bright)
       renderer.draw_text(font, entry.shown_title, entry.text_x, entry.y + text_y, color)
@@ -399,7 +424,7 @@ local function on_mouse_moved(view, x, y)
 end
 
 local function on_mouse_pressed(view, button, x, y)
-  local _, entry = entry_at(heading_outline.layout(view), x, y)
+  local _, entry = entry_at(layout_internal(view, "none"), x, y)
   if not (entry and button == "left") then
     if view:scrollbar_overlaps_point(x, y) then view.__heading_outline.follow_caret = false end
     return false

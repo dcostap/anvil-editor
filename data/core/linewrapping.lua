@@ -471,6 +471,8 @@ local function new_measurement_context(buffer, default_font, textview)
     char_widths = {},
     extra_indent_widths = {},
     has_line_render_providers = has_line_render_providers,
+    can_precompute_metrics = textview and textview.can_precompute_wrapped_line_metrics
+      and textview:can_precompute_wrapped_line_metrics() or false,
     -- A Text View with this flag starts its continuation rows at its left edge.
     flush_continuation = textview and textview.wrap_continuation_flush or nil,
     presentations = has_line_render_providers and {} or nil,
@@ -680,15 +682,29 @@ local function compute_line(
   local may_have_render_line = textview and textview.get_line_render
     and (not measurement or measurement.has_line_render_providers)
   if may_have_render_line then
-    local render_line = textview:resolve_line_render(line)
+    local render_line, signature = textview:resolve_line_render(line)
     if measurement and measurement.presentations then
       measurement.presentations[line] = {
         source_line = buffer.lines[line],
         render_line = render_line or false,
+        signature = signature,
       }
     end
     if render_line and render_line.disable_wrapping then
       return finish({ start_col }, 0, "rendered_disabled")
+    end
+    if render_line and visible_end_col < start_col then
+      local frags = render_line.fragments
+      local empty = not frags or #frags == 0
+        or (#frags == 1 and not frags[1].widget and (frags[1].text or "") == "" and (frags[1].width or 0) == 0)
+      if empty then
+        local continuation_font = render_line.continuation_indent_font or default_font
+        local bw = clamp_continuation_indent_width(
+          continuation_indent_width(continuation_font, line_text, measurement) or 0,
+          width
+        )
+        return finish({ start_col }, bw, "rendered_disabled")
+      end
     end
     local has_non_inline_widget = false
     for _, fragment in ipairs(render_line and render_line.fragments or {}) do
@@ -698,6 +714,65 @@ local function compute_line(
       end
     end
     if render_line and not has_non_inline_widget then
+      if start_col == 1 and not render_line.continuation_indent_col
+        and not render_line.__native_text_layout_cache
+        and width < math.huge
+      then
+        local effective_width = width - (render_line.wrap_right_inset or 0)
+        if effective_width > 0 then
+          local frags = render_line.fragments
+          local total_x = render_line.x_offset or 0
+          local cursor = 1
+          local fits = frags ~= nil
+          if fits then
+            for fi = 1, #frags do
+              local fragment = frags[fi]
+              local col1 = fragment.source_col1 or 1
+              local col2 = fragment.source_col2 or col1
+              if col1 ~= cursor or col2 < col1
+                or fragment.layout_x ~= nil
+                or (fragment.text_x_offset or 0) ~= 0
+              then
+                fits = false
+                break
+              end
+              cursor = col2
+              if not fragment.hidden then
+                local fw = fragment.width
+                if not fw then
+                  if fragment.widget then
+                    fw = fragment.widget.width or 0
+                  else
+                    local ftext = fragment.text or ""
+                    if #ftext > 0 then
+                      if ftext:find("\t", 1, true) then
+                        fits = false
+                        break
+                      end
+                      fw = (fragment.font or default_font):get_width(ftext)
+                    else
+                      fw = 0
+                    end
+                  end
+                end
+                total_x = total_x + fw
+                if total_x > effective_width then
+                  fits = false
+                  break
+                end
+              end
+            end
+          end
+          if fits and cursor == visible_end_col + 1 then
+            local continuation_font = render_line.continuation_indent_font or default_font
+            local bw = clamp_continuation_indent_width(
+              continuation_indent_width(continuation_font, line_text, measurement) or 0,
+              width
+            )
+            return finish({ 1 }, bw, "rendered_single_row")
+          end
+        end
+      end
       if perf_active then
         perf_bytes = math.max(0, visible_end_col - start_col + 1)
         local visible_text = line_text:sub(start_col, visible_end_col)
@@ -933,6 +1008,30 @@ function LineWrapping.compute_lines_breaks(
     perf_frame_add("linewrapping_fragment_wrap_lines", #rendered)
     perf_elapsed("linewrapping_fragment_wrap_ms", perf_start)
   end
+  if textview and measurement and measurement.presentations then
+    local can_metrics = measurement.can_precompute_metrics
+    local bg_compact = textview.__async_wrap_background_pass == true and #buffer.lines > 2500
+    local presentations = measurement.presentations
+    for index = 1, count do
+      local line = lines[index]
+      local p = presentations[line]
+      if p then
+        local rl = p.render_line
+        local row_count = breaks[index] and #breaks[index] or 1
+        if row_count < 1 then row_count = 1 end
+        p.plan_id = textview:get_render_plan_id(rl)
+        if can_metrics then
+          p.first_h, p.mid_h, p.final_h = textview:compute_line_metrics_from_render_line(
+            rl or nil, row_count
+          )
+        end
+        if bg_compact and p.signature ~= nil and not (rl and rl.markdown_projected) then
+          p.layout_width = rl and rl.markdown_layout_width or nil
+          p.render_line = nil
+        end
+      end
+    end
+  end
   return breaks, line_begin_widths, count
 end
 
@@ -963,6 +1062,7 @@ function LineWrapping.clear_wrap_cache(textview)
   textview.wrapped_line_to_idx = nil
   textview.wrapped_line_offsets = nil
   textview.wrapped_presentations = nil
+  textview.wrapped_metric_state_key = nil
   textview.wrapped_settings = nil
   textview.wrapped_buffer_line_count = nil
   textview.wrapped_text_revision = nil
@@ -1054,6 +1154,7 @@ local function set_provisional_rows(textview, settings)
   textview.wrapped_line_to_idx = wrapped_line_to_idx
   textview.wrapped_line_offsets = wrapped_line_offsets
   textview.wrapped_presentations = presentations
+  textview.wrapped_metric_state_key = nil
   textview.wrapped_settings = settings
   textview.wrapped_buffer_line_count = #buffer.lines
   textview.wrapped_text_revision = buffer.text_revision or 0
@@ -1106,6 +1207,8 @@ function LineWrapping.reconstruct_breaks(textview, default_font, width)
       end
     end
     textview.wrapped_presentations = measurement.presentations
+    textview.wrapped_metric_state_key = measurement.can_precompute_metrics
+      and textview:get_wrap_metric_state_key() or nil
   else
     LineWrapping.clear_wrap_cache(textview)
   end
@@ -1257,6 +1360,8 @@ function LineWrapping.reconstruct_breaks_async(textview, default_font, width, op
       textview.wrapped_line_to_idx = wrapped_line_to_idx
       textview.wrapped_line_offsets = token.wrapped_line_offsets
       textview.wrapped_presentations = token.measurement.presentations
+      textview.wrapped_metric_state_key = token.measurement.can_precompute_metrics
+        and textview:get_wrap_metric_state_key() or nil
       textview.wrapped_settings = token.settings
       textview.wrapped_buffer_line_count = token.line_count
       textview.wrapped_text_revision = token.revision
@@ -1334,10 +1439,14 @@ function LineWrapping.reconstruct_breaks_async(textview, default_font, width, op
           if #batch >= 256 then break end
         end
       end
+      textview.__async_wrap_background_pass = true
+      textview.__async_wrap_slice_id = (textview.__async_wrap_slice_id or 0) + 1
       local line_breaks, offsets, done = LineWrapping.compute_lines_breaks(
         buffer, default_font, batch, width, token.measurement.mode,
         textview, token.measurement, { deadline = deadline }
       )
+      textview.__async_wrap_background_pass = nil
+      textview:clear_async_wrap_bg_cache()
       for index = 1, done do
         local line = batch[index]
         token.line_breaks[line] = line_breaks[index]
@@ -1364,9 +1473,19 @@ function LineWrapping.reconstruct_breaks_async(textview, default_font, width, op
     return "pending"
   end
 
+  local function awaiting_first_markdown_parse()
+    local owner = textview.__markdown_live_owner
+    local model = owner and owner.semantic_model
+    return model ~= nil and model.status == "pending" and model.result == nil
+  end
+
   -- Each step of a live resize restarts this rebuild, so slices measured
   -- during the resize would be discarded. Measure once the resize stops.
-  local status = core.live_resize_active() and "pending" or advance()
+  -- Likewise, while a Markdown document's first parse is still pending on its
+  -- worker, visible rows are already wrapped; wait briefly so offscreen slices
+  -- measure real semantics instead of raw source that will be discarded.
+  local status = (core.live_resize_active() or awaiting_first_markdown_parse())
+    and "pending" or advance()
   token.advance = advance
   if status == "pending" then
     core.log_quiet(
@@ -1375,9 +1494,9 @@ function LineWrapping.reconstruct_breaks_async(textview, default_font, width, op
     )
     core.add_thread(function()
       while true do
-        if core.live_resize_active() then
+        if core.live_resize_active() or awaiting_first_markdown_parse() then
           if textview.__async_wrap_reconstruction ~= token then return end
-          coroutine.yield(0.02)
+          coroutine.yield(0.01)
         elseif advance() == "pending" then
           coroutine.yield(0)
         else

@@ -256,6 +256,31 @@ const char *anvil_worker_treesitter_index_result_project_path(const AnvilWorkerT
 const char *anvil_worker_treesitter_index_result_project_relpath(const AnvilWorkerTreeSitterIndexResult *result);
 bool anvil_worker_treesitter_index_result_project_symbol_at(const AnvilWorkerTreeSitterIndexResult *result, uint32_t index, AnvilTSProjectSymbolView *view);
 bool anvil_worker_treesitter_index_result_project_usage_at(const AnvilWorkerTreeSitterIndexResult *result, uint32_t index, AnvilTSProjectUsageView *view);
+#define ANVIL_MD_LINE_HEADING        (1u << 0)
+#define ANVIL_MD_LINE_PARAGRAPH      (1u << 1)
+#define ANVIL_MD_LINE_QUOTE          (1u << 2)
+#define ANVIL_MD_LINE_LIST           (1u << 3)
+#define ANVIL_MD_LINE_CODE_FENCED    (1u << 4)
+#define ANVIL_MD_LINE_RAW_BLOCK      (1u << 5)
+#define ANVIL_MD_LINE_THEMATIC_BREAK (1u << 6)
+#define ANVIL_MD_LINE_TABLE          (1u << 7)
+#define ANVIL_MD_LINE_COMMENT        (1u << 8)
+#define ANVIL_MD_LINE_FORMATTING     (1u << 9)
+#define ANVIL_MD_LINE_LINK           (1u << 10)
+#define ANVIL_MD_LINE_MATH           (1u << 11)
+#define ANVIL_MD_LINE_HARD_BREAK     (1u << 12)
+#define ANVIL_MD_LINE_FOOTNOTE       (1u << 13)
+#define ANVIL_MD_LINE_TAG            (1u << 14)
+#define ANVIL_MD_LINE_OTHER          (1u << 15)
+
+uint32_t anvil_worker_treesitter_index_result_markdown_line_mask_count(
+  const AnvilWorkerTreeSitterIndexResult *result
+);
+uint32_t anvil_worker_treesitter_index_result_markdown_line_mask(
+  const AnvilWorkerTreeSitterIndexResult *result,
+  uint32_t line
+);
+
 uint32_t anvil_worker_treesitter_index_result_captures_for_lines(
   const AnvilWorkerTreeSitterIndexResult *result,
   const char *kind,

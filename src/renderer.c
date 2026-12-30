@@ -1977,6 +1977,13 @@ static void font_set_shaped_run_x_offset(RenFont *font, ShapedRunCacheEntry *run
   }
 }
 
+static hb_buffer_t *g_scratch_hb_buffer = NULL;
+
+static hb_buffer_t *renderer_scratch_hb_buffer(void) {
+  if (!g_scratch_hb_buffer) g_scratch_hb_buffer = hb_buffer_create();
+  return g_scratch_hb_buffer;
+}
+
 static ShapedRunCacheEntry font_get_shaped_run(
   hb_buffer_t *buffer, RenFont *font, const char *text, size_t len, TextStatsPhase phase
 ) {
@@ -2054,7 +2061,6 @@ double ren_font_group_get_width(RenFont **fonts, const char *text, size_t len, R
   g_text_frame_stats.width_bytes += len;
   double width = 0;
   const char* end = text + len;
-  hb_buffer_t *hb_buffer = NULL;
 
   bool set_x_offset = x_offset == NULL;
   while (text < end) {
@@ -2073,8 +2079,7 @@ double ren_font_group_get_width(RenFont **fonts, const char *text, size_t len, R
       g_text_frame_stats.width_shape_probe_bytes += (uint64_t)(run_end - char_start);
       if (text_needs_shaping(char_start, run_end)) {
         g_text_frame_stats.width_shaped_runs++;
-        if (!hb_buffer)
-          hb_buffer = hb_buffer_create();
+        hb_buffer_t *hb_buffer = renderer_scratch_hb_buffer();
         if (hb_buffer)
           width += shaped_run_get_width(hb_buffer, font, char_start, run_end - char_start, x_offset, &set_x_offset);
       } else {
@@ -2093,8 +2098,6 @@ double ren_font_group_get_width(RenFont **fonts, const char *text, size_t len, R
       }
     }
   }
-  if (hb_buffer)
-    hb_buffer_destroy(hb_buffer);
   if (!set_x_offset)
     *x_offset = 0;
 #ifdef ANVIL_USE_SDL_RENDERER
@@ -2495,7 +2498,6 @@ double ren_draw_text_transformed(
   double original_pen_x = pen_x;
   y = (transform.offset_y + y * output_scale) * surface_scale_y;
   const char* end = text + len;
-  hb_buffer_t *hb_buffer = NULL;
   DrawGlyphContext draw_context = {
     .rs = rs,
     .surface = surface,
@@ -2539,10 +2541,9 @@ double ren_draw_text_transformed(
         last_pen_x = pen_x;
       }
       if (text_needs_shaping(char_start, run_end)) {
-        if (!hb_buffer)
-          hb_buffer = hb_buffer_create();
-        if (hb_buffer)
-          pen_x = draw_shaped_run(hb_buffer, &draw_context, fonts, font, char_start, run_end - char_start, pen_x, y);
+        hb_buffer_t *scratch = renderer_scratch_hb_buffer();
+        if (scratch)
+          pen_x = draw_shaped_run(scratch, &draw_context, fonts, font, char_start, run_end - char_start, pen_x, y);
       } else {
         pen_x = draw_unshaped_run(&draw_context, fonts, char_start, run_end, pen_x, original_pen_x, y, tab);
       }
@@ -2575,8 +2576,6 @@ double ren_draw_text_transformed(
       pen_x += adv;
     }
   }
-  if (hb_buffer)
-    hb_buffer_destroy(hb_buffer);
   if (last)
     draw_font_decoration(rs, last, last_pen_x, pen_x, y, surface_scale_x, surface_scale_y, output_scale, color, underline, strikethrough);
   return x + (pen_x - original_pen_x) / (surface_scale_x * output_scale);
@@ -2602,7 +2601,6 @@ bool ren_draw_text_d3d11(SDL_Window *window, RenRect clip, RenFont **fonts, cons
   double original_pen_x = pen_x;
   y *= surface_scale_y;
   const char* end = text + len;
-  hb_buffer_t *hb_buffer = NULL;
   DrawGlyphContext draw_context = {
     .rs = NULL,
     .surface = NULL,
@@ -2639,10 +2637,9 @@ bool ren_draw_text_d3d11(SDL_Window *window, RenRect clip, RenFont **fonts, cons
       const char *run_end = next_shaped_run(fonts, text, end, font, TEXT_STATS_RENDER);
       g_text_frame_stats.render_shape_probe_bytes += (uint64_t)(run_end - char_start);
       if (text_needs_shaping(char_start, run_end)) {
-        if (!hb_buffer)
-          hb_buffer = hb_buffer_create();
-        if (hb_buffer)
-          pen_x = draw_shaped_run(hb_buffer, &draw_context, fonts, font, char_start, run_end - char_start, pen_x, y);
+        hb_buffer_t *scratch = renderer_scratch_hb_buffer();
+        if (scratch)
+          pen_x = draw_shaped_run(scratch, &draw_context, fonts, font, char_start, run_end - char_start, pen_x, y);
       } else {
         pen_x = draw_unshaped_run(&draw_context, fonts, char_start, run_end, pen_x, original_pen_x, y, tab);
       }
@@ -2663,8 +2660,6 @@ bool ren_draw_text_d3d11(SDL_Window *window, RenRect clip, RenFont **fonts, cons
       pen_x += font_get_xadvance(fonts[0], codepoint, metric, pen_x - original_pen_x, tab);
     }
   }
-  if (hb_buffer)
-    hb_buffer_destroy(hb_buffer);
   return !draw_context.d3d11_failed;
 }
 
@@ -3218,48 +3213,67 @@ size_t ren_font_group_get_advances(
   double width = 0;
   const char *start = text;
   const char *end = text + len;
-  const char *unshaped_end = text;
-  hb_buffer_t *hb_buffer = NULL;
   byte_offsets[0] = 0;
   advances[0] = 0;
 
-  // Use the same shaped runs as text drawing, not standalone character widths.
+  // Use the same shaped runs and fallback glyphs as ren_font_group_get_width.
   while (text < end) {
     unsigned int codepoint;
     const char *char_start = text;
     text = utf8_to_codepoint(text, end, &codepoint);
+    bool whitespace = is_whitespace(codepoint);
     unsigned int glyph_id = font_get_glyph_id(fonts[0], codepoint);
     RenFont *font = fonts[0];
-    if (!glyph_id && !is_whitespace(codepoint))
+    if (!glyph_id && !whitespace)
       font = font_group_resolve_text_font(fonts, codepoint, &glyph_id);
-    if (char_start >= unshaped_end && !is_whitespace(codepoint)
-      && font && font->ligatures && font->hb_font && glyph_id) {
+    if (!whitespace && font && font->ligatures && font->hb_font && glyph_id) {
       const char *run_end = next_shaped_run(fonts, text, end, font, TEXT_STATS_WIDTH);
-      unshaped_end = run_end;
       g_text_frame_stats.width_shape_probe_bytes += (uint64_t)(run_end - char_start);
       if (text_needs_shaping(char_start, run_end)) {
         g_text_frame_stats.width_shaped_runs++;
-        if (!hb_buffer) hb_buffer = hb_buffer_create();
-        size_t added = shaped_run_get_advances(
-          hb_buffer, font, char_start, run_end - char_start,
-          (uint32_t)(char_start - start), &width,
-          byte_offsets + count - 1, advances + count - 1
-        );
-        count += added;
-        g_text_frame_stats.width_chars += added;
+        hb_buffer_t *hb_buffer = renderer_scratch_hb_buffer();
+        if (hb_buffer) {
+          size_t added = shaped_run_get_advances(
+            hb_buffer, font, char_start, run_end - char_start,
+            (uint32_t)(char_start - start), &width,
+            byte_offsets + count - 1, advances + count - 1
+          );
+          count += added;
+          g_text_frame_stats.width_chars += added;
+          text = run_end;
+          continue;
+        }
+      } else {
+        g_text_frame_stats.width_unshaped_runs++;
+        const char *p = char_start;
+        while (p < run_end) {
+          unsigned int cp;
+          p = utf8_to_codepoint(p, run_end, &cp);
+          unsigned int gid = font_get_glyph_id(font, cp);
+          GlyphMetric *metric = NULL;
+          font_get_glyph_by_id(font, gid, 0, NULL, &metric);
+          if ((!metric || !metric->flags) && cp != 0x25A1)
+            font_group_get_glyph(fonts, 0x25A1, 0, NULL, &metric);
+          width += font_get_xadvance(fonts[0], cp, metric, width, tab);
+          byte_offsets[count] = (uint32_t)(p - start);
+          advances[count] = width;
+          count++;
+          g_text_frame_stats.width_chars++;
+        }
         text = run_end;
         continue;
       }
     }
     GlyphMetric *metric = NULL;
-    font_group_get_glyph(fonts, codepoint, 0, NULL, &metric);
+    font_get_glyph_by_id(font, glyph_id, 0, NULL, &metric);
+    if ((!metric || !metric->flags) && codepoint != 0x25A1 && !whitespace)
+      font_group_get_glyph(fonts, 0x25A1, 0, NULL, &metric);
     width += font_get_xadvance(fonts[0], codepoint, metric, width, tab);
     byte_offsets[count] = (uint32_t)(text - start);
     advances[count] = width;
     count++;
     g_text_frame_stats.width_chars++;
   }
-  if (hb_buffer) hb_buffer_destroy(hb_buffer);
 #ifdef ANVIL_USE_SDL_RENDERER
   for (size_t i = 0; i < count; i++) advances[i] /= fonts[0]->scale;
 #endif
@@ -3749,6 +3763,10 @@ int ren_init(void) {
 }
 
 void ren_free(void) {
+  if (g_scratch_hb_buffer) {
+    hb_buffer_destroy(g_scratch_hb_buffer);
+    g_scratch_hb_buffer = NULL;
+  }
   anvil_d3d11_shutdown();
   SDL_DestroySurface(draw_rect_surface);
   FT_Done_FreeType(library);

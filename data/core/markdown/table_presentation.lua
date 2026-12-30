@@ -18,6 +18,8 @@ local TABLE_MAX_PRESENTATION_ROWS = markdown_tables.MAX_PRESENTATION_ROWS
 local TABLE_MAX_PRESENTATION_COLUMNS = markdown_tables.MAX_PRESENTATION_COLUMNS
 local TABLE_MAX_CELL_PRESENTATION_BYTES = 4096
 local TABLE_LAYOUT_GEOMETRY_CACHE_LIMIT = 4
+local TABLE_LAYOUT_LARGE_BUFFER_LINES = 2500
+local TABLE_LAYOUT_LARGE_BUFFER_LIMIT = 64
 
 local table_source_row = markdown_tables.source_row
 
@@ -123,6 +125,12 @@ end
 local function table_wrap_text(font, text, width)
   if text == "" then return { { text = "", col1 = 1, col2 = 1 } } end
   width = math.max(1, width)
+  if font:get_width(text) <= width then
+    local col1, col2 = 1, #text + 1
+    while col1 < col2 and text:sub(col1, col1):match("%s") do col1 = col1 + 1 end
+    while col2 > col1 and text:sub(col2 - 1, col2 - 1):match("%s") do col2 = col2 - 1 end
+    return { { text = (col1 == 1 and col2 == #text + 1) and text or text:sub(col1, col2 - 1), col1 = col1, col2 = col2 } }
+  end
   if font.text_layout then
     local layout = font:text_layout(text)
     local starts = layout:wrap(width, "word")
@@ -193,6 +201,7 @@ end
 local TABLE_BREAK_PATTERN = "<[bB][rR]%s*/?%s*>"
 
 local function next_table_break(text, start)
+  if not text:find("<", start or 1, true) then return nil end
   local escaped, ticks = false, 0
   local col = 1
   while col <= #text do
@@ -718,7 +727,7 @@ function table_presentation.layout(view, table_node, instance)
   if not bucket then
     bucket = {
       font = font, font_size = font:get_size(), available_width = available_width,
-      layouts = {}, sources = {},
+      layouts = {}, sources = {}, order = {},
     }
     cache.buckets[geometry_key] = bucket
   end
@@ -734,11 +743,21 @@ function table_presentation.layout(view, table_node, instance)
   cache.layouts = bucket.layouts
   local layouts, sources = bucket.layouts, bucket.sources
   local id = table_node.id
+  local bound_cache = #view.buffer.lines > TABLE_LAYOUT_LARGE_BUFFER_LINES
   -- A parse can stay pending across edits without a new semantic generation,
   -- so every cached result, including a raw fallback, must still match the
   -- complete source rows that produced it.
   if layouts[id] ~= nil then
     if markdown_tables.source_record_current(view.buffer, sources[id], line1, line2) then
+      if bound_cache and not view.__async_wrap_background_pass and bucket.order then
+        local order = bucket.order
+        if order[#order] ~= id then
+          for i = #order, 1, -1 do
+            if order[i] == id then table.remove(order, i) break end
+          end
+          order[#order + 1] = id
+        end
+      end
       return layouts[id] or nil
     end
     perf_frame_add("markdown_live_table_layout_source_misses", 1)
@@ -753,12 +772,29 @@ function table_presentation.layout(view, table_node, instance)
     view.buffer, previous_bucket.sources[id], line1, line2
   ) then
     layouts[id], sources[id] = previous, previous_bucket.sources[id]
+    if bound_cache and bucket.order then
+      bucket.order[#bucket.order + 1] = id
+      while #bucket.order > TABLE_LAYOUT_LARGE_BUFFER_LIMIT do
+        local evicted = table.remove(bucket.order, 1)
+        if evicted ~= id then layouts[evicted], sources[evicted] = nil, nil end
+      end
+    end
     perf_frame_add("markdown_live_table_layout_reuses", 1)
     return previous
   end
 
   local function store(layout)
     layouts[id], sources[id] = layout, markdown_tables.source_record(view.buffer, line1, line2)
+    if bound_cache and bucket.order then
+      local order = bucket.order
+      if order[#order] ~= id then
+        order[#order + 1] = id
+        while #order > TABLE_LAYOUT_LARGE_BUFFER_LIMIT do
+          local evicted = table.remove(order, 1)
+          if evicted ~= id then layouts[evicted], sources[evicted] = nil, nil end
+        end
+      end
+    end
     return layout or nil
   end
 
@@ -793,9 +829,12 @@ function table_presentation.layout(view, table_node, instance)
       local base = inline_base(view, line == line1)
       presentations[line] = {}
       for column, cell in ipairs(row.cells) do
-        presentations[line][column] = image_cell_presentation(
-          view, row.text, line, cell.content_col1, cell.content_col2, line == line1
-        ) or false
+        -- Markdown images (`![...]`) and Obsidian embeds (`![[...]]`) always
+        -- start with `!`. Skip the semantic link lookup on ordinary cells.
+        presentations[line][column] = row.text:byte(cell.content_col1) == 33
+          and image_cell_presentation(
+            view, row.text, line, cell.content_col1, cell.content_col2, line == line1
+          ) or false
       end
       local runs = row_inline_runs(view, row.text, line, "none", base, presentations[line])
       -- Every marker revealed is the widest presentation an active cell can
@@ -822,16 +861,25 @@ function table_presentation.layout(view, table_node, instance)
           -- Revealing elided source or a link destination can add lines.
           selection_stable_layout = false
         else
-          active_presentations[line][column] = rich_presentation(
+          local active = rich_presentation(
             revealed_runs, text, source_col1, source_col2, base
           ) or code_ticks and revealed_code_presentation(
             view, text, source_col1, source_col2, code_ticks, base
-          ) or {
-            text = text,
-            source_col1 = source_col1,
-            source_col2 = source_col2,
-            font = base.base_font,
-          }
+          )
+          -- When the cell has no inline formatting or code span, its active
+          -- presentation matches `presentation` identically; avoid duplicating
+          -- width and wrap measurements.
+          if not active and (presentation.runs or presentation.font ~= base.base_font
+            or presentation.text ~= text or presentation.literal_breaks)
+          then
+            active = {
+              text = text,
+              source_col1 = source_col1,
+              source_col2 = source_col2,
+              font = base.base_font,
+            }
+          end
+          active_presentations[line][column] = active
         end
         widths[column] = math.max(
           widths[column], presentation_natural_width(presentation) + pad * 2
@@ -1255,6 +1303,104 @@ local INSERT_SIDES = {
   column = { "left", "right" },
 }
 
+local function table_grip_draw(owner, fragment, draw_x, draw_y)
+  local w = fragment.widget
+  -- A dragged grip draws itself; the others stay out of its way.
+  local drag = owner.render_widget_drag
+  if drag and drag.table_handle_drag then return end
+  -- A hidden insert button passes its hover to the grip; a shown one
+  -- keeps it.
+  local pointed = owner.hovered_render_fragment
+  local on_button = pointed and pointed.table_insert and pointed.widget:visible(owner, true)
+  local hovered = fragment.hovered or w._hover_group.hovered and not on_button
+  local visibility = hovered and 1 or fragment.proximity or 0
+  if visibility <= 0.01 then return end
+  local x, y = draw_x, draw_y + w._draw_y_offset
+  if hovered then
+    draw_handle_shape(
+      x, y, w.width, w.height, w._side, w._radius, style.markdown_live_table_header_background
+    )
+  end
+  draw_grip_dots(x, y, w.width, w.height, row_side(w._side), with_alpha(style.dim, visibility))
+end
+
+local function table_grip_on_mouse_pressed(w, owner, _, button, x, y)
+  if button ~= "left" then return false end
+  local mode = keymap.modkeys["shift"] and "extend"
+    or keymap.modkeys["ctrl"] and "add" or nil
+  local kind, spec, side, index = w._kind, w._spec, w._side, w._index
+  local drag = not mode and (kind == "row" and row_drag(owner, spec, side, y)
+    or kind == "column" and column_drag(owner, spec, index, side, x))
+  if not mode and not drag then return false end
+  -- The grip is on screen, so its row or column needs no scrolling.
+  markdown_tables.select_from_handle(owner, spec.line, kind, index, mode, w._far_side)
+  owner:keep_viewport_for_selection()
+  if drag then owner:begin_render_widget_drag(drag) end
+  return true
+end
+
+local function table_insert_visible(w, owner, cached)
+  local drag = owner.render_widget_drag
+  if drag and drag.table_handle_drag then return false end
+  local spec = w._spec
+  local covered = covered_lines(owner, spec.line1, cached)
+  local rows = w._rows
+  local list = covered and covered[rows and "rows" or "columns"]
+  if not list then return false end
+  if not rows and spec.columns >= markdown_tables.MAX_PRESENTATION_COLUMNS then
+    return false
+  end
+  return w._grid_index == (w._position == 1 and list[1] or list[#list])
+end
+
+local function table_insert_draw(owner, fragment, draw_x, draw_y)
+  local w = fragment.widget
+  if not table_insert_visible(w, owner, true) then return end
+  draw_insert_button(
+    draw_x, draw_y + w._button_y, w.width, w.height, fragment.hovered
+  )
+end
+
+local function table_insert_on_mouse_pressed(w, owner, hit, button, x, y, clicks)
+  -- A hidden button leaves its end of the grip to the grip.
+  if not table_insert_visible(w, owner, false) then
+    return table_grip_on_mouse_pressed(w._grip, owner, hit, button, x, y, clicks)
+  end
+  if button ~= "left" then return false end
+  core.log_quiet(
+    "Markdown table insert button added %s %s %d in %s",
+    w._insert_side, w._kind, w._index, owner.buffer:get_name()
+  )
+  markdown_tables.insert_beside_selection(owner, w._spec.line, w._insert_side)
+  return true
+end
+
+local function table_delimiter_draw(_, fragment, x, y)
+  local w = fragment.widget
+  renderer.draw_rect(x, y, w.width, w.height, style.markdown_live_table_separator)
+end
+
+local function table_border_draw(_, fragment, x, y, row_height)
+  local w = fragment.widget
+  local line_width = w._line_width
+  renderer.draw_rect(
+    x + math.floor((w.width - line_width) / 2), y,
+    line_width, row_height, style.markdown_live_table_separator
+  )
+  if w._header then
+    renderer.draw_rect(
+      x, y, w._first and w._total_width or w.width, line_width,
+      style.markdown_live_table_separator
+    )
+  end
+  if not w._header then
+    renderer.draw_rect(
+      x, y + row_height - line_width, w.width, line_width,
+      style.markdown_live_table_separator
+    )
+  end
+end
+
 local function append_table_handles(view, fragments, spec)
   local ring, radius = handle_metrics()
   local function handle(kind, index, side, layout_x, draw_y_offset, width, height, grid_index)
@@ -1266,38 +1412,16 @@ local function append_table_handles(view, fragments, spec)
       proximity_radius = spec.handle_size,
       suppress_hover_overlay = true,
       cursor = "hand",
-      draw = function(owner, fragment, draw_x, draw_y)
-        -- A dragged grip draws itself; the others stay out of its way.
-        local drag = owner.render_widget_drag
-        if drag and drag.table_handle_drag then return end
-        -- A hidden insert button passes its hover to the grip; a shown one
-        -- keeps it.
-        local pointed = owner.hovered_render_fragment
-        local on_button = pointed and pointed.table_insert and pointed.widget.visible(owner, true)
-        local hovered = fragment.hovered or hover_group.hovered and not on_button
-        local visibility = hovered and 1 or fragment.proximity or 0
-        if visibility <= 0.01 then return end
-        local x, y = draw_x, draw_y + draw_y_offset
-        if hovered then
-          draw_handle_shape(
-            x, y, width, height, side, radius, style.markdown_live_table_header_background
-          )
-        end
-        draw_grip_dots(x, y, width, height, row_side(side), with_alpha(style.dim, visibility))
-      end,
-      on_mouse_pressed = function(_, owner, _, button, x, y)
-        if button ~= "left" then return false end
-        local mode = keymap.modkeys["shift"] and "extend"
-          or keymap.modkeys["ctrl"] and "add" or nil
-        local drag = not mode and (kind == "row" and row_drag(owner, spec, side, y)
-          or kind == "column" and column_drag(owner, spec, index, side, x))
-        if not mode and not drag then return false end
-        -- The grip is on screen, so its row or column needs no scrolling.
-        markdown_tables.select_from_handle(owner, spec.line, kind, index, mode, far_side)
-        owner:keep_viewport_for_selection()
-        if drag then owner:begin_render_widget_drag(drag) end
-        return true
-      end,
+      _hover_group = hover_group,
+      _draw_y_offset = draw_y_offset,
+      _side = side,
+      _radius = radius,
+      _kind = kind,
+      _spec = spec,
+      _index = index,
+      _far_side = far_side,
+      draw = table_grip_draw,
+      on_mouse_pressed = table_grip_on_mouse_pressed,
     }
     fragments[#fragments + 1] = {
       source_col1 = spec.source_col,
@@ -1332,17 +1456,6 @@ local function append_table_handles(view, fragments, spec)
       local button_x = rows and layout_x or layout_x + offset
       local button_y = rows and draw_y_offset + offset or draw_y_offset
       local button_width, button_height = rows and width or size, rows and size or height
-      local function visible(owner, cached)
-        local drag = owner.render_widget_drag
-        if drag and drag.table_handle_drag then return false end
-        local covered = covered_lines(owner, spec.line1, cached)
-        local list = covered and covered[rows and "rows" or "columns"]
-        if not list then return false end
-        if not rows and spec.columns >= markdown_tables.MAX_PRESENTATION_COLUMNS then
-          return false
-        end
-        return grid_index == (position == 1 and list[1] or list[#list])
-      end
       fragments[#fragments + 1] = {
         source_col1 = spec.source_col,
         source_col2 = spec.source_col,
@@ -1361,27 +1474,19 @@ local function append_table_handles(view, fragments, spec)
           height = button_height,
           suppress_hover_overlay = true,
           cursor = "hand",
-          visible = visible,
           floating = true,
-          draw = function(owner, fragment, draw_x, draw_y)
-            if not visible(owner, true) then return end
-            draw_insert_button(
-              draw_x, draw_y + button_y, button_width, button_height, fragment.hovered
-            )
-          end,
-          on_mouse_pressed = function(_, owner, hit, button, x, y, clicks)
-            -- A hidden button leaves its end of the grip to the grip.
-            if not visible(owner, false) then
-              return grip.on_mouse_pressed(grip, owner, hit, button, x, y, clicks)
-            end
-            if button ~= "left" then return false end
-            core.log_quiet(
-              "Markdown table insert button added %s %s %d in %s",
-              insert_side, kind, index, owner.buffer:get_name()
-            )
-            markdown_tables.insert_beside_selection(owner, spec.line, insert_side)
-            return true
-          end,
+          _spec = spec,
+          _rows = rows,
+          _grid_index = grid_index,
+          _position = position,
+          _button_y = button_y,
+          _grip = grip,
+          _insert_side = insert_side,
+          _kind = kind,
+          _index = index,
+          visible = table_insert_visible,
+          draw = table_insert_draw,
+          on_mouse_pressed = table_insert_on_mouse_pressed,
         },
       }
     end
@@ -1483,6 +1588,30 @@ local function append_table_scrollbar(view, fragments, spec)
   return band
 end
 
+---Compute only the vertical geometry of a table row for offscreen metric
+---measurement, skipping interactive handle, border, cell and scrollbar tables.
+function table_presentation.row_metrics(view, table_node, line, instance)
+  local layout = table_presentation.layout(view, table_node, instance)
+  if not layout or not layout.rows[line] then return nil end
+  if line == layout.delimiter_line then
+    return layout, math.max(1, math.floor(SCALE)), nil
+  end
+  local header = line == layout.line1
+  local row_height = layout.row_heights[line] or live_fonts.body_line_height(view)
+  local first_row_content_y_offset = (header and layout.handle_size > 0)
+    and layout.handle_size or nil
+  local last = line == layout.line2
+  if last and layout.handle_size > 0 then
+    row_height = row_height + layout.handle_size
+  end
+  if last and layout.scroll_max > 0 then
+    local thickness = math.max(4, math.floor(SCALE * 6 + 0.5))
+    local gap = math.max(3, math.floor(SCALE * 5 + 0.5))
+    row_height = row_height + gap * 2 + thickness
+  end
+  return layout, row_height, first_row_content_y_offset
+end
+
 ---Return a table row's fragments, its table layout, caret position rows and
 ---row height. Cells that hold a caret in `selection_state` present source.
 function table_presentation.row_fragments(view, table_node, line, instance, selection_state)
@@ -1513,10 +1642,7 @@ function table_presentation.row_fragments(view, table_node, line, instance, sele
         widget = {
           width = layout.total_width,
           height = thickness,
-          draw = function(_, _, x, y)
-            renderer.draw_rect(x, y, layout.total_width, thickness,
-              style.markdown_live_table_separator)
-          end,
+          draw = table_delimiter_draw,
         },
       },
     }, layout, nil, nil, extras
@@ -1619,24 +1745,11 @@ function table_presentation.row_fragments(view, table_node, line, instance, sele
       widget = {
         width = layout.separator_width,
         height = row_height,
-        draw = function(_, _, x, y, row_height)
-          renderer.draw_rect(
-            x + math.floor((layout.separator_width - line_width) / 2), y,
-            line_width, row_height, style.markdown_live_table_separator
-          )
-          if header then
-            renderer.draw_rect(
-              x, y, first and layout.total_width or layout.separator_width, line_width,
-              style.markdown_live_table_separator
-            )
-          end
-          if not header then
-            renderer.draw_rect(
-              x, y + row_height - line_width, layout.separator_width, line_width,
-              style.markdown_live_table_separator
-            )
-          end
-        end,
+        _line_width = line_width,
+        _header = header,
+        _first = first,
+        _total_width = layout.total_width,
+        draw = table_border_draw,
       },
     }
   end

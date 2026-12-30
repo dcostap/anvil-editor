@@ -16,6 +16,7 @@ typedef struct AnvilTSQueryCacheResult {
   uint64_t fingerprint;
   bool cache_hit;
   bool failed;
+  bool capture_local_structural;
 } AnvilTSQueryCacheResult;
 
 bool anvil_ts_query_cache_get(

@@ -1948,7 +1948,7 @@ test.describe("Markdown Interactive Table Editing", function()
     local render = test.not_nil(view:get_line_render(line))
     for _, fragment in ipairs(render.fragments or {}) do
       if fragment.table_insert == side and fragment.table_insert_kind == kind
-      and fragment.widget.visible(view)
+      and fragment.widget:visible(view)
       then
         local x, y, width, height = fragment_rect(view, line, fragment)
         return x + width / 2, y + height / 2
@@ -1960,7 +1960,7 @@ test.describe("Markdown Interactive Table Editing", function()
   local function has_insert_button(view, line)
     local render = test.not_nil(view:get_line_render(line))
     for _, fragment in ipairs(render.fragments or {}) do
-      if fragment.table_insert and fragment.widget.visible(view) then return true end
+      if fragment.table_insert and fragment.widget:visible(view) then return true end
     end
     return false
   end

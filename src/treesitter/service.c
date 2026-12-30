@@ -721,7 +721,7 @@ static bool markdown_scope(TSNode root, const TSRange *ranges, uint32_t count, M
 }
 
 bool anvil_ts_query_captures_in_tree_with_cursor(
-  TSTree *tree,
+  const TSTree *tree,
   const AnvilTSSnapshot *snapshot,
   const TSQuery *query,
   TSQueryCursor *cursor,

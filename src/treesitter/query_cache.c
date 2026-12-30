@@ -14,8 +14,77 @@ typedef struct AnvilTSQueryCacheEntry {
   uint64_t fingerprint;
   TSQuery *query;
   char *error;
+  bool capture_local_structural;
   struct AnvilTSQueryCacheEntry *next;
 } AnvilTSQueryCacheEntry;
+
+static void skip_simple_query_space(
+  const char *source,
+  uint32_t *position,
+  uint32_t end
+) {
+  while (*position < end) {
+    char byte = source[*position];
+    if (byte == ';') {
+      while (*position < end && source[*position] != '\n') (*position)++;
+    } else if (byte == ' ' || byte == '\t' || byte == '\r' || byte == '\n') {
+      (*position)++;
+    } else {
+      break;
+    }
+  }
+}
+
+static bool simple_query_identifier_byte(char byte) {
+  return (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') ||
+    (byte >= '0' && byte <= '9') || byte == '_' || byte == '-' ||
+    byte == '.' || byte == '?' || byte == '!';
+}
+
+static bool simple_query_token(
+  const char *source,
+  uint32_t *position,
+  uint32_t end,
+  char token
+) {
+  skip_simple_query_space(source, position, end);
+  if (*position >= end || source[*position] != token) return false;
+  (*position)++;
+  return true;
+}
+
+static bool simple_query_identifier(const char *source, uint32_t *position, uint32_t end) {
+  uint32_t start = *position;
+  while (*position < end && simple_query_identifier_byte(source[*position])) (*position)++;
+  return *position > start;
+}
+
+/* Accepts `(node) @capture` and `(parent (child) @capture)`. A match of
+ * either depends only on the captured node and its ancestors. Changed ranges
+ * cover any change to that chain, so captures outside them stay valid. */
+static bool compute_capture_local_structural(const TSQuery *query, const char *source) {
+  if (!query || !source) return false;
+  bool safe = true;
+  uint32_t pattern_count = ts_query_pattern_count(query);
+  for (uint32_t pattern = 0; safe && pattern < pattern_count; pattern++) {
+    uint32_t position = ts_query_start_byte_for_pattern(query, pattern);
+    uint32_t end = ts_query_end_byte_for_pattern(query, pattern);
+    if (!simple_query_token(source, &position, end, '(') ||
+        !simple_query_identifier(source, &position, end)) {
+      safe = false;
+      break;
+    }
+    bool nested = simple_query_token(source, &position, end, '(');
+    if (nested && !simple_query_identifier(source, &position, end)) { safe = false; break; }
+    safe = simple_query_token(source, &position, end, ')') &&
+      simple_query_token(source, &position, end, '@') &&
+      simple_query_identifier(source, &position, end) &&
+      (!nested || simple_query_token(source, &position, end, ')'));
+    skip_simple_query_space(source, &position, end);
+    if (position != end) safe = false;
+  }
+  return safe && pattern_count > 0;
+}
 
 static SDL_InitState cache_init;
 static SDL_Mutex *cache_mutex;
@@ -91,6 +160,7 @@ bool anvil_ts_query_cache_get(
     result->fingerprint = fingerprint;
     result->cache_hit = true;
     result->failed = entry->query == NULL;
+    result->capture_local_structural = entry->capture_local_structural;
     SDL_UnlockMutex(mutex);
     return true;
   }
@@ -117,7 +187,9 @@ bool anvil_ts_query_cache_get(
   uint32_t error_offset = 0;
   TSQueryError error_type = TSQueryErrorNone;
   entry->query = ts_query_new(language, source, source_len, &error_offset, &error_type);
-  if (!entry->query) {
+  if (entry->query) {
+    entry->capture_local_structural = compute_capture_local_structural(entry->query, source);
+  } else {
     char message[256];
     snprintf(message, sizeof(message), "Tree-sitter %s query error %d at byte %u",
       kind, (int)error_type, (unsigned)error_offset);
@@ -137,6 +209,7 @@ bool anvil_ts_query_cache_get(
   result->error = entry->error;
   result->fingerprint = fingerprint;
   result->failed = entry->query == NULL;
+  result->capture_local_structural = entry->capture_local_structural;
   SDL_UnlockMutex(mutex);
   return true;
 }

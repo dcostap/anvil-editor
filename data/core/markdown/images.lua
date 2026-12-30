@@ -235,8 +235,21 @@ local function machine_files(project_root)
   }
 end
 
+local obsidian_vault_root_cache = {}
+local OBSIDIAN_VAULT_ROOT_TTL = 10.0
+
 local function find_obsidian_vault_root(source_dir, project_root, files)
   files = files or local_files
+  local cache_key
+  local now
+  if files == local_files then
+    cache_key = (source_dir or "") .. "\0" .. (project_root or "")
+    now = system.get_time()
+    local cached = obsidian_vault_root_cache[cache_key]
+    if cached and (now - cached.at) < OBSIDIAN_VAULT_ROOT_TTL then
+      return cached.root or nil
+    end
+  end
   local seen = {}
   local function scan_up(dir)
     while dir and dir ~= "" and not seen[dir] do
@@ -248,7 +261,11 @@ local function find_obsidian_vault_root(source_dir, project_root, files)
       dir = parent
     end
   end
-  return scan_up(source_dir) or scan_up(project_root)
+  local found = scan_up(source_dir) or scan_up(project_root)
+  if cache_key then
+    obsidian_vault_root_cache[cache_key] = { root = found or false, at = now }
+  end
+  return found
 end
 
 local function obsidian_attachment_folder(root, source_dir, files)
@@ -699,6 +716,7 @@ function images.clear_assets()
   machine_roots = {}
   assets = {}
   asset_request_keys = {}
+  obsidian_vault_root_cache = {}
   asset_clock = 0
 end
 

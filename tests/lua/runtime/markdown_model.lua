@@ -491,6 +491,57 @@ test.describe("Markdown semantic model", function()
     markdown_model.close(buffer, "test")
   end)
 
+  test.it("computes native line masks accurately including edge cases", function()
+    require "core.bit"
+    local LM = markdown_model.LINE_MASK
+    local sample = table.concat({
+      "# Heading",
+      "",
+      "Plain paragraph text.",
+      "Formatted **bold** and `code`.",
+      "- list item with #tag and [[Wiki]]",
+      "> quoted line",
+      "",
+      "| A | B |",
+      "| - | - |",
+      "| 1 | 2 |",
+      "",
+      "```lua",
+      "local x = 1",
+      "```",
+      "Bad UTF-8 \255\254 bytes and " .. string.rep("x", 9000),
+      "%%comment%% and [^1]",
+      "",
+      "[^1]: Footnote body",
+    }, "\n") .. "\n"
+    local buffer = make_buffer(sample)
+    local instance = markdown_model.get(buffer)
+    test.ok(wait_status(instance, "ready"), instance.reason)
+
+    test.ok(bit.band(instance:line_mask(1), LM.HEADING) ~= 0)
+    test.equal(instance:line_mask(2), 0)
+    test.equal(bit.band(instance:line_mask(3), 65533), 0)
+    test.ok(bit.band(instance:line_mask(4), LM.FORMATTING) ~= 0)
+    test.ok(bit.band(instance:line_mask(5), LM.LIST) ~= 0)
+    test.ok(bit.band(instance:line_mask(5), LM.TAG) ~= 0)
+    test.ok(bit.band(instance:line_mask(5), LM.LINK) ~= 0)
+    test.ok(bit.band(instance:line_mask(6), LM.QUOTE) ~= 0)
+    test.ok(bit.band(instance:line_mask(8), LM.TABLE) ~= 0)
+    test.ok(bit.band(instance:line_mask(13), LM.CODE_FENCED) ~= 0)
+    test.equal(bit.band(instance:line_mask(15), 65533), 0)
+    test.ok(bit.band(instance:line_mask(16), LM.COMMENT) ~= 0)
+    test.ok(bit.band(instance:line_mask(16), LM.FOOTNOTE) ~= 0)
+    test.ok(bit.band(instance:line_mask(18), LM.FOOTNOTE) ~= 0)
+    test.equal(instance:line_mask(99999), 0)
+    markdown_model.close(buffer, "test")
+
+    local empty_buf = make_buffer("")
+    local empty_inst = markdown_model.get(empty_buf)
+    test.ok(wait_status(empty_inst, "ready"), empty_inst.reason)
+    test.equal(empty_inst:line_mask(1), 0)
+    markdown_model.close(empty_buf, "test")
+  end)
+
   test.it("does not allocate models for non-Markdown Buffers", function()
     local buffer = make_buffer("# Plain text", "note.txt")
     test.equal(markdown_model.get(buffer), nil)

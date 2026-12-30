@@ -96,7 +96,7 @@ uint64_t anvil_ts_buffer_state_generation(const AnvilTSBufferState *state);
 uint64_t anvil_ts_buffer_state_tree_generation(const AnvilTSBufferState *state);
 bool anvil_ts_buffer_state_has_tree(const AnvilTSBufferState *state);
 bool anvil_ts_query_captures_in_tree_with_cursor(
-  TSTree *tree,
+  const TSTree *tree,
   const AnvilTSSnapshot *snapshot,
   const TSQuery *query,
   TSQueryCursor *cursor,
