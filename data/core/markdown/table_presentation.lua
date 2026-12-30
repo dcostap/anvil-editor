@@ -1255,6 +1255,104 @@ local INSERT_SIDES = {
   column = { "left", "right" },
 }
 
+local function table_grip_draw(owner, fragment, draw_x, draw_y)
+  local w = fragment.widget
+  -- A dragged grip draws itself; the others stay out of its way.
+  local drag = owner.render_widget_drag
+  if drag and drag.table_handle_drag then return end
+  -- A hidden insert button passes its hover to the grip; a shown one
+  -- keeps it.
+  local pointed = owner.hovered_render_fragment
+  local on_button = pointed and pointed.table_insert and pointed.widget:visible(owner, true)
+  local hovered = fragment.hovered or w._hover_group.hovered and not on_button
+  local visibility = hovered and 1 or fragment.proximity or 0
+  if visibility <= 0.01 then return end
+  local x, y = draw_x, draw_y + w._draw_y_offset
+  if hovered then
+    draw_handle_shape(
+      x, y, w.width, w.height, w._side, w._radius, style.markdown_live_table_header_background
+    )
+  end
+  draw_grip_dots(x, y, w.width, w.height, row_side(w._side), with_alpha(style.dim, visibility))
+end
+
+local function table_grip_on_mouse_pressed(w, owner, _, button, x, y)
+  if button ~= "left" then return false end
+  local mode = keymap.modkeys["shift"] and "extend"
+    or keymap.modkeys["ctrl"] and "add" or nil
+  local kind, spec, side, index = w._kind, w._spec, w._side, w._index
+  local drag = not mode and (kind == "row" and row_drag(owner, spec, side, y)
+    or kind == "column" and column_drag(owner, spec, index, side, x))
+  if not mode and not drag then return false end
+  -- The grip is on screen, so its row or column needs no scrolling.
+  markdown_tables.select_from_handle(owner, spec.line, kind, index, mode, w._far_side)
+  owner:keep_viewport_for_selection()
+  if drag then owner:begin_render_widget_drag(drag) end
+  return true
+end
+
+local function table_insert_visible(w, owner, cached)
+  local drag = owner.render_widget_drag
+  if drag and drag.table_handle_drag then return false end
+  local spec = w._spec
+  local covered = covered_lines(owner, spec.line1, cached)
+  local rows = w._rows
+  local list = covered and covered[rows and "rows" or "columns"]
+  if not list then return false end
+  if not rows and spec.columns >= markdown_tables.MAX_PRESENTATION_COLUMNS then
+    return false
+  end
+  return w._grid_index == (w._position == 1 and list[1] or list[#list])
+end
+
+local function table_insert_draw(owner, fragment, draw_x, draw_y)
+  local w = fragment.widget
+  if not table_insert_visible(w, owner, true) then return end
+  draw_insert_button(
+    draw_x, draw_y + w._button_y, w.width, w.height, fragment.hovered
+  )
+end
+
+local function table_insert_on_mouse_pressed(w, owner, hit, button, x, y, clicks)
+  -- A hidden button leaves its end of the grip to the grip.
+  if not table_insert_visible(w, owner, false) then
+    return table_grip_on_mouse_pressed(w._grip, owner, hit, button, x, y, clicks)
+  end
+  if button ~= "left" then return false end
+  core.log_quiet(
+    "Markdown table insert button added %s %s %d in %s",
+    w._insert_side, w._kind, w._index, owner.buffer:get_name()
+  )
+  markdown_tables.insert_beside_selection(owner, w._spec.line, w._insert_side)
+  return true
+end
+
+local function table_delimiter_draw(_, fragment, x, y)
+  local w = fragment.widget
+  renderer.draw_rect(x, y, w.width, w.height, style.markdown_live_table_separator)
+end
+
+local function table_border_draw(_, fragment, x, y, row_height)
+  local w = fragment.widget
+  local line_width = w._line_width
+  renderer.draw_rect(
+    x + math.floor((w.width - line_width) / 2), y,
+    line_width, row_height, style.markdown_live_table_separator
+  )
+  if w._header then
+    renderer.draw_rect(
+      x, y, w._first and w._total_width or w.width, line_width,
+      style.markdown_live_table_separator
+    )
+  end
+  if not w._header then
+    renderer.draw_rect(
+      x, y + row_height - line_width, w.width, line_width,
+      style.markdown_live_table_separator
+    )
+  end
+end
+
 local function append_table_handles(view, fragments, spec)
   local ring, radius = handle_metrics()
   local function handle(kind, index, side, layout_x, draw_y_offset, width, height, grid_index)
@@ -1266,38 +1364,16 @@ local function append_table_handles(view, fragments, spec)
       proximity_radius = spec.handle_size,
       suppress_hover_overlay = true,
       cursor = "hand",
-      draw = function(owner, fragment, draw_x, draw_y)
-        -- A dragged grip draws itself; the others stay out of its way.
-        local drag = owner.render_widget_drag
-        if drag and drag.table_handle_drag then return end
-        -- A hidden insert button passes its hover to the grip; a shown one
-        -- keeps it.
-        local pointed = owner.hovered_render_fragment
-        local on_button = pointed and pointed.table_insert and pointed.widget.visible(owner, true)
-        local hovered = fragment.hovered or hover_group.hovered and not on_button
-        local visibility = hovered and 1 or fragment.proximity or 0
-        if visibility <= 0.01 then return end
-        local x, y = draw_x, draw_y + draw_y_offset
-        if hovered then
-          draw_handle_shape(
-            x, y, width, height, side, radius, style.markdown_live_table_header_background
-          )
-        end
-        draw_grip_dots(x, y, width, height, row_side(side), with_alpha(style.dim, visibility))
-      end,
-      on_mouse_pressed = function(_, owner, _, button, x, y)
-        if button ~= "left" then return false end
-        local mode = keymap.modkeys["shift"] and "extend"
-          or keymap.modkeys["ctrl"] and "add" or nil
-        local drag = not mode and (kind == "row" and row_drag(owner, spec, side, y)
-          or kind == "column" and column_drag(owner, spec, index, side, x))
-        if not mode and not drag then return false end
-        -- The grip is on screen, so its row or column needs no scrolling.
-        markdown_tables.select_from_handle(owner, spec.line, kind, index, mode, far_side)
-        owner:keep_viewport_for_selection()
-        if drag then owner:begin_render_widget_drag(drag) end
-        return true
-      end,
+      _hover_group = hover_group,
+      _draw_y_offset = draw_y_offset,
+      _side = side,
+      _radius = radius,
+      _kind = kind,
+      _spec = spec,
+      _index = index,
+      _far_side = far_side,
+      draw = table_grip_draw,
+      on_mouse_pressed = table_grip_on_mouse_pressed,
     }
     fragments[#fragments + 1] = {
       source_col1 = spec.source_col,
@@ -1332,17 +1408,6 @@ local function append_table_handles(view, fragments, spec)
       local button_x = rows and layout_x or layout_x + offset
       local button_y = rows and draw_y_offset + offset or draw_y_offset
       local button_width, button_height = rows and width or size, rows and size or height
-      local function visible(owner, cached)
-        local drag = owner.render_widget_drag
-        if drag and drag.table_handle_drag then return false end
-        local covered = covered_lines(owner, spec.line1, cached)
-        local list = covered and covered[rows and "rows" or "columns"]
-        if not list then return false end
-        if not rows and spec.columns >= markdown_tables.MAX_PRESENTATION_COLUMNS then
-          return false
-        end
-        return grid_index == (position == 1 and list[1] or list[#list])
-      end
       fragments[#fragments + 1] = {
         source_col1 = spec.source_col,
         source_col2 = spec.source_col,
@@ -1361,27 +1426,19 @@ local function append_table_handles(view, fragments, spec)
           height = button_height,
           suppress_hover_overlay = true,
           cursor = "hand",
-          visible = visible,
           floating = true,
-          draw = function(owner, fragment, draw_x, draw_y)
-            if not visible(owner, true) then return end
-            draw_insert_button(
-              draw_x, draw_y + button_y, button_width, button_height, fragment.hovered
-            )
-          end,
-          on_mouse_pressed = function(_, owner, hit, button, x, y, clicks)
-            -- A hidden button leaves its end of the grip to the grip.
-            if not visible(owner, false) then
-              return grip.on_mouse_pressed(grip, owner, hit, button, x, y, clicks)
-            end
-            if button ~= "left" then return false end
-            core.log_quiet(
-              "Markdown table insert button added %s %s %d in %s",
-              insert_side, kind, index, owner.buffer:get_name()
-            )
-            markdown_tables.insert_beside_selection(owner, spec.line, insert_side)
-            return true
-          end,
+          _spec = spec,
+          _rows = rows,
+          _grid_index = grid_index,
+          _position = position,
+          _button_y = button_y,
+          _grip = grip,
+          _insert_side = insert_side,
+          _kind = kind,
+          _index = index,
+          visible = table_insert_visible,
+          draw = table_insert_draw,
+          on_mouse_pressed = table_insert_on_mouse_pressed,
         },
       }
     end
@@ -1513,10 +1570,7 @@ function table_presentation.row_fragments(view, table_node, line, instance, sele
         widget = {
           width = layout.total_width,
           height = thickness,
-          draw = function(_, _, x, y)
-            renderer.draw_rect(x, y, layout.total_width, thickness,
-              style.markdown_live_table_separator)
-          end,
+          draw = table_delimiter_draw,
         },
       },
     }, layout, nil, nil, extras
@@ -1619,24 +1673,11 @@ function table_presentation.row_fragments(view, table_node, line, instance, sele
       widget = {
         width = layout.separator_width,
         height = row_height,
-        draw = function(_, _, x, y, row_height)
-          renderer.draw_rect(
-            x + math.floor((layout.separator_width - line_width) / 2), y,
-            line_width, row_height, style.markdown_live_table_separator
-          )
-          if header then
-            renderer.draw_rect(
-              x, y, first and layout.total_width or layout.separator_width, line_width,
-              style.markdown_live_table_separator
-            )
-          end
-          if not header then
-            renderer.draw_rect(
-              x, y + row_height - line_width, layout.separator_width, line_width,
-              style.markdown_live_table_separator
-            )
-          end
-        end,
+        _line_width = line_width,
+        _header = header,
+        _first = first,
+        _total_width = layout.total_width,
+        draw = table_border_draw,
       },
     }
   end

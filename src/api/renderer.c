@@ -575,8 +575,6 @@ static size_t text_layout_boundary_at_or_before(const LuaTextLayout *layout, siz
 
 static int f_text_layout_gc(lua_State *L) {
   LuaTextLayout *layout = check_text_layout(L, 1);
-  SDL_free(layout->text);
-  SDL_free(layout->byte_offsets);
   SDL_free(layout->advances);
   memset(layout, 0, sizeof(*layout));
   return 0;
@@ -735,7 +733,7 @@ typedef struct {
 } WrapCursor;
 
 static double wrap_layout_width_at(WrapCursor *cursor, const LuaTextLayout *layout, lua_Integer offset) {
-  if (layout->count == 0) return 0;
+  if (!layout || layout->count == 0) return 0;
   size_t byte_offset = offset <= 0 ? 0 : (size_t)offset;
   if (byte_offset > layout->text_len) byte_offset = layout->text_len;
   size_t index = cursor->boundary;
@@ -948,7 +946,8 @@ static int f_wrap_fragment_lines(lua_State *L) {
         luaL_error(L, "unknown fragment kind %d", f->kind);
       if (f->kind == WRAP_TEXT) {
         lua_rawgeti(L, layouts, (lua_Integer)index + 1);
-        f->layout = check_text_layout(L, -1);
+        f->layout = (lua_isnil(L, -1) || lua_isboolean(L, -1))
+          ? NULL : check_text_layout(L, -1);
         lua_pop(L, 1);
       }
     }
@@ -971,31 +970,22 @@ static int f_font_text_layout(lua_State *L) {
   RenTab tab = luaXL_checktab(L, 3);
   LuaTextLayout *layout = (LuaTextLayout *)lua_newuserdata(L, sizeof(*layout));
   memset(layout, 0, sizeof(*layout));
-  layout->text = (char *)SDL_malloc(len + 1);
-  layout->byte_offsets = (uint32_t *)SDL_malloc(sizeof(*layout->byte_offsets) * (len + 1));
-  layout->advances = (double *)SDL_malloc(sizeof(*layout->advances) * (len + 1));
-  if (!layout->text || !layout->byte_offsets || !layout->advances) {
-    SDL_free(layout->text);
-    SDL_free(layout->byte_offsets);
-    SDL_free(layout->advances);
-    memset(layout, 0, sizeof(*layout));
+  size_t advances_bytes = sizeof(*layout->advances) * (len + 1);
+  size_t offsets_bytes = sizeof(*layout->byte_offsets) * (len + 1);
+  size_t total_bytes = advances_bytes + offsets_bytes + (len + 1);
+  char *block = (char *)SDL_malloc(total_bytes);
+  if (!block) {
     return luaL_error(L, "out of memory creating text layout");
   }
+  layout->advances = (double *)block;
+  layout->byte_offsets = (uint32_t *)(block + advances_bytes);
+  layout->text = block + advances_bytes + offsets_bytes;
   memcpy(layout->text, text, len);
   layout->text[len] = '\0';
   layout->text_len = len;
   layout->count = ren_font_group_get_advances(
     fonts, text, len, tab, layout->byte_offsets, layout->advances
   );
-  if (layout->count > 1) {
-    double shaped_width = ren_font_group_get_width(fonts, text, len, tab, NULL);
-    double advance_width = layout->advances[layout->count - 1];
-    if (advance_width > 0 && shaped_width != advance_width) {
-      double scale = shaped_width / advance_width;
-      for (size_t index = 1; index < layout->count; index++)
-        layout->advances[index] *= scale;
-    }
-  }
   luaL_setmetatable(L, API_TYPE_TEXT_LAYOUT);
   return 1;
 }

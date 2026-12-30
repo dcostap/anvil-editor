@@ -79,9 +79,12 @@ function live.is_markdown_buffer(buffer)
 end
 
 local function line_is_wrapped(view, line)
-  if not view.wrapped_settings then return false end
-  local ok, _, _, count = pcall(linewrapping.get_line_idx_col_count, view, line)
-  return ok and (count or 1) > 1
+  local idx = view.wrapped_settings and view.wrapped_line_to_idx and view.wrapped_line_to_idx[line]
+  if not idx then return false end
+  local next_idx = view.wrapped_line_to_idx[line + 1]
+  local total = next_idx and (next_idx - idx)
+    or (math.floor(#(view.wrapped_lines or {}) / 2) - idx + 1)
+  return total > 1
 end
 
 local function fence_marker(line)
@@ -178,10 +181,17 @@ semantic_line = function(view, line)
       revision = view.buffer.text_revision,
       lines = {},
       projected_nodes = {},
+      count = 0,
     }
     view.__markdown_live_semantic_line_cache = cache
   end
   if cache.lines[line] == nil then
+    local max_entries = view.__async_wrap_background_pass and 256 or 512
+    if (cache.count or 0) >= max_entries then
+      cache.lines = {}
+      cache.projected_nodes = {}
+      cache.count = 0
+    end
     local nodes, reason = instance:nodes_for_lines(query_line, query_line, {
       limit = 512, allow_pending_result = instance.status == "pending",
     })
@@ -203,6 +213,7 @@ semantic_line = function(view, line)
       nodes = projected
     end
     cache.lines[line] = nodes or false
+    cache.count = (cache.count or 0) + 1
   end
   local nodes = cache.lines[line]
   return nodes ~= false and nodes or nil, instance.generation
@@ -1681,6 +1692,18 @@ resolve_live_link = function(view, link)
   return { status = "pending", target = target, reason = "indexing" }
 end
 
+live._link_on_mouse_pressed = function(self, owner, _, button, x, y)
+  if button ~= "left" then return false end
+  if self.link.kind == "path" then return owner.markdown_open_path(self.link.path, x, y) end
+  local line = self._link_line
+  local col1 = self._link_col1
+  owner:set_selection_state({
+    selections = { line, col1, line, col1 },
+    last_selection = 1,
+  })
+  return live.open_link(owner, { link = self.link, x = x, y = y })
+end
+
 local function decorate_link_fragment(view, line, span, fragment, opts, formatted_label)
   opts = opts or {}
   if semantic_comment_overlaps(view, line, span.col1, span.col2) then return nil end
@@ -1688,15 +1711,9 @@ local function decorate_link_fragment(view, line, span, fragment, opts, formatte
   fragment.link = span.link
   fragment.link_resolution = resolution
   fragment.cursor = "hand"
-  fragment.on_mouse_pressed = function(self, owner, _, button, x, y)
-    if button ~= "left" then return false end
-    if self.link.kind == "path" then return owner.markdown_open_path(self.link.path, x, y) end
-    owner:set_selection_state({
-      selections = { line, span.col1, line, span.col1 },
-      last_selection = 1,
-    })
-    return live.open_link(owner, { link = self.link, x = x, y = y })
-  end
+  fragment._link_line = line
+  fragment._link_col1 = span.col1
+  fragment.on_mouse_pressed = live._link_on_mouse_pressed
   if not fragment.widget and not fragment.image_status then
     local missing = resolution.status == "missing" or resolution.subtarget_missing
     fragment.color = missing and style.markdown_live_link_error or style.markdown_live_link
@@ -1902,6 +1919,15 @@ function live._formatted_link_label_fragments(view, line_text, line, span, opts,
   return fragments
 end
 
+live._image_attachment_on_mouse_pressed = function(self, owner, _, button, x, y)
+  if button ~= "left" then return false end
+  return image_controls.press_link(
+    owner,
+    { line = self._link_line, col1 = self._link_col1, col2 = self._link_col2 },
+    x, y
+  )
+end
+
 function live._image_attachment_link(view, line, span, opts)
   local link = span.link
   local embedded = images.is_data_image(link.path)
@@ -1924,10 +1950,8 @@ function live._image_attachment_link(view, line, span, opts)
   if fragment then
     -- A click shows the source, as the image's edit button does. The image
     -- opens the Image Overlay.
-    fragment.on_mouse_pressed = function(_, owner, _, button, x, y)
-      if button ~= "left" then return false end
-      return image_controls.press_link(owner, { line = line, col1 = span.col1, col2 = span.col2 }, x, y)
-    end
+    fragment._link_col2 = span.col2
+    fragment.on_mouse_pressed = live._image_attachment_on_mouse_pressed
     live._add_file_icon(view, fragment, "image.png")
   end
   return fragment
@@ -2364,6 +2388,7 @@ function callout_runtime.reconcile_folds(view, reason)
   -- A header's padding follows its fold. Render it again after the fold is
   -- stored, so the render sees the fold.
   local changed_headers = {}
+  view:begin_fold_batch()
   for semantic_id, fold in pairs(owner.callout_folds) do
     if not wanted[semantic_id] then
       view:remove_fold_region(fold, "markdown-callout-stale")
@@ -2446,6 +2471,7 @@ function callout_runtime.reconcile_folds(view, reason)
       owner.callout_fold_position_states[position_key] = nil
     end
   end
+  view:end_fold_batch("markdown-callout-reconcile")
   for _, line in ipairs(changed_headers) do
     view:invalidate_line_render(PROVIDER_ID, line, line)
     view:invalidate_visual_metrics(PROVIDER_ID, line, line)
@@ -2537,6 +2563,14 @@ local function table_row_fragments(view, table_node, line, allow_pending)
   )
 end
 
+live._thematic_break_draw = function(_, fragment, x, y, visual_row_height)
+  local thickness = math.max(1, math.floor(SCALE))
+  renderer.draw_rect(
+    x, y + math.floor((visual_row_height - thickness) / 2),
+    fragment.widget.width, thickness, style.markdown_live_rule
+  )
+end
+
 function live.thematic_break_fragment(view, col1, col2, semantic_id)
   -- A rule spans the prose lane. Only tables use the free space beside it.
   local width = math.max(1, image_available_width(view) - style.padding.x)
@@ -2545,16 +2579,20 @@ function live.thematic_break_fragment(view, col1, col2, semantic_id)
     text = "", width = width,
     widget = {
       width = width,
-      draw = function(_, _, x, y, visual_row_height)
-        local thickness = math.max(1, math.floor(SCALE))
-        renderer.draw_rect(
-          x, y + math.floor((visual_row_height - thickness) / 2),
-          width, thickness, style.markdown_live_rule
-        )
-      end,
+      draw = live._thematic_break_draw,
     },
     semantic_id = semantic_id,
   }
+end
+
+live._quote_prefix_draw = function(_, _, x, y, visual_row_height)
+  local thickness = math.max(2, math.floor(2 * SCALE))
+  local padding = math.max(1, math.floor(2 * SCALE))
+  local height = math.max(thickness, visual_row_height - padding * 2)
+  renderer.draw_rounded_rect(
+    x, y + padding, thickness, height, thickness / 2,
+    style.markdown_live_quote_bar
+  )
 end
 
 function live.quote_prefix_fragment(view, col1, col2, semantic_id)
@@ -2566,15 +2604,7 @@ function live.quote_prefix_fragment(view, col1, col2, semantic_id)
     text = "", width = width,
     widget = {
       wrapping = "inline", width = width,
-      draw = function(_, _, x, y, visual_row_height)
-        local thickness = math.max(2, math.floor(2 * SCALE))
-        local padding = math.max(1, math.floor(2 * SCALE))
-        local height = math.max(thickness, visual_row_height - padding * 2)
-        renderer.draw_rounded_rect(
-          x, y + padding, thickness, height, thickness / 2,
-          style.markdown_live_quote_bar
-        )
-      end,
+      draw = live._quote_prefix_draw,
     },
     semantic_id = semantic_id,
     quote_prefix = true,
@@ -2660,6 +2690,23 @@ end
 
 local FOOTNOTE_NUMBER_SCALE = 0.72
 
+live._footnote_badge_draw = function(_, fragment, x, y, row_height)
+  local w = fragment.widget
+  local body = w._body
+  -- The number's top rises a little above the line's capitals.
+  local text_top = y + math.floor((row_height - body:get_height()) / 2)
+  local top = text_top - math.floor(body:get_height() * 0.12)
+  renderer.draw_text(w._font, w._label, x + w._gap, top, style.markdown_live_footnote)
+end
+
+live._footnote_badge_on_mouse_pressed = function(w, owner, _, button)
+  if button ~= "left" then return false end
+  local note = footnotes.note_at(owner, w._line, w._col1)
+  if not note then return false end
+  footnotes.begin_edit(owner, note)
+  return true
+end
+
 -- A footnote's marker shows as its number in bold, raised like a
 -- superscript. A click on it opens the footnote's card.
 local function footnote_badge(view, node, line, number)
@@ -2681,19 +2728,10 @@ local function footnote_badge(view, node, line, number)
     suppress_bracketmatch = true,
     widget = {
       wrapping = "inline", width = width, cursor = "hand",
-      draw = function(_, _, x, y, row_height)
-        -- The number's top rises a little above the line's capitals.
-        local text_top = y + math.floor((row_height - body:get_height()) / 2)
-        local top = text_top - math.floor(body:get_height() * 0.12)
-        renderer.draw_text(font, label, x + gap, top, style.markdown_live_footnote)
-      end,
-      on_mouse_pressed = function(_, owner, _, button)
-        if button ~= "left" then return false end
-        local note = footnotes.note_at(owner, line, col1)
-        if not note then return false end
-        footnotes.begin_edit(owner, note)
-        return true
-      end,
+      _body = body, _font = font, _label = label, _gap = gap,
+      _line = line, _col1 = col1,
+      draw = live._footnote_badge_draw,
+      on_mouse_pressed = live._footnote_badge_on_mouse_pressed,
     },
   }
 end
@@ -2856,74 +2894,87 @@ local function draw_task_checkmark(box_x, box_y, box_size, color, font)
   )
 end
 
+live._task_checkbox_draw = function(_, fragment, x, y, visual_row_height)
+  local w = fragment.widget
+  local box_size = w._box_size
+  local is_checked = fragment.checked
+  local checkbox_color = is_checked and style.markdown_live_task_checked
+    or style.markdown_live_task_unchecked
+  local border = math.max(1, math.floor(SCALE))
+  local box_x = x + w._box_area_x + math.floor((w._box_area_width - box_size) / 2)
+  local box_y = y + math.floor((visual_row_height - box_size) / 2)
+  local radius = math.max(border, math.floor(box_size * 0.22))
+  if fragment.hovered then
+    local hover_padding = math.max(2, math.floor(2 * SCALE))
+    renderer.draw_rounded_rect(
+      box_x - hover_padding, box_y - hover_padding,
+      box_size + hover_padding * 2, box_size + hover_padding * 2,
+      radius + hover_padding, style.markdown_live_task_hover
+    )
+    if not is_checked then
+      checkbox_color = style.markdown_live_task_checked
+    end
+  end
+  renderer.draw_rounded_rect(
+    box_x, box_y, box_size, box_size, radius, checkbox_color
+  )
+  if is_checked then
+    draw_task_checkmark(
+      box_x, box_y, box_size, style.markdown_live_task_checkmark,
+      w._checkmark_font
+    )
+  else
+    local inner_size = math.max(1, box_size - border * 2)
+    renderer.draw_rounded_rect(
+      box_x + border, box_y + border,
+      inner_size, inner_size, math.max(0, radius - border),
+      style.markdown_live_task_background
+    )
+    if fragment.hovered then
+      renderer.draw_rounded_rect(
+        box_x + border, box_y + border,
+        inner_size, inner_size, math.max(0, radius - border),
+        style.markdown_live_task_hover
+      )
+    end
+  end
+end
+
 local function task_checkbox_widget(
   width, height, box_size, checked, checkmark_font, box_area_x, box_area_width
 )
-  box_area_x = box_area_x or 0
-  box_area_width = box_area_width or width
   return {
     wrapping = "inline", cursor = "hand", width = width, height = height,
     suppress_hover_overlay = true,
     suppress_hover_background = true,
     checked = checked,
-    draw = function(_, fragment, x, y, visual_row_height)
-      local is_checked = fragment.checked
-      local checkbox_color = is_checked and style.markdown_live_task_checked
-        or style.markdown_live_task_unchecked
-      local border = math.max(1, math.floor(SCALE))
-      local box_x = x + box_area_x + math.floor((box_area_width - box_size) / 2)
-      local box_y = y + math.floor((visual_row_height - box_size) / 2)
-      local radius = math.max(border, math.floor(box_size * 0.22))
-      if fragment.hovered then
-        local hover_padding = math.max(2, math.floor(2 * SCALE))
-        renderer.draw_rounded_rect(
-          box_x - hover_padding, box_y - hover_padding,
-          box_size + hover_padding * 2, box_size + hover_padding * 2,
-          radius + hover_padding, style.markdown_live_task_hover
-        )
-        if not is_checked then
-          checkbox_color = style.markdown_live_task_checked
-        end
-      end
-      renderer.draw_rounded_rect(
-        box_x, box_y, box_size, box_size, radius, checkbox_color
-      )
-      if is_checked then
-        draw_task_checkmark(
-          box_x, box_y, box_size, style.markdown_live_task_checkmark,
-          checkmark_font
-        )
-      else
-        local inner_size = math.max(1, box_size - border * 2)
-        renderer.draw_rounded_rect(
-          box_x + border, box_y + border,
-          inner_size, inner_size, math.max(0, radius - border),
-          style.markdown_live_task_background
-        )
-        if fragment.hovered then
-          renderer.draw_rounded_rect(
-            box_x + border, box_y + border,
-            inner_size, inner_size, math.max(0, radius - border),
-            style.markdown_live_task_hover
-          )
-        end
-      end
-    end,
+    _box_size = box_size,
+    _checkmark_font = checkmark_font,
+    _box_area_x = box_area_x or 0,
+    _box_area_width = box_area_width or width,
+    draw = live._task_checkbox_draw,
   }
+end
+
+live._list_bullet_draw = function(_, fragment, x, y, visual_row_height)
+  local w = fragment.widget
+  local marker_size = w._marker_size
+  local bullet_x = x + w._indent_width
+    + math.floor((w._marker_control_width - marker_size) / 2)
+  local bullet_y = y + math.floor((visual_row_height - marker_size) / 2)
+  renderer.draw_rounded_rect(
+    bullet_x, bullet_y, marker_size, marker_size,
+    marker_size / 2, style.markdown_live_list_marker
+  )
 end
 
 local function list_bullet_widget(width, height, indent_width, marker_control_width, marker_size)
   return {
     wrapping = "inline", width = width, height = height,
-    draw = function(_, _, x, y, visual_row_height)
-      local bullet_x = x + indent_width
-        + math.floor((marker_control_width - marker_size) / 2)
-      local bullet_y = y + math.floor((visual_row_height - marker_size) / 2)
-      renderer.draw_rounded_rect(
-        bullet_x, bullet_y, marker_size, marker_size,
-        marker_size / 2, style.markdown_live_list_marker
-      )
-    end,
+    _indent_width = indent_width,
+    _marker_control_width = marker_control_width,
+    _marker_size = marker_size,
+    draw = live._list_bullet_draw,
   }
 end
 
@@ -3031,10 +3082,7 @@ local function semantic_block_fragments(view, line_text, line, reveal_units)
     end
     if line == callout.line1 and callout.fold then
       control.cursor = "hand"
-      control.on_mouse_pressed = function(_, owner, _, button)
-        if button ~= "left" then return false end
-        return callout_runtime.toggle_fold(owner, callout.semantic_id)
-      end
+      control.on_mouse_pressed = live._callout_fold_on_mouse_pressed
     end
     fragments[#fragments + 1] = control
     if line == callout.line1 and callout.title == "" then
@@ -5837,6 +5885,44 @@ function live._copy_fenced_code_block(view, fenced)
   return true
 end
 
+live._callout_fold_on_mouse_pressed = function(self, owner, _, button)
+  if button ~= "left" then return false end
+  return callout_runtime.toggle_fold(owner, self.callout_semantic_id)
+end
+
+live._code_copy_button_draw = function(view, fragment, x, y, row_height)
+  local w = fragment.widget
+  local block_id = w._block_id
+  local owner = view.__markdown_live_owner
+  if not owner or owner.markdown_code_copy_hover_id ~= block_id then return end
+  local button_x = x + w._hit_padding
+  local button_y = y + math.max(0, (row_height - w._button_height) / 2)
+  local feedback = owner.markdown_code_copy_feedback_token
+    and owner.markdown_code_copy_feedback_until
+    and owner.markdown_code_copy_feedback_block_id == block_id
+    and system.get_time() < owner.markdown_code_copy_feedback_until
+  if fragment.hovered then
+    renderer.draw_rounded_rect(
+      button_x, button_y, w._button_width, w._button_height,
+      4 * SCALE, style.interactive_hover_background
+    )
+  end
+  local font = w._font
+  local label = feedback and "Copied" or "Copy"
+  renderer.draw_text(
+    font, label,
+    button_x + math.floor((w._button_width - font:get_width(label)) / 2),
+    button_y + math.floor((w._button_height - font:get_height()) / 2),
+    feedback and style.good or fragment.hovered and style.text
+      or style.markdown_live_code_header
+  )
+end
+
+live._code_copy_button_on_mouse_pressed = function(w, owner, _, button)
+  if button ~= "left" then return false end
+  return live._copy_fenced_code_block(owner, w._fenced)
+end
+
 function live._markdown_code_copy_button_fragment(view, fenced)
   local block_id = live._markdown_code_block_id(fenced)
   local line_height = fenced_code_line_height(view)
@@ -5867,34 +5953,14 @@ function live._markdown_code_copy_button_fragment(view, fenced)
       height = line_height,
       cursor = "hand",
       suppress_hover_overlay = true,
-      draw = function(_, fragment, x, y, row_height)
-        local owner = view.__markdown_live_owner
-        if not owner or owner.markdown_code_copy_hover_id ~= block_id then return end
-        local button_x = x + hit_padding
-        local button_y = y + math.max(0, (row_height - button_height) / 2)
-        local feedback = owner.markdown_code_copy_feedback_token
-          and owner.markdown_code_copy_feedback_until
-          and owner.markdown_code_copy_feedback_block_id == block_id
-          and system.get_time() < owner.markdown_code_copy_feedback_until
-        if fragment.hovered then
-          renderer.draw_rounded_rect(
-            button_x, button_y, button_width, button_height,
-            4 * SCALE, style.interactive_hover_background
-          )
-        end
-        local label = feedback and "Copied" or "Copy"
-        renderer.draw_text(
-          font, label,
-          button_x + math.floor((button_width - font:get_width(label)) / 2),
-          button_y + math.floor((button_height - font:get_height()) / 2),
-          feedback and style.good or fragment.hovered and style.text
-            or style.markdown_live_code_header
-        )
-      end,
-      on_mouse_pressed = function(_, owner, _, button)
-        if button ~= "left" then return false end
-        return live._copy_fenced_code_block(owner, fenced)
-      end,
+      _block_id = block_id,
+      _fenced = fenced,
+      _hit_padding = hit_padding,
+      _button_width = button_width,
+      _button_height = button_height,
+      _font = font,
+      draw = live._code_copy_button_draw,
+      on_mouse_pressed = live._code_copy_button_on_mouse_pressed,
     },
   }
 end
@@ -6164,9 +6230,11 @@ provider_generation_state = function(view)
   local semantic_adoption_generation = owner and owner.semantic_adoption_generation
   local cache = view.__markdown_live_provider_generation_state
   local snapshot_kind = core.render_frame_active and "frame"
-    or core.ui_snapshot_active and "ui" or nil
+    or core.ui_snapshot_active and "ui"
+    or (view.__async_wrap_background_pass and "wrap-slice") or nil
   local snapshot_id = snapshot_kind == "frame" and core.render_frame_id
-    or snapshot_kind == "ui" and core.ui_snapshot_id or nil
+    or snapshot_kind == "ui" and core.ui_snapshot_id
+    or (snapshot_kind == "wrap-slice" and view.__async_wrap_slice_id) or nil
   if cache and snapshot_id
     and cache.snapshot_kind == snapshot_kind
     and cache.snapshot_id == snapshot_id
@@ -6771,14 +6839,43 @@ end
 ---share a height; only the final row can add widgets or block spacing.
 ---TextView owns the measurement cache. Pending edits retain render plans,
 ---not a second height cache that can override the plan used for drawing.
+function provider:line_metrics_for_render_line(view, render_line, row_count)
+  if view_in_source_mode(view) then return nil end
+  if not render_line then
+    local h = view:get_line_height()
+    return h, h, h
+  end
+  if render_line.metric_height then
+    local h = render_line.metric_height
+    return h, h, h
+  end
+  local body_height = render_line.text_row_height or live_fonts.body_line_height(view)
+  local leading = tonumber(render_line.first_row_content_y_offset) or 0
+  if leading < 0 then leading = 0 end
+  local trailing = (render_line.final_row_spacing or 0) + (render_line.final_row_padding or 0)
+  if (row_count or 1) > 1 then
+    local first_h = body_height + leading
+    local final_h = math.max(body_height, render_line_metric_height(view, render_line)) + trailing
+    return first_h, body_height, final_h
+  end
+  local base = render_line.layout_height
+    or render_line.table_row_height
+    or math.max(body_height, render_line_metric_height(view, render_line))
+  local h = base + leading + trailing
+  return h, h, h
+end
+
 function provider:line_metrics(view, line, row_count)
+  if view_in_source_mode(view) then return nil end
   row_count = math.max(1, row_count or 1)
-  local height = compute_line_height(view, line, { row_in_line = 1 })
-  return row_count == 1 and { row_count = 1, height = height } or {
+  local render_line = view:get_line_render(line)
+  local first_h, mid_h, final_h = self:line_metrics_for_render_line(view, render_line, row_count)
+  if not first_h then return nil end
+  return row_count == 1 and { row_count = 1, height = first_h } or {
     row_count = row_count,
-    first_height = height,
-    height = compute_line_height(view, line, { row_in_line = 2 }),
-    final_height = compute_line_height(view, line, { row_in_line = row_count }),
+    first_height = first_h,
+    height = mid_h,
+    final_height = final_h,
   }
 end
 

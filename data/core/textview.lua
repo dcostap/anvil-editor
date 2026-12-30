@@ -1941,6 +1941,15 @@ do
     end
     return id
   end
+  function TextView:_adopt_render_plan_id(plan, existing_id)
+    if type(plan) == "table" and existing_id and existing_id >= 2 then
+      local key = plan.layout_source or plan
+      if not ids[key] then ids[key] = existing_id end
+    end
+  end
+end
+function TextView:get_render_plan_id(plan)
+  return plan_id(plan)
 end
 local compute_visual_row_height
 local current_composed_rows
@@ -2248,11 +2257,28 @@ function TextView:invalidate_line_render(_provider_id, line1, line2, opts)
     local requested_line2 = math.max(requested_line1, math.floor(line2 or requested_line1))
     -- The cache can hold every line of a long document, so a short range
     -- clears its own lines instead of visiting every cached line.
+    local presentations = self.wrapped_presentations
     if requested_line2 - requested_line1 < 256 then
-      for line = requested_line1, requested_line2 do cache.lines[line] = nil end
+      for line = requested_line1, requested_line2 do
+        cache.lines[line] = nil
+        if cache.bg_lines then cache.bg_lines[line] = nil end
+        local p = presentations and presentations[line]
+        if p then p.signature = nil end
+      end
     else
       for line in pairs(cache.lines) do
         if line >= requested_line1 and line <= requested_line2 then cache.lines[line] = nil end
+      end
+      if cache.bg_lines then
+        for line in pairs(cache.bg_lines) do
+          if line >= requested_line1 and line <= requested_line2 then cache.bg_lines[line] = nil end
+        end
+      end
+      if presentations then
+        for line = requested_line1, math.min(requested_line2, #self.buffer.lines) do
+          local p = presentations[line]
+          if p then p.signature = nil end
+        end
       end
     end
     for line in pairs(self.__line_width_cache or {}) do
@@ -3104,7 +3130,31 @@ function TextView:refresh_fold_region(fold)
   return true
 end
 
+function TextView:begin_fold_batch()
+  self.__fold_batch_depth = (self.__fold_batch_depth or 0) + 1
+end
+
+function TextView:end_fold_batch(reason)
+  local depth = self.__fold_batch_depth or 0
+  if depth <= 0 then return end
+  depth = depth - 1
+  self.__fold_batch_depth = depth > 0 and depth or nil
+  if depth == 0 and self.__fold_batch_dirty then
+    self.__fold_batch_dirty = nil
+    table.sort(self.fold_regions, function(a, b)
+      if a.line1 == b.line1 then return a.line2 < b.line2 end
+      return a.line1 < b.line1
+    end)
+    self:bump_fold_generation(reason or "batch")
+  end
+end
+
 function TextView:bump_fold_generation(reason)
+  if (self.__fold_batch_depth or 0) > 0 then
+    self.__fold_batch_dirty = true
+    self.__collapsed_fold_cache = nil
+    return
+  end
   self.fold_generation = (self.fold_generation or 0) + 1
   self.__collapsed_fold_cache = nil
   self.__fold_layout_cache = nil
@@ -3292,10 +3342,12 @@ function TextView:add_fold_region(opts)
   -- not first report them as a change of the fold's range.
   self:refresh_fold_region(fold)
   self.fold_regions[#self.fold_regions + 1] = fold
-  table.sort(self.fold_regions, function(a, b)
-    if a.line1 == b.line1 then return a.line2 < b.line2 end
-    return a.line1 < b.line1
-  end)
+  if (self.__fold_batch_depth or 0) == 0 then
+    table.sort(self.fold_regions, function(a, b)
+      if a.line1 == b.line1 then return a.line2 < b.line2 end
+      return a.line1 < b.line1
+    end)
+  end
   self:bump_fold_generation("add")
   self:notify_fold_listeners("add", fold, "add")
   return fold
@@ -4251,6 +4303,69 @@ compute_visual_row_height = function(
   return height, plan
 end
 
+---Return whether every registered visual metric provider supports computing
+---heights directly from a resolved render_line during wrapping.
+function TextView:can_precompute_wrapped_line_metrics()
+  local providers = self:visual_metric_provider_entries()
+  if #providers == 0 then return false end
+  for _, entry in ipairs(providers) do
+    local provider = entry.provider
+    if not (provider and provider.line_metrics_for_render_line) then
+      return false
+    end
+  end
+  return true
+end
+
+function TextView:get_wrap_metric_state_key()
+  local providers = self:visual_metric_provider_entries()
+  if #providers == 0 then return nil end
+  local base = tostring(self:get_line_height())
+    .. "\0" .. tostring(core.color_theme_generation or 0)
+    .. "\0" .. tostring(self:get_presentation_layout_generation())
+    .. "\0" .. tostring(self.__line_render_generation or 0)
+  if #providers == 1 then
+    local entry = providers[1]
+    local provider = entry.provider
+    local gen_fn = visual_metric_generation_functions(provider)
+    local gen = ""
+    if gen_fn then
+      local ok, value = pcall(gen_fn, provider, self)
+      gen = ok and tostring(value) or "error"
+    end
+    return base .. "\0" .. tostring(entry.id) .. "\0" .. tostring(entry.priority) .. "\0" .. gen
+  end
+  local parts = { base }
+  for _, entry in ipairs(providers) do
+    parts[#parts + 1] = tostring(entry.id)
+    parts[#parts + 1] = tostring(entry.priority)
+    local provider = entry.provider
+    local gen_fn = visual_metric_generation_functions(provider)
+    if gen_fn then
+      local ok, value = pcall(gen_fn, provider, self)
+      parts[#parts + 1] = ok and tostring(value) or "error"
+    end
+  end
+  return table.concat(parts, "\0")
+end
+
+function TextView:compute_line_metrics_from_render_line(render_line, row_count)
+  local providers = self:visual_metric_provider_entries()
+  local default_height = self:get_line_height()
+  local first_h, mid_h, final_h = default_height, default_height, default_height
+  for _, entry in ipairs(providers) do
+    local provider = entry.provider
+    local fn = provider and provider.line_metrics_for_render_line
+    if not fn then return nil end
+    local ok, f, m, l = pcall(fn, provider, self, render_line, row_count)
+    if not ok then return nil end
+    if f then first_h = math.max(1, tonumber(f) or first_h) end
+    if m then mid_h = math.max(1, tonumber(m) or mid_h) end
+    if l then final_h = math.max(1, tonumber(l) or final_h) end
+  end
+  return first_h, mid_h, final_h
+end
+
 function TextView:get_visual_row_metric_cache()
   if not self:has_visual_metric_providers() then return nil end
   if self.__presentation_reload_frozen and self.__frozen_visual_metric_cache then
@@ -4372,21 +4487,76 @@ function TextView:get_visual_row_metric_cache()
   perf_frame_add("textview_visual_metric_full_rebuild_rows", row_count)
   local row_heights, plans = {}, {}
   local line_metrics_cache = {}
+  local composed
+  if self:has_composed_visual_rows() then
+    composed = current_composed_rows(self)
+  end
+  local presentations = self.wrapped_settings and self.wrapped_presentations
+  local can_precompute = presentations ~= nil and self:can_precompute_wrapped_line_metrics()
+  local wrap_metric_valid = can_precompute
+    and self.wrapped_metric_state_key ~= nil
+    and self.wrapped_metric_state_key == self:get_wrap_metric_state_key()
+  local composed_rows_obj = composed and composed.rows
+  local wrapped_lines = self.wrapped_lines
+  local wrapped_line_to_idx = self.wrapped_line_to_idx
+  local total_wrapped_rows = wrapped_lines and math.floor(#wrapped_lines / 2) or 0
+  local buffer_lines = self.buffer.lines
+  local view_default_height = self:get_line_height()
   for row = 1, row_count do
-    local height, plan = compute_visual_row_height(
-      self, row, providers, default_height, sparse_metrics, false,
-      line_metrics_cache
-    )
-    row_heights[row] = height
-    plans[row] = plan_id(plan)
+    local fast_height, fast_plan
+    if can_precompute then
+      local line, row_in_line, is_plain_text
+      if composed_rows_obj then
+        local kind, l, r_in_l, payload = composed_rows_obj:get(row)
+        if payload == 0 and kind == ROW_TEXT then
+          line, row_in_line, is_plain_text = l, r_in_l, true
+        end
+      elseif wrapped_lines then
+        line = wrapped_lines[row * 2 - 1]
+        if line then
+          row_in_line = row - (wrapped_line_to_idx[line] or row) + 1
+          is_plain_text = true
+        end
+      end
+      if is_plain_text and line then
+        local p = presentations[line]
+        if p and p.source_line == buffer_lines[line] then
+          if p.provisional then
+            fast_height = view_default_height
+            fast_plan = 1
+          elseif wrap_metric_valid and p.first_h then
+            local idx = wrapped_line_to_idx[line]
+            local next_idx = wrapped_line_to_idx[line + 1]
+            local line_rows = idx and ((next_idx or (total_wrapped_rows + 1)) - idx) or 1
+            if row_in_line <= 1 then
+              fast_height = p.first_h
+            elseif row_in_line >= line_rows then
+              fast_height = p.final_h
+            else
+              fast_height = p.mid_h
+            end
+            fast_plan = p.plan_id or (p.render_line ~= nil and plan_id(p.render_line) or 0)
+          end
+        end
+      end
+    end
+    if fast_height then
+      row_heights[row] = fast_height
+      plans[row] = fast_plan
+    else
+      local height, plan = compute_visual_row_height(
+        self, row, providers, default_height, sparse_metrics, false,
+        line_metrics_cache
+      )
+      row_heights[row] = height
+      plans[row] = plan_id(plan)
+    end
   end
   local heights = layout_rows.heights()
   heights:replace(1, 0, row_heights, plans)
   -- These heights measure the current composed rows, so their earlier row
   -- changes do not apply.
-  local composed
-  if self:has_composed_visual_rows() then
-    composed = current_composed_rows(self)
+  if composed then
     composed.row_changes = nil
   end
   cache = {
@@ -5037,11 +5207,36 @@ local function line_render_entry_current(view, line, cached)
 end
 
 local function line_render_signature(view, line, snapshot_provider_generations)
-  local parts = {
-    tostring(view.__line_render_generation or 0),
-    tostring(core.color_theme_generation or 0),
-  }
-  for _, entry in ipairs(view:line_render_provider_entries()) do
+  local entries = view:line_render_provider_entries()
+  local header = tostring(view.__line_render_generation or 0)
+    .. "\0" .. tostring(core.color_theme_generation or 0)
+  if #entries == 1 then
+    local entry = entries[1]
+    local provider = entry.provider
+    local line_generation = provider and provider.line_generation
+    local gen
+    if line_generation then
+      local ok, generation = pcall(line_generation, provider, view, line)
+      gen = ok and tostring(generation) or "error"
+    elseif provider and provider.generation then
+      local resolved = snapshot_provider_generations
+        and snapshot_provider_generations[entry] or nil
+      if not resolved then
+        local ok, generation = pcall(provider.generation, provider, view)
+        resolved = { value = ok and tostring(generation) or "error" }
+        if snapshot_provider_generations then
+          snapshot_provider_generations[entry] = resolved
+        end
+      end
+      gen = resolved.value
+    end
+    if gen ~= nil then
+      return header .. "\0" .. tostring(entry.id) .. "\0" .. tostring(entry.priority) .. "\0" .. gen
+    end
+    return header .. "\0" .. tostring(entry.id) .. "\0" .. tostring(entry.priority)
+  end
+  local parts = { header }
+  for _, entry in ipairs(entries) do
     parts[#parts + 1] = tostring(entry.id)
     parts[#parts + 1] = tostring(entry.priority)
     local provider = entry.provider
@@ -5071,7 +5266,9 @@ end
 local function committed_presentation(view, line)
   local presentation = not view.__resolving_line_render
     and view.wrapped_presentations and view.wrapped_presentations[line]
-  if presentation and (view.__async_wrap_reconstruction or presentation.provisional) then
+  if presentation and presentation.render_line ~= nil
+    and (view.__async_wrap_reconstruction or presentation.provisional)
+  then
     return presentation
   end
 end
@@ -5192,12 +5389,35 @@ function TextView:reconcile_visible_line_layout()
           local plan = self:get_line_render(line) or false
           local measured = self.wrapped_presentations[line]
           local source_line = self.buffer.lines[line]
-          if measured and measured.render_line ~= plan
+          if measured and measured.render_line == nil
+            and measured.source_line == source_line
+            and measured.signature ~= nil
+            and not (plan and plan.markdown_projected)
+          then
+            local cached = self.__line_render_cache and self.__line_render_cache.lines[line]
+            if cached and cached.signature == measured.signature
+              and (not measured.layout_width or measured.layout_width == (plan and plan.markdown_layout_width))
+            then
+              self:_adopt_render_plan_id(plan, measured.plan_id)
+              measured.render_line = plan
+              adopted = adopted + 1
+            else
+              wrap_lines[line] = true
+              found = true
+            end
+          elseif measured and measured.render_line ~= plan
             and measured.source_line == source_line
             and plan and plan.layout_source
-            and plan_id(measured.render_line) == plan_id(plan)
+            and (measured.plan_id or plan_id(measured.render_line)) == plan_id(plan)
           then
-            self.wrapped_presentations[line] = { source_line = source_line, render_line = plan }
+            self.wrapped_presentations[line] = {
+              source_line = source_line,
+              render_line = plan,
+              plan_id = plan_id(plan),
+              first_h = measured.first_h,
+              mid_h = measured.mid_h,
+              final_h = measured.final_h,
+            }
             adopted = adopted + 1
           elseif not measured or measured.render_line ~= plan
             or measured.source_line ~= source_line
@@ -5250,8 +5470,16 @@ end
 
 ---Resolve current provider output for layout preparation. Display consumers
 ---use get_line_render so they cannot observe an unfinished wrapped layout.
+function TextView:clear_async_wrap_bg_cache()
+  local cache = self.__line_render_cache
+  if cache then
+    cache.bg_lines = nil
+    cache.bg_count = 0
+  end
+end
+
 function TextView:resolve_line_render(line)
-  if not self:has_line_render_providers() then return nil end
+  if not self:has_line_render_providers() then return nil, nil end
   -- Repeated geometry and draw queries must reuse the line resolved earlier
   -- in this UI phase. Explicit invalidation clears the snapshot.
   local snapshot_kind = core.ui_snapshot_active and "ui"
@@ -5273,7 +5501,10 @@ function TextView:resolve_line_render(line)
     end
     snapshot_lines = self.__line_render_snapshot_lines
     local snapshot_result = snapshot_lines[line]
-    if snapshot_result ~= nil then return snapshot_result or nil end
+    if snapshot_result ~= nil then
+      local cached = self.__line_render_cache and self.__line_render_cache.lines[line]
+      return snapshot_result or nil, cached and cached.signature or nil
+    end
   end
   local perf_active = core.perf_frame_stats ~= nil
   local lookup_start = perf_active and system.get_time()
@@ -5288,7 +5519,7 @@ function TextView:resolve_line_render(line)
   local signature = line_render_signature(
     self, line, snapshot_id and self.__line_render_snapshot_provider_generations or nil
   )
-  local cached = cache.lines[line]
+  local cached = cache.lines[line] or (cache.bg_lines and cache.bg_lines[line])
   if cached and cached.source_line == source_line and cached.signature == signature
     and line_render_entry_current(self, line, cached)
   then
@@ -5297,7 +5528,7 @@ function TextView:resolve_line_render(line)
     perf_frame_add("textview_line_render_cache_hits", 1)
     perf_elapsed("textview_line_render_cache_lookup_ms", lookup_start)
     if snapshot_lines then snapshot_lines[line] = cached.render_line or false end
-    return cached.render_line or nil
+    return cached.render_line or nil, signature
   end
   cache.misses = cache.misses + 1
   self.render_cache_diagnostics.line_misses = self.render_cache_diagnostics.line_misses + 1
@@ -5339,16 +5570,29 @@ function TextView:resolve_line_render(line)
       end
     end
   end
-  cache.lines[line] = {
+  local entry_record = {
     source_line = source_line,
     signature = signature,
     render_line = resolved or false,
     provider_results = results,
   }
+  if self.__async_wrap_background_pass and #self.buffer.lines > 2500 then
+    -- Keep only a short sliding window during offscreen sliced wrap of large
+    -- documents so neighboring list/block lookups still hit without retaining
+    -- tens of thousands of offscreen render plans in the main cache.
+    if not cache.bg_lines or (cache.bg_count or 0) >= 128 then
+      cache.bg_lines = {}
+      cache.bg_count = 0
+    end
+    cache.bg_lines[line] = entry_record
+    cache.bg_count = cache.bg_count + 1
+  else
+    cache.lines[line] = entry_record
+  end
   perf_elapsed("textview_line_render_build_ms", build_start)
   perf_elapsed("textview_line_render_cache_lookup_ms", lookup_start)
   if snapshot_lines then snapshot_lines[line] = resolved or false end
-  return resolved
+  return resolved, signature
 end
 
 ---Return the clickable run under (`x`, `y`), such as a link inside a
@@ -5510,7 +5754,7 @@ local function unwrapped_widget_hit(view, line, render_line, x, y, floating_only
         or fragment.width or font:get_width(text, { tab_offset = tx })
       -- A hidden floating widget leaves the place it reaches to what is there.
       if widget and (not floating_only
-        or widget.floating and not (widget.visible and not widget.visible(view, false)))
+        or widget.floating and not (widget.visible and not widget:visible(view, false)))
       then
         -- Inline widgets draw on their own position row. Centering them in
         -- the complete line puts the hit area below them, over any image.
@@ -5739,24 +5983,51 @@ function TextView:iter_line_render_fragments(render_line)
   self.render_cache_diagnostics.fragment_normalization_builds =
     self.render_cache_diagnostics.fragment_normalization_builds + 1
   perf_frame_add("textview_fragment_normalization_builds", 1)
-  local fragments = {}
-  local cursor = 1
-  for _, fragment in ipairs(source_fragments or {}) do
-    local col1 = math.max(1, math.floor(fragment.source_col1 or cursor))
-    local default_col2 = fragment.text and (col1 + #fragment.text) or col1
-    local col2 = math.max(col1, math.floor(fragment.source_col2 or default_col2))
-    if col1 > cursor then
-      fragments[#fragments + 1] = { source_col1 = cursor, source_col2 = col1, text = source_text:sub(cursor, col1 - 1) }
+  local source_len = #source_text
+  local already_normalized = source_fragments ~= nil
+  if already_normalized then
+    local check_cursor = 1
+    for i = 1, #source_fragments do
+      local fragment = source_fragments[i]
+      local col1 = fragment.source_col1
+      local col2 = fragment.source_col2
+      if type(col1) ~= "number" or type(col2) ~= "number"
+        or col1 < 1 or col1 ~= math.floor(col1)
+        or col2 < col1 or col2 ~= math.floor(col2)
+        or col1 > check_cursor
+      then
+        already_normalized = false
+        break
+      end
+      if col2 > check_cursor then check_cursor = col2 end
     end
-    local normalized = {}
-    for key, value in pairs(fragment) do normalized[key] = value end
-    normalized.source_col1 = col1
-    normalized.source_col2 = col2
-    fragments[#fragments + 1] = normalized
-    cursor = math.max(cursor, col2)
+    if already_normalized and check_cursor <= source_len then
+      already_normalized = false
+    end
   end
-  if cursor <= #source_text then
-    fragments[#fragments + 1] = { source_col1 = cursor, source_col2 = #source_text + 1, text = source_text:sub(cursor) }
+  local fragments
+  if already_normalized then
+    fragments = source_fragments
+  else
+    fragments = {}
+    local cursor = 1
+    for _, fragment in ipairs(source_fragments or {}) do
+      local col1 = math.max(1, math.floor(fragment.source_col1 or cursor))
+      local default_col2 = fragment.text and (col1 + #fragment.text) or col1
+      local col2 = math.max(col1, math.floor(fragment.source_col2 or default_col2))
+      if col1 > cursor then
+        fragments[#fragments + 1] = { source_col1 = cursor, source_col2 = col1, text = source_text:sub(cursor, col1 - 1) }
+      end
+      local normalized = {}
+      for key, value in pairs(fragment) do normalized[key] = value end
+      normalized.source_col1 = col1
+      normalized.source_col2 = col2
+      fragments[#fragments + 1] = normalized
+      cursor = math.max(cursor, col2)
+    end
+    if cursor <= source_len then
+      fragments[#fragments + 1] = { source_col1 = cursor, source_col2 = source_len + 1, text = source_text:sub(cursor) }
+    end
   end
   render_line.__normalized_fragments_cache = {
     source_text = source_text,
@@ -6038,18 +6309,35 @@ local function get_line_render_raw_col_x_offset(self, render_line, col)
   then
     local entries = {}
     local tx = xoffset
+    local tab_opts = TextView._tab_opts
+    if not tab_opts then
+      tab_opts = { tab_offset = 0 }
+      TextView._tab_opts = tab_opts
+    end
     for index, fragment in ipairs(fragments) do
       local font = render_fragment_font(self, fragment)
       font:set_tab_size(indent_size)
       local text = fragment.text or ""
       local text_layout
-      if not fragment.hidden and not fragment.widget and font.text_layout then
-        text_layout = font:text_layout(text, { tab_offset = tx })
+      if not fragment.hidden and not fragment.widget and #text > 0 and font.text_layout then
+        tab_opts.tab_offset = tx
+        text_layout = font:text_layout(text, tab_opts)
       end
-      local width = fragment.hidden and 0
-        or fragment.width or (fragment.widget and fragment.widget.width)
-        or (text_layout and text_layout:width())
-        or font:get_width(text, { tab_offset = tx })
+      local width
+      if fragment.hidden then
+        width = 0
+      elseif fragment.width then
+        width = fragment.width
+      elseif fragment.widget and fragment.widget.width then
+        width = fragment.widget.width
+      elseif text_layout then
+        width = text_layout:width()
+      elseif #text == 0 then
+        width = 0
+      else
+        tab_opts.tab_offset = tx
+        width = font:get_width(text, tab_opts)
+      end
       entries[index] = {
         fragment = fragment,
         x = tx,
