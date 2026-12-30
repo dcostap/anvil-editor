@@ -1,6 +1,6 @@
 -- The Git lines of a Project in the Project Sidebar: the branch of the Project's folder, and the branches with work
 -- that the main branch does not have. A collapsed Project shows the first line at the right of its name. In an open
--- Project each branch is a row above the Tabs that work on it.
+-- Project each branch is a group with the Tabs that work on it. The old branches are groups in one more group.
 local style = require "core.style"
 local tab = require "core.tab"
 
@@ -32,18 +32,19 @@ function sidebar_git.place_name(place)
 end
 
 ---The sections of an open Project, in their order: the main branch, the other branches with Tabs, the branches with
----work but without Tabs, and a `fold` of the old ones. `show_old` adds those after the fold. Each section has its Git
----`item`, the `tabs` in it by their index in `panes`, and its branch `name`, which the main branch does not have. Tabs
----in Tab Groups and Snoozed Tabs have no section.
-function sidebar_git.sections(panes, show_old)
-  local main = {item = panes.git.root, tabs = {}}
+---work but without Tabs, and `Older` with the old ones. Each section has an `id`, its Git `item`, the `tabs` in it by
+---their index in `panes`, and its branch `name`, which the main branch does not have. A section inside another one has
+---that `parent`. Tabs in Tab Groups and Snoozed Tabs have no section. `is_collapsed(id, default)` tells whether the user
+---folded a section. A folded section has the `count` of what it hides, and its inner sections are not in the list.
+function sidebar_git.sections(panes, is_collapsed)
+  local main = {id = "/main", main = true, item = panes.git.root, tabs = {}}
   local sections, by_name, by_group = {main}, {}, {}
   for index, item in ipairs(panes) do
     if not item.tab_group and not item.snoozed then
       -- A split goes with its first Tab.
       local section = item.group and by_group[item.group] or item.branch and by_name[item.branch]
       if not section and item.branch then
-        section = {name = item.branch, tabs = {}}
+        section = {id = item.branch, name = item.branch, tabs = {}}
         by_name[item.branch], sections[#sections + 1] = section, section
       end
       section = section or main
@@ -56,15 +57,25 @@ function sidebar_git.sections(panes, show_old)
     if by_name[item.branch] then by_name[item.branch].item = item
     elseif (item.ahead or 0) > 0 or item.added or item.files or item.unknown then
       local list = item.old and old or sections
-      list[#list + 1] = {name = item.branch, item = item, tabs = {}}
+      list[#list + 1] = {id = item.branch, name = item.branch, item = item, tabs = {}}
     end
   end
-  if #old > 0 then
-    sections[#sections + 1] = {fold = true, label = #old .. " older", tabs = {}}
-    for _, section in ipairs(show_old and old or {}) do sections[#sections + 1] = section end
+  if #old > 0 then sections[#sections + 1] = {id = "/older", label = "Older", tabs = {}, sections = old} end
+  local list = {}
+  local function add(section, parent)
+    list[#list + 1] = section
+    section.parent, section.depth = parent, parent and parent.depth + 1 or 1
+    local count = #section.tabs + #(section.sections or {})
+    if count == 0 then return end
+    section.collapsed = is_collapsed(section.id, section.sections ~= nil)
+    if section.collapsed then section.count = count; return end
+    for _, inner in ipairs(section.sections or {}) do add(inner, section) end
   end
-  return sections
+  for _, section in ipairs(sections) do add(section) end
+  return list
 end
+
+local function count_font() return style.get_scaled_font(style.font, math.floor(style.font:get_size() * 0.85 + 0.5)) end
 
 -- One line: the branch, its numbers from left to right and the age of its last commit.
 local function new_line(section, now)
@@ -80,6 +91,8 @@ local function new_line(section, now)
   if (item.removed or 0) > 0 then part("−" .. item.removed, "error") end
   if item.files then part(item.files .. (item.files == 1 and " file" or " files"), "warn") end
   if item.unknown then part("?", "warn") end
+  line.count = section.count and tostring(section.count)
+  line.count_w = line.count and GAP * SCALE + count_font():get_width(line.count) or 0
   line.age = tab.age_text(item.time, now)
   line.age_w = line.age and font:get_width(line.age) or 0
   return line
@@ -93,22 +106,23 @@ end
 -- The width of a line. A longer branch name counts only `NAME_LIMIT` wide.
 local function line_width(entry, line, ages)
   local name_w = math.min(style.font:get_width(line.branch or line.label), NAME_LIMIT * SCALE)
-  return math.ceil(icon_step() + name_w + line.numbers_w + age_space(entry, ages))
+  return math.ceil(icon_step() + name_w + line.count_w + line.numbers_w + age_space(entry, ages))
 end
 
 local function place(entry, line, x, right, ages)
   line.right, line.numbers_right = right, right - age_space(entry, ages)
   if not ages then line.age = nil end
-  line.icon_x, line.text_x = line.branch and x or nil, x + icon_step()
+  line.x, line.text_x = x, x + icon_step()
   if line.branch then
-    line.label = fit_branch(line.branch, math.max(0, line.numbers_right - line.numbers_w - line.text_x))
+    line.label = fit_branch(line.branch,
+      math.max(0, line.numbers_right - line.numbers_w - line.count_w - line.text_x))
   end
 end
 
 ---Lays out the Git lines of the Projects in the list `entries`. An open Project's entry has its `sections`; each gets
----its `line`, from `x` to `right`. A collapsed Project's entry has its `git` status and `name_w`, and gets one `line`
+---its `line`, from `x` to `right`, moved right by `indent` for each group around it. A collapsed Project's entry has its `git` status and `name_w`, and gets one `line`
 ---after its name, or none when it does not fit. The ages of all Projects give way together.
-function sidebar_git.layout(entries, name_x, x, right, now)
+function sidebar_git.layout(entries, name_x, x, indent, right, now)
   local ages = true
   for _, entry in ipairs(entries) do
     entry.age_w = 0
@@ -117,12 +131,14 @@ function sidebar_git.layout(entries, name_x, x, right, now)
       entry.line, entry.age_w = section.line, math.max(entry.age_w, section.line.age_w)
     end
     for _, section in ipairs(entry.sections or {}) do
-      if x + line_width(entry, section.line, true) > right then ages = false end
+      if x + (section.depth - 1) * indent + line_width(entry, section.line, true) > right then ages = false end
     end
   end
   for _, entry in ipairs(entries) do
     if entry.sections then
-      for _, section in ipairs(entry.sections) do place(entry, section.line, x, right, ages) end
+      for _, section in ipairs(entry.sections) do
+        place(entry, section.line, x + (section.depth - 1) * indent, right, ages)
+      end
     else
       local after_name = name_x + math.min(entry.name_w, NAME_LIMIT * SCALE) + 14 * SCALE
       local with_age = ages and after_name + line_width(entry, entry.line, true) <= right
@@ -137,12 +153,14 @@ local function draw_text(font, text, x, cy, color)
   renderer.draw_text(font, text, x, math.floor(cy - font:get_height() / 2), color)
 end
 
----Draws a line centred at `cy`, moved right by `dx`.
-function sidebar_git.draw(line, cy, dx, hovered)
+---Draws a line centred at `cy`, moved right by `dx`. With `no_icon`, the caller draws something in the icon's place.
+function sidebar_git.draw(line, cy, dx, no_icon)
   local font = style.font
-  dx = dx or 0
-  if line.icon_x then draw_text(icon_font(), ICON, line.icon_x + dx, cy, style.dim) end
-  draw_text(font, line.label, line.text_x + dx, cy, hovered and style.text or style.dim)
+  if not no_icon then draw_text(icon_font(), ICON, line.x + dx, cy, style.dim) end
+  draw_text(font, line.label, line.text_x + dx, cy, style.dim)
+  if line.count then
+    draw_text(count_font(), line.count, line.text_x + dx + font:get_width(line.label) + GAP * SCALE, cy, style.dim)
+  end
   local x = line.numbers_right + dx
   for index = #line.parts, 1, -1 do
     local part = line.parts[index]

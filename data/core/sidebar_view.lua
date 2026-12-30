@@ -871,7 +871,7 @@ function SidebarView:on_key_pressed(key, repeating)
       or (self.cursor or 1) + (key == "up" and -1 or 1)
     index = math.max(1, math.min(#self.rows, index))
     local step = (key == "up" or key == "end") and -1 or 1
-    while self.rows[index] and self.rows[index].kind == "git" do index = index + step end
+    while self.rows[index] and self.rows[index].kind == "git" and not self.rows[index].key do index = index + step end
     if self.rows[index] and self.rows[index].kind ~= "empty" then self.cursor = index end
     self:reveal_cursor()
   elseif row and (key == "left" or key == "right") and self.query == "" then
@@ -880,11 +880,11 @@ function SidebarView:on_key_pressed(key, repeating)
     elseif row.key and row.collapsed == (key == "right") then self:toggle(row.key, row.collapsed)
     elseif row.key and key == "right" then self:on_key_pressed("down")
     elseif key == "left" and row.project then
-      -- Up one level: from a Tab in a fold to the fold, and from any other row to its Project.
+      -- Up one level: from a row in a group to the group, and from any other row to its Project.
       for index = self.cursor - 1, 1, -1 do
         local parent = self.rows[index]
         if parent.project == row.project
-          and (parent.kind == "project" or parent.kind == "tab_group" and parent == row.parent
+          and (parent.kind == "project" or parent == row.parent or parent == row.section
             or (row.depth or 1) > (parent.depth or 1) and parent.kind == "terminal_group") then
           self.cursor = index
           break
@@ -1031,6 +1031,9 @@ function SidebarView:rebuild_rows()
   local function add(row, height)
     row.h, row.area = height, area
     rows[#rows + 1] = row
+    -- The branch rows above it know their last row, for the line beside their content.
+    local section = row.section
+    while section do section.last, section = row, section.section end
   end
   local selected, selected_projects = 0, {}
   for _, window in ipairs(projects.windows or {}) do
@@ -1094,7 +1097,8 @@ function SidebarView:rebuild_rows()
   end
   local function add_tab(row, agent)
     mark(row, agent)
-    if (only_attention or row.parent and row.parent.collapsed and not searching) and not row.attention then return end
+    local group = row.parent or row.section
+    if (only_attention or group and group.collapsed and not searching) and not row.attention then return end
     add(row, tab_height(row))
   end
   local function add_terminal(project, terminal, depth)
@@ -1114,14 +1118,16 @@ function SidebarView:rebuild_rows()
     local git = project.panes and project.panes.git
     if git and git.root and project.state ~= "dormant" and not project.scratch then
       local _, collapsed = project_fold(project)
-      local entry = {git = git, name_w = font_variant("bold"):get_width(look.name(project)),
-        fold_key = "branches:" .. project.path}
-      entry.show_old = not self:is_collapsed(entry.fold_key, true)
-      if not collapsed and not searching then entry.sections = sidebar_git.sections(project.panes, entry.show_old) end
+      local entry = {git = git, name_w = font_variant("bold"):get_width(look.name(project))}
+      if not collapsed and not searching then
+        entry.sections = sidebar_git.sections(project.panes, function(id, default)
+          return self:is_collapsed("branch:" .. project.path .. ":" .. id, default)
+        end)
+      end
       tables[#tables + 1], tables[project] = entry, entry
     end
   end
-  sidebar_git.layout(tables, m.pad + 14 * SCALE + m.badge, m.tab_x, self.width - m.pad - 8 * SCALE, now)
+  sidebar_git.layout(tables, m.pad + 14 * SCALE + m.badge, m.tab_x, m.indent, self.width - m.pad - 8 * SCALE, now)
   local function add_loaded(project)
     local is_selected = window_id and selected ~= 0 and project.id == selected or not window_id and project.selected
     local panes = project.panes or {}
@@ -1218,7 +1224,7 @@ function SidebarView:rebuild_rows()
       local parent = open_group
       local row = {kind = "tab", project = project, tab = item, selected = index == active, bracket = bracket,
         id_key = "tab:" .. project.path .. ":" .. tostring(item.id), parent = parent, section = section,
-        depth = (parent or section) and 2 or nil}
+        depth = parent and 2 or section and section.depth + 1 or nil}
       if item.snoozed then
         row.depth = parent and 3 or 2
         local list = parent and parent.snoozed_rows or snoozed
@@ -1226,21 +1232,21 @@ function SidebarView:rebuild_rows()
       else
         add_tab(row, item.agent)
       end
-      if parent then
-        parent.pending = add_pending(parent.pending, needs_user(row.attention, row.agent))
-        -- A collapsed group stands for the active Tab that it hides.
-        if row.selected and parent.collapsed and not searching and not row.attention then parent.selected = true end
-      end
+      if parent then parent.pending = add_pending(parent.pending, needs_user(row.attention, row.agent)) end
+      -- A collapsed group stands for the active Tab that it hides.
+      local group = parent or section
+      if group and row.selected and group.collapsed and not searching and not row.attention then group.selected = true end
       project_row.pending = add_pending(project_row.pending, needs_user(row.attention, row.agent))
     end
     -- Each branch with the Tabs that work on it, then the Tabs in Tab Groups and the Snoozed ones.
     local placed = {}
     for _, section in ipairs(sections or {}) do
-      local first = panes[section.tabs[1]]
-      local row = {kind = "git", project = project, line = section.line, name = section.name, first = first and first.id,
-        main = section.item == entry.git.root or nil, key = section.fold and entry.fold_key or nil,
-        collapsed = section.fold and not entry.show_old or nil,
-        id_key = "git:" .. project.path .. ":" .. (section.name or section.fold and "/older" or "/main")}
+      local first, key = panes[section.tabs[1]], "branch:" .. project.path .. ":" .. section.id
+      -- A branch without Tabs does not fold.
+      local row = {kind = "git", project = project, line = section.line, name = section.name, main = section.main,
+        first = first and first.id, key = section.collapsed ~= nil and key or nil, collapsed = section.collapsed,
+        id_key = key, depth = section.depth, section = section.parent and section.parent.row}
+      section.row = row
       add(row, m.terminal)
       for _, index in ipairs(section.tabs) do
         placed[index] = true
@@ -1644,8 +1650,7 @@ function SidebarView:on_mouse_pressed(button, x, y)
     return
   end
   if row.kind == "git" then
-    if button == "left" and row.key then self:toggle(row.key, row.collapsed)
-    elseif button == "left" and row.name and row.first then self.press = {key = row.id_key, x = x, y = y} end
+    if button == "left" and row.key then self.press = {key = row.id_key, x = x, y = y, click = true} end
     return
   end
   if row.kind == "terminal" then
@@ -1814,7 +1819,7 @@ function SidebarView:on_mouse_moved(x, y)
   local press = self.press
   if press and math.max(math.abs(x - press.x), math.abs(y - press.y)) >= DRAG_THRESHOLD * SCALE then
     local row, index = self:row_by_key(press.key)
-    if not press.click or row and row.kind == "tab_group" then
+    if not press.click or row and (row.kind == "tab_group" or row.kind == "git" and row.name) then
       self.press = nil
       if row then
         self.drag = {key = press.key, row = row}
@@ -2691,7 +2696,7 @@ function SidebarView:step(dt)
   -- While the Project area shows a Peek, the cursor's highlight reaches the Sidebar's edge and joins the shell's bead.
   local peeking = self.peek_sent ~= nil and self.peek_sent.id ~= 0
   self.peek_join = ease(self.peek_join or 0, peeking and 1 or 0, FADE_RATE, 0.01)
-  mark("hover", self.hover and self.hover.kind ~= "git" and self.hover or nil, HOVER_SPEED, false, true)
+  mark("hover", self.hover, HOVER_SPEED, false, true)
   mark("menu", self:menu_row(), HOVER_SPEED, true)
   -- The drop target's mark: a line between rows that grows into a box around a target row.
   local drop = self.marks.drop
@@ -3133,10 +3138,10 @@ function SidebarView:draw_project(row, y, width, now)
     -- A state goes between the name and the branch. The branch gives way when both do not fit.
     local font = font_variant("bold")
     local used = bx + size + 16 * SCALE + (note and style.font:get_width(note) + 8 * SCALE or 0)
-    if (note or shift ~= 0) and used + font:get_width(look.name(project)) > git.icon_x + shift then git = nil
+    if (note or shift ~= 0) and used + font:get_width(look.name(project)) > git.x + shift then git = nil
     else
       sidebar_git.draw(git, cy, shift)
-      right = git.icon_x + shift
+      right = git.x + shift
       if note then hints, note = {note}, nil end
     end
   end
@@ -3152,7 +3157,13 @@ function SidebarView:draw_row(row, y, width, now)
     return
   end
   if row.kind == "git" then
-    sidebar_git.draw(row.line, y + row.h / 2, 0, self.hover == row)
+    -- A branch's icon becomes the fold mark under the pointer, like a Project's badge.
+    local hovered, cy = row.key and self.hover == row, y + row.h / 2
+    local folds = hovered or not row.line.branch
+    sidebar_git.draw(row.line, cy, 0, folds)
+    if folds then
+      chevron(sidebar_git.icon_center(row.line.x), cy, self.chevrons[row.key], hovered and style.text or style.dim)
+    end
     return
   end
   if row.kind == "group" then
@@ -3326,21 +3337,21 @@ function SidebarView:draw_containers(area, width, lifted)
   local drop, mark = self:drop_target(), self.marks.drop
   local join = drop and drop.kind == "line" and drop.inset and mark and drop.row.id_key
   local first, joined
-  -- A line joins each branch to its Tabs.
-  local branch_x = sidebar_git.icon_center(m.tab_x)
+  -- A line joins each branch to its Tabs, and the group of old branches to them.
+  local function branch_x(branch) return math.floor(sidebar_git.icon_center(branch.line.x)) end
   local function draw_branch(branch, last)
     local top = origin + branch.shown.y + branch.h / 2 + sidebar_git.icon_height() / 2 + SCALE
     local bottom = origin + last.shown.y + last.h - 2 * SCALE
     if last.shown.clip_bottom then bottom = math.min(bottom, origin + last.shown.clip_bottom) end
     if bottom > top then
-      renderer.draw_rect(math.floor(branch_x), math.floor(top), math.max(1, math.floor(SCALE + 0.5)), bottom - top,
+      renderer.draw_rect(branch_x(branch), math.floor(top), math.max(1, math.floor(SCALE + 0.5)), bottom - top,
         fade(style.sidebar_branch_line, last.shown.alpha * branch.shown.dim))
     end
   end
-  for index, row in ipairs(self.rows) do
-    local next = self.rows[index + 1]
-    if row.section and row.area == area and row.shown and (row.lifted or false) == lifted
-      and not (next and next.section == row.section) then draw_branch(row.section, row) end
+  for _, row in ipairs(self.rows) do
+    if row.last and row.area == area and row.shown and row.last.shown and (row.lifted or false) == lifted then
+      draw_branch(row, row.last)
+    end
   end
   -- A Tab Group's rail in its color runs beside its rows.
   local group, last
@@ -3380,7 +3391,7 @@ function SidebarView:draw_containers(area, width, lifted)
         end
         if bottom - top > 12 * SCALE then
           -- Below a branch, the rail thickens the branch's line.
-          renderer.draw_rect(row.section and math.floor(branch_x) or m.rail_x + indent, top + 6 * SCALE, m.rail, bottom - top - 12 * SCALE,
+          renderer.draw_rect(row.section and branch_x(row.section) or m.rail_x + indent, top + 6 * SCALE, m.rail, bottom - top - 12 * SCALE,
             fade(style.text, alpha * 0.28))
         end
         local line, line_x = math.max(1, math.floor(SCALE + 0.5)), m.tab_x + indent

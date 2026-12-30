@@ -143,7 +143,9 @@ function Scene:new(mode)
     require("core.context_menu").open(x, y, items,
       {button = button, anchor = place.anchor, side = place.side, target = place.target})
   end,
-    {["tab_group:C:/Projects/anvil-editor:old"] = true, ["snoozed:C:/Projects/anvil-editor:work"] = false,
+    {["branch:C:/Projects/anvil-editor:/older"] = false,
+      ["branch:C:/Projects/anvil-editor:fix/pi-revival-reattach"] = mode == "wide",
+      ["tab_group:C:/Projects/anvil-editor:old"] = true, ["snoozed:C:/Projects/anvil-editor:work"] = false,
       ["project:D:/Work/Israel Mallo Mart\u{00ED}nez - ManualSistemas"] = true, ["project:C:/Projects/docs-site"] = true},
     {},
     {c = os.time() + 3 * 60 * 60, ["snoozed-1"] = os.time() + 5 * 60 * 60, ["snoozed-2"] = os.time() + 5 * 60 * 60}, {deepseek = {from = os.time() - 3 * DAY - 25 * MINUTE, to = os.time() - 25 * MINUTE}},
