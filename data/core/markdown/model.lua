@@ -7,6 +7,24 @@ local native = require "treesitter"
 local worker_pool = require "core.worker_pool"
 
 local model = {}
+model.LINE_MASK = {
+  HEADING        = 1,
+  PARAGRAPH      = 2,
+  QUOTE          = 4,
+  LIST           = 8,
+  CODE_FENCED    = 16,
+  RAW_BLOCK      = 32,
+  THEMATIC_BREAK = 64,
+  TABLE          = 128,
+  COMMENT        = 256,
+  FORMATTING     = 512,
+  LINK           = 1024,
+  MATH           = 2048,
+  HARD_BREAK     = 4096,
+  FOOTNOTE       = 8192,
+  TAG            = 16384,
+  OTHER          = 32768,
+}
 local Model = {}
 Model.__index = Model
 
@@ -735,6 +753,13 @@ function Model:inline_nodes_for_lines(line1, line2, opts)
     "inline", line1, line2, opts
   )
   return self:stabilize_node_ids(nodes), nodes.truncated and "limit" or nil
+end
+
+function Model:line_mask(line)
+  if not self.result or self.status ~= "ready" or not self.result.markdown_line_mask then
+    return nil
+  end
+  return self.result:markdown_line_mask(line)
 end
 
 function Model:nodes_for_lines(line1, line2, opts)

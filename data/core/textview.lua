@@ -8897,8 +8897,9 @@ function TextView:draw_line_text(line, x, y)
     local visible_idx1 = math.max(first_idx, self.__wrapped_draw_first_idx or first_idx)
     local visible_idx2 = math.min(first_idx + count - 1, self.__wrapped_draw_last_idx or (first_idx + count - 1))
     local begin_width = self.wrapped_line_offsets[line] or 0
+    local single_row = visible_idx1 == first_idx and visible_idx2 == first_idx
     local first_visual_row = self:get_visual_row(line, 1)
-    local first_row_y_offset = self:get_visual_row_y_offset(first_visual_row)
+    local first_row_y_offset = not single_row and self:get_visual_row_y_offset(first_visual_row) or 0
     local _, indent_size = self.buffer:get_indent_info()
     local fragments = self:iter_line_render_fragments(render_line)
     for idx = visible_idx1, visible_idx2 do
@@ -8908,8 +8909,8 @@ function TextView:draw_line_text(line, x, y)
       if last_row then row_end = #(self.buffer.lines[line] or "") end
       local tx = x + (render_line.x_offset or 0)
         + (row_start ~= 1 and begin_width or 0)
-      local visual_row = self:get_visual_row(line, row_start)
-      local row_y = y + self:get_visual_row_y_offset(visual_row) - first_row_y_offset
+      local visual_row = single_row and first_visual_row or (first_visual_row + (idx - first_idx))
+      local row_y = single_row and y or (y + self:get_visual_row_y_offset(visual_row) - first_row_y_offset)
       local row_height = self:get_visual_row_height(visual_row)
       local content_y_offset, content_height = line_render_content_geometry(
         render_line, row_height, idx == first_idx
@@ -10558,6 +10559,7 @@ function TextView:draw_folded()
   local gw, gpad = self:get_gutter_width()
   local gutter_w = gpad and gw - gpad or gw
   local function line_origin_y(entry)
+    if (entry.row_in_line or 1) == 1 then return entry.y end
     local first_row = self:get_visual_row(entry.line, 1, false)
     local visual_row = entry.visual_row
       or first_row + (entry.row_in_line or 1) - 1
@@ -10566,8 +10568,10 @@ function TextView:draw_folded()
       - self:get_visual_row_y_offset(first_row)
     )
   end
+  local visible_entries = {}
   local drawn_gutters = {}
   for entry in self:iter_visible_visual_rows() do
+    visible_entries[#visible_entries + 1] = entry
     if entry.type == "fold" then
       self:draw_fold_widget_gutter(
         entry.fold, self.position.x, entry.y, gutter_w, entry.height
@@ -10588,7 +10592,7 @@ function TextView:draw_folded()
 
   core.push_clip_rect(self.position.x + gw, self.position.y, math.max(0, self.size.x - gw), self.size.y)
   local drawn_bodies = {}
-  for entry in self:iter_visible_visual_rows() do
+  for _, entry in ipairs(visible_entries) do
     if entry.type == "fold" then
       self:draw_fold_widget_body(entry.fold, x + gw, entry.y, entry.height)
     elseif entry.type == "extra" or entry.type == "provider" then

@@ -240,6 +240,8 @@ struct AnvilWorkerTreeSitterIndexResult {
   AnvilRowList markdown_footnote_definitions;
   /* Rows with a footnote reference or an inline footnote. */
   AnvilRowList markdown_footnotes;
+  uint32_t *markdown_line_masks;
+  uint32_t markdown_line_mask_count;
   AnvilMarkdownTree *markdown_tree;
   AnvilTSProjectFileResult *project_file;
   AnvilWorkerTreeSitterQueryResult outline;
@@ -602,6 +604,7 @@ void anvil_worker_treesitter_index_result_free(AnvilWorkerTreeSitterIndexResult 
   anvil_ts_project_file_free(result->project_file);
   SDL_free(result->markdown_footnote_definitions.rows);
   SDL_free(result->markdown_footnotes.rows);
+  SDL_free(result->markdown_line_masks);
   SDL_free(result);
 }
 
@@ -759,6 +762,22 @@ uint32_t anvil_worker_treesitter_index_result_markdown_footnote_row(
 ) {
   if (!result || index >= result->markdown_footnotes.count) return 0;
   return result->markdown_footnotes.rows[index];
+}
+
+uint32_t anvil_worker_treesitter_index_result_markdown_line_mask_count(
+  const AnvilWorkerTreeSitterIndexResult *result
+) {
+  return result ? result->markdown_line_mask_count : 0;
+}
+
+uint32_t anvil_worker_treesitter_index_result_markdown_line_mask(
+  const AnvilWorkerTreeSitterIndexResult *result,
+  uint32_t line
+) {
+  if (!result || !result->markdown_line_masks || line == 0 || line > result->markdown_line_mask_count) {
+    return 0;
+  }
+  return result->markdown_line_masks[line - 1];
 }
 
 uint64_t anvil_worker_treesitter_index_result_query_ms(const AnvilWorkerTreeSitterIndexResult *result, const char *kind) {
@@ -1088,6 +1107,76 @@ static uint32_t build_line_tree(
   uint32_t b = build_line_tree(query, node * 2 + 1, mid, right);
   query->line_tree_max_end[node] = a > b ? a : b;
   return query->line_tree_max_end[node];
+}
+
+static uint32_t markdown_capture_line_bit(const char *name) {
+  if (!name) return 0;
+  if (strncmp(name, "block.", 6) == 0) {
+    const char *rest = name + 6;
+    if (strcmp(rest, "paragraph") == 0) return ANVIL_MD_LINE_PARAGRAPH;
+    if (strcmp(rest, "heading") == 0) return ANVIL_MD_LINE_HEADING;
+    if (strcmp(rest, "quote") == 0) return ANVIL_MD_LINE_QUOTE;
+    if (strcmp(rest, "list") == 0 || strcmp(rest, "list_item") == 0) return ANVIL_MD_LINE_LIST;
+    if (strcmp(rest, "code.fenced") == 0) return ANVIL_MD_LINE_CODE_FENCED;
+    if (strcmp(rest, "code.indented") == 0 || strcmp(rest, "frontmatter") == 0
+      || strcmp(rest, "html") == 0) {
+      return ANVIL_MD_LINE_RAW_BLOCK;
+    }
+    if (strcmp(rest, "thematic_break") == 0) return ANVIL_MD_LINE_THEMATIC_BREAK;
+    if (strncmp(rest, "table", 5) == 0) return ANVIL_MD_LINE_TABLE;
+    return ANVIL_MD_LINE_OTHER;
+  }
+  if (strncmp(name, "span.", 5) == 0) {
+    const char *rest = name + 5;
+    if (strcmp(rest, "comment") == 0) return ANVIL_MD_LINE_COMMENT;
+    if (strcmp(rest, "strong") == 0 || strcmp(rest, "emphasis") == 0
+      || strcmp(rest, "strikethrough") == 0 || strcmp(rest, "code") == 0
+      || strcmp(rest, "highlight") == 0 || strcmp(rest, "escape") == 0
+      || strcmp(rest, "html") == 0) {
+      return ANVIL_MD_LINE_FORMATTING;
+    }
+    if (strcmp(rest, "link") == 0 || strcmp(rest, "link_reference") == 0
+      || strcmp(rest, "image") == 0 || strcmp(rest, "wiki_link") == 0
+      || strcmp(rest, "embed") == 0) {
+      return ANVIL_MD_LINE_LINK;
+    }
+    if (strcmp(rest, "math") == 0) return ANVIL_MD_LINE_MATH;
+    if (strcmp(rest, "hard_break") == 0) return ANVIL_MD_LINE_HARD_BREAK;
+    if (strncmp(rest, "footnote", 8) == 0) return ANVIL_MD_LINE_FOOTNOTE;
+    if (strcmp(rest, "tag") == 0) return ANVIL_MD_LINE_TAG;
+    return ANVIL_MD_LINE_OTHER;
+  }
+  if (strcmp(name, "marker.footnote_definition_open") == 0) return ANVIL_MD_LINE_FOOTNOTE;
+  return 0;
+}
+
+static void mark_query_line_masks(
+  const AnvilWorkerTreeSitterQueryResult *query,
+  uint32_t *masks,
+  uint32_t line_count
+) {
+  if (!query || !masks || line_count == 0) return;
+  for (uint32_t i = 0; i < query->count; i++) {
+    const AnvilWorkerTreeSitterCapture *capture = &query->captures[i];
+    uint32_t bit = markdown_capture_line_bit(capture->name);
+    if (!bit) continue;
+    uint32_t l1 = capture->start_point.row + 1;
+    uint32_t l2 = capture_effective_end_line(capture);
+    if (l1 < 1) l1 = 1;
+    if (l2 > line_count) l2 = line_count;
+    for (uint32_t l = l1; l <= l2; l++) masks[l - 1] |= bit;
+  }
+}
+
+static void build_markdown_line_masks(AnvilWorkerTreeSitterIndexResult *result) {
+  if (!result || result->line_count == 0) return;
+  uint32_t *masks = (uint32_t *)SDL_calloc(result->line_count, sizeof(uint32_t));
+  if (!masks) return;
+  mark_query_line_masks(&result->outline, masks, result->line_count);
+  mark_query_line_masks(&result->usage, masks, result->line_count);
+  SDL_free(result->markdown_line_masks);
+  result->markdown_line_masks = masks;
+  result->markdown_line_mask_count = result->line_count;
 }
 
 static void build_query_line_index(AnvilWorkerTreeSitterQueryResult *query) {
@@ -2628,6 +2717,7 @@ static AnvilWorkerTreeSitterIndexResult *execute_markdown_parse(
     if (index_result->outline.count > 0) index_result->line_indexes_skipped++;
     if (index_result->usage.count > 0) index_result->line_indexes_skipped++;
   }
+  build_markdown_line_masks(index_result);
   index_result->total_ms = SDL_GetTicks() - job_started;
 
   bool token_cancelled = anvil_worker_cancel_token_cancelled(cancel_token);

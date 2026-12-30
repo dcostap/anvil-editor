@@ -2648,6 +2648,23 @@ static const luaL_Reg cancel_token_methods[] = {
   { NULL, NULL }
 };
 
+static int treesitter_index_result_markdown_line_mask(lua_State *L) {
+  LuaTreeSitterIndexResult *lua_result = check_treesitter_index_result(L, 1);
+  lua_Integer raw_line = luaL_checkinteger(L, 2);
+  if (raw_line <= 0 || raw_line > UINT32_MAX
+    || anvil_worker_treesitter_index_result_markdown_line_mask_count(lua_result->result) == 0) {
+    lua_pushnil(L);
+    return 1;
+  }
+  lua_pushinteger(
+    L,
+    (lua_Integer)anvil_worker_treesitter_index_result_markdown_line_mask(
+      lua_result->result, (uint32_t)raw_line
+    )
+  );
+  return 1;
+}
+
 static const luaL_Reg treesitter_index_result_methods[] = {
   { "summary", treesitter_index_result_summary },
   { "adopt_project", treesitter_index_result_adopt_project },
@@ -2657,6 +2674,7 @@ static const luaL_Reg treesitter_index_result_methods[] = {
   { "captures_for_lines", treesitter_index_result_captures_for_lines },
   { "semantic_nodes_for_lines", treesitter_index_result_semantic_nodes_for_lines },
   { "markdown_headings", treesitter_index_result_markdown_headings },
+  { "markdown_line_mask", treesitter_index_result_markdown_line_mask },
   { "close", treesitter_index_result_close },
   { "__gc", treesitter_index_result_gc },
   { NULL, NULL }

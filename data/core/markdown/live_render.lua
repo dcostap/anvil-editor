@@ -26,6 +26,38 @@ local vault_index = require "core.markdown.vault_index"
 local style = require "core.style"
 
 local live = {}
+require "core.bit"
+live._band = bit.band
+live._LM = markdown_model.LINE_MASK or {
+  HEADING = 1, PARAGRAPH = 2, QUOTE = 4, LIST = 8,
+  CODE_FENCED = 16, RAW_BLOCK = 32, THEMATIC_BREAK = 64, TABLE = 128,
+  COMMENT = 256, FORMATTING = 512, LINK = 1024, MATH = 2048,
+  HARD_BREAK = 4096, FOOTNOTE = 8192, TAG = 16384, OTHER = 32768,
+}
+live._LM_SPECIAL = 65533 -- all bits except PARAGRAPH (2)
+live._LM_BLOCK_FRAG = live._LM.QUOTE + live._LM.LIST + live._LM.THEMATIC_BREAK + live._LM.TABLE + live._LM.OTHER
+live._LM_BG = live._LM.QUOTE + live._LM.CODE_FENCED + live._LM.RAW_BLOCK
+live._LM_FOOTNOTE_OR_FMT = live._LM.FOOTNOTE + live._LM.FORMATTING
+live._LM_FMT_OR_CMT = live._LM.FORMATTING + live._LM.COMMENT
+live._compare_fragments = function(a, b) return (a.source_col1 or 1) < (b.source_col1 or 1) end
+live._maybe_list_prefix = function(text)
+  if not text or text == "" then return false end
+  local idx = text:find("[^ \t]")
+  if not idx then return false end
+  local b = text:byte(idx)
+  return b == 45 or b == 42 or b == 43 or (b >= 48 and b <= 57)
+end
+live._line_mask = function(view, line)
+  local owner = view.__markdown_live_owner
+  if owner and owner.presentation_snapshot then return nil end
+  local instance = owner and owner.semantic_model
+  if not instance or instance.status ~= "ready"
+    or instance.published_revision ~= view.buffer.text_revision
+  then
+    return nil
+  end
+  return instance:line_mask(line)
+end
 live.view_icon = require("core.view_icons").register(
   "markdown", require("core.view_icons").file("view.md")
 )
@@ -2240,6 +2272,8 @@ function callout_runtime.from_quote(view, node)
 end
 
 function callout_runtime.for_line(view, line)
+  local mask = live._line_mask(view, line)
+  if mask and live._band(mask, live._LM.QUOTE) == 0 then return nil end
   local best
   for _, node in ipairs(semantic_line(view, line) or {}) do
     if node.type == "quote" then
@@ -3433,33 +3467,52 @@ local function semantic_block_fragments(view, line_text, line, reveal_units)
   return fragments, continuation_indent
 end
 
-local function inline_fragments(line_text, line, view, reveal_units)
+local function inline_fragments(line_text, line, view, reveal_units, mask)
   local fragments, occupied = {}, {}
-  local block_fragments, continuation_indent = semantic_block_fragments(
-    view, line_text, line, reveal_units
-  )
-  for _, fragment in ipairs(block_fragments) do
-    add_fragment(fragments, occupied, fragment)
+  local band, LM = live._band, live._LM
+  local continuation_indent
+  if not mask or band(mask, live._LM_BLOCK_FRAG) ~= 0 or live._maybe_list_prefix(line_text) then
+    local block_fragments
+    block_fragments, continuation_indent = semantic_block_fragments(
+      view, line_text, line, reveal_units
+    )
+    for _, fragment in ipairs(block_fragments) do
+      add_fragment(fragments, occupied, fragment)
+    end
   end
-  for _, fragment in ipairs(semantic_link_fragments(view, line_text, line, reveal_units)) do
-    add_fragment(fragments, occupied, fragment)
+  if not mask or band(mask, LM.LINK) ~= 0 or view.markdown_path_links or line_text:find("[", 1, true) then
+    for _, fragment in ipairs(semantic_link_fragments(view, line_text, line, reveal_units)) do
+      add_fragment(fragments, occupied, fragment)
+    end
   end
-  for _, fragment in ipairs(semantic_math_fragments(view, line_text, line, reveal_units)) do
-    add_fragment(fragments, occupied, fragment)
+  if not mask or band(mask, LM.MATH) ~= 0 then
+    for _, fragment in ipairs(semantic_math_fragments(view, line_text, line, reveal_units)) do
+      add_fragment(fragments, occupied, fragment)
+    end
   end
-  for _, fragment in ipairs(semantic_break_fragments(view, line_text, line, reveal_units)) do
-    add_fragment(fragments, occupied, fragment)
+  if not mask or band(mask, LM.HARD_BREAK) ~= 0 then
+    for _, fragment in ipairs(semantic_break_fragments(view, line_text, line, reveal_units)) do
+      add_fragment(fragments, occupied, fragment)
+    end
   end
-  for _, fragment in ipairs(semantic_footnote_fragments(view, line_text, line, reveal_units)) do
-    add_fragment(fragments, occupied, fragment)
+  if not mask or band(mask, live._LM_FOOTNOTE_OR_FMT) ~= 0 then
+    for _, fragment in ipairs(semantic_footnote_fragments(view, line_text, line, reveal_units)) do
+      add_fragment(fragments, occupied, fragment)
+    end
   end
-  for _, fragment in ipairs(semantic_tag_fragments(view, line_text, line, reveal_units)) do
-    add_fragment(fragments, occupied, fragment)
+  if not mask or band(mask, LM.TAG) ~= 0 then
+    for _, fragment in ipairs(semantic_tag_fragments(view, line_text, line, reveal_units)) do
+      add_fragment(fragments, occupied, fragment)
+    end
   end
-  for _, fragment in ipairs(semantic_formatting_fragments(view, line_text, line, reveal_units)) do
-    add_fragment_around(fragments, occupied, fragment, line_text)
+  if not mask or band(mask, live._LM_FMT_OR_CMT) ~= 0 then
+    for _, fragment in ipairs(semantic_formatting_fragments(view, line_text, line, reveal_units)) do
+      add_fragment_around(fragments, occupied, fragment, line_text)
+    end
   end
-  table.sort(fragments, function(a, b) return (a.source_col1 or 1) < (b.source_col1 or 1) end)
+  if #fragments > 1 then
+    table.sort(fragments, live._compare_fragments)
+  end
   return fragments, continuation_indent
 end
 
@@ -6144,6 +6197,8 @@ function edit_visual_projection.blank_after_preview_item_in_code(view, line)
 end
 
 semantic_line_background = function(view, line)
+  local mask = live._line_mask(view, line)
+  if mask and live._band(mask, live._LM_BG) == 0 then return nil end
   local text = source_line_text(view, line)
   if edit_visual_projection.blank_after_preview_item_in_code(view, line) then return nil end
   if edit_visual_projection.preview_list_item_for_line(view, line, text) then
@@ -6180,6 +6235,8 @@ end
 
 function decoration_provider:line_background(view, line)
   if view_in_source_mode(view) then return nil end
+  local mask = live._line_mask(view, line)
+  if mask and live._band(mask, live._LM_BG) == 0 then return nil end
   if edit_visual_projection.blank_after_preview_item_in_code(view, line) then return nil end
   local owner = view.__markdown_live_owner
   local model = owner and owner.semantic_model
@@ -6378,9 +6435,13 @@ function provider:line_generation(view, line)
   local pending = pending_render(view, line)
   local owner = view.__markdown_live_owner
   local fence_generation = ""
-  local fenced = fenced_code_for_line(view, line)
-  if fenced and owner and owner.fence_service then
-    fence_generation = ":fence:" .. tostring(owner.fence_service:line_generation(fenced, line))
+  local mask = live._line_mask(view, line)
+  local fenced
+  if not mask or live._band(mask, live._LM.CODE_FENCED) ~= 0 then
+    fenced = fenced_code_for_line(view, line)
+    if fenced and owner and owner.fence_service then
+      fence_generation = ":fence:" .. tostring(owner.fence_service:line_generation(fenced, line))
+    end
   end
   local semantic_state = ""
   if owner and not pending and owner.semantic_pending_line
@@ -6762,6 +6823,8 @@ heading_render_line = function(view, text, heading, reveal_units)
 end
 
 local function block_spacing_after(view, line)
+  local mask = live._line_mask(view, line)
+  if mask and live._band(mask, live._LM.TABLE) == 0 then return 0 end
   local text = source_line_text(view, line)
   local next_text = source_line_text(view, line + 1)
   if text:match("^%s*$") or next_text == "" or next_text:match("^%s*$") then
@@ -7116,9 +7179,34 @@ local function build_render_line(view, line, _context)
     record_raw_fallback(view, line, "semantic-unavailable")
     return { raw_passthrough = true }
   end
-  local in_comment = line_in_semantic_comment(view, line)
+  local mask = live._line_mask(view, line)
+  local band, LM = live._band, live._LM
+  local text = source_line_text(view, line)
+  if mask and band(mask, live._LM_SPECIAL) == 0
+    and not view.markdown_path_links
+    and not text:find("[", 1, true)
+  then
+    local b1 = text:byte(1)
+    if b1 ~= 32 and b1 ~= 9 and b1 ~= 45 and b1 ~= 42 and b1 ~= 43
+      and not (b1 and b1 >= 48 and b1 <= 57)
+    then
+      local body_font = live_fonts.body(view)
+      local body_lh = live_fonts.body_line_height(view)
+      return {
+        source_text = text,
+        text_row_height = body_lh,
+        caret_height = body_lh,
+        markdown_typography_generation = provider_generation_state(view).typography_generation,
+        fragments = #text > 0 and {
+          { source_col1 = 1, source_col2 = #text + 1, text = text, font = body_font },
+        } or {},
+      }
+    end
+  end
+  local in_comment = (not mask or band(mask, LM.COMMENT) ~= 0)
+    and line_in_semantic_comment(view, line) or false
   local fenced
-  if not in_comment then
+  if not in_comment and (not mask or band(mask, LM.CODE_FENCED) ~= 0) then
     if generation_context then
       fenced = generation_context.fenced ~= false and generation_context.fenced or nil
     else
@@ -7126,7 +7214,6 @@ local function build_render_line(view, line, _context)
     end
   end
   if fenced then
-    local text = source_line_text(view, line)
     local delimiter_kind = fenced_code_delimiter_kind(view, fenced, line)
     if delimiter_kind then
       local active = fenced_code_is_active(view, fenced)
@@ -7156,29 +7243,33 @@ local function build_render_line(view, line, _context)
     end
     return fenced_code_content_render_line(view, line, text, fenced)
   end
-  local table_node = table_for_line(view, line)
-  local text = source_line_text(view, line)
+  local table_node = (not mask or band(mask, LM.TABLE) ~= 0)
+    and table_for_line(view, line) or nil
   local preview_item = edit_visual_projection.preview_list_item_for_line(view, line, text)
-  if not in_comment and not table_node and raw_block_for_line(view, line)
+  if not in_comment and not table_node
+    and (not mask or band(mask, LM.RAW_BLOCK) ~= 0)
+    and raw_block_for_line(view, line)
     and not preview_item
   then
     return { raw_passthrough = true }
   end
 
   local reveal_units = reveal_units_for_line(view, line)
-  local setext_marker = semantic_setext_marker_for_line(view, text, line)
-  if setext_marker then
-    if reveal_unit_matches(reveal_units, setext_marker.id, 1, #text + 1) then
-      return prose_render_line(view, text, { fragments = {} })
+  if not mask or band(mask, LM.HEADING) ~= 0 then
+    local setext_marker = semantic_setext_marker_for_line(view, text, line)
+    if setext_marker then
+      if reveal_unit_matches(reveal_units, setext_marker.id, 1, #text + 1) then
+        return prose_render_line(view, text, { fragments = {} })
+      end
+      return prose_render_line(view, text, {
+        source_text = text,
+        semantic_id = setext_marker.id .. ":setext-marker",
+        fragments = { { source_col1 = 1, source_col2 = #text + 1, hidden = true } },
+      })
     end
-    return prose_render_line(view, text, {
-      source_text = text,
-      semantic_id = setext_marker.id .. ":setext-marker",
-      fragments = { { source_col1 = 1, source_col2 = #text + 1, hidden = true } },
-    })
+    local heading = semantic_heading_for_line(view, text, line)
+    if heading then return heading_render_line(view, text, heading, reveal_units) end
   end
-  local heading = semantic_heading_for_line(view, text, line)
-  if heading then return heading_render_line(view, text, heading, reveal_units) end
 
   local interactive_table = config.markdown_live_interactive_tables == true
   if table_node and not interactive_table then return { raw_passthrough = true } end
@@ -7187,26 +7278,28 @@ local function build_render_line(view, line, _context)
     if rendered then return rendered end
   end
 
-  local image_span = image_only_span(view, text, line)
-  if image_span then
-    local image_revealed = not images.is_data_image(image_span.link.path)
-      and reveal_unit_matches(
-        reveal_units, image_span.semantic_id, image_span.col1, image_span.col2
-      )
-    local render_line = image_only_render_line(view, text, line, image_span, image_revealed)
-    if render_line then
-      for _, fragment in ipairs(render_line.fragments or {}) do
-        if fragment.image_anchor then
-          decorate_link_fragment(view, line, image_span, fragment)
+  if not mask or band(mask, LM.LINK) ~= 0 or text:find("[", 1, true) then
+    local image_span = image_only_span(view, text, line)
+    if image_span then
+      local image_revealed = not images.is_data_image(image_span.link.path)
+        and reveal_unit_matches(
+          reveal_units, image_span.semantic_id, image_span.col1, image_span.col2
+        )
+      local render_line = image_only_render_line(view, text, line, image_span, image_revealed)
+      if render_line then
+        for _, fragment in ipairs(render_line.fragments or {}) do
+          if fragment.image_anchor then
+            decorate_link_fragment(view, line, image_span, fragment)
+          end
         end
+        render_line = prose_render_line(view, text, render_line)
+        render_line = layout_inline_image_rows(view, text, render_line)
+        return render_line
       end
-      render_line = prose_render_line(view, text, render_line)
-      render_line = layout_inline_image_rows(view, text, render_line)
-      return render_line
     end
   end
 
-  local fragments, continuation_indent = inline_fragments(text, line, view, reveal_units)
+  local fragments, continuation_indent = inline_fragments(text, line, view, reveal_units, mask)
   if preview_item and not edit_visual_projection.has_list_prefix({
     fragments = fragments,
   }) then
@@ -7245,9 +7338,10 @@ function provider:render_line(view, line, context)
   end
   -- Record the publication this plan came from. A plan built before the
   -- current revision published uses projected semantics.
-  local published = markdown_model.peek(view.buffer)
+  local current_model = current_semantic_model(view)
+  local published = current_model or markdown_model.peek(view.buffer)
   render_line.markdown_projected = not view_in_source_mode(view)
-    and current_semantic_model(view) == nil
+    and current_model == nil
   if render_line.markdown_projected then
     local owner = view.__markdown_live_owner
     if owner then
@@ -7257,16 +7351,17 @@ function provider:render_line(view, line, context)
   end
   render_line.markdown_semantic_revision = published and published.published_revision or nil
   if render_line.raw_passthrough then return render_line end
-  render_line.markdown_typography_generation = provider_generation_state(view).typography_generation
+  render_line.markdown_typography_generation = render_line.markdown_typography_generation
+    or provider_generation_state(view).typography_generation
 
   local revision = view.buffer.text_revision or 0
-  local semantic = render_semantic_model(view, line)
-  local pending = pending_render(view, line)
-  if pending and not current_semantic_model(view) then
+  local semantic = current_model or render_semantic_model(view, line)
+  local pending = current_model == nil and pending_render(view, line) or nil
+  if pending and not current_model then
     pending.render_line = render_line
   end
   local provenance
-  if current_semantic_model(view) then
+  if current_model then
     provenance = "current"
   elseif pending and pending.render_line == render_line then
     provenance = pending.provenance
@@ -7281,7 +7376,7 @@ function provider:render_line(view, line, context)
   end
   render_line.markdown_provenance = provenance
   render_line.markdown_buffer_revision = revision
-  local snapshot = semantic or markdown_model.peek(view.buffer)
+  local snapshot = semantic or published
   render_line.markdown_semantic_revision = snapshot and snapshot.published_revision or nil
 
   if provenance == "unavailable" then

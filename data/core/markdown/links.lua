@@ -374,6 +374,7 @@ function links.image_target_range(source)
 end
 
 function links.find_links(text, source_line)
+  if not text or not text:find("[", 1, true) then return {} end
   local found = {}
   local i = 1
   while true do
