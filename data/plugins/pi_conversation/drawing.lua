@@ -4,6 +4,7 @@ local core = require "core"
 local common = require "core.common"
 local config = require "core.config"
 local style = require "core.style"
+local agent_icons = require "core.agent_icons"
 local ui = require "core.ui"
 local Button = require "core.ui.button"
 local Kbd = require "core.ui.kbd"
@@ -573,17 +574,22 @@ return function(Conversation)
       draw_faded("ghost_hover", self:fade(id, hovered), left, y, w, h, m.small_radius)
       return hovered
     end
-    local function choice(id, label, action)
-      local w = math.ceil(font:get_width(label)) + 2 * m.text_gap
+    -- `model` puts the mark of the model's maker before the label, as in the Project Sidebar.
+    local function choice(id, label, action, model)
+      local mark = agent_icons.provider(model) and agent_icons.width("pi", h) or 0
+      local label_x = m.text_gap + (mark > 0 and mark + m.text_gap or 0)
+      local w = math.ceil(font:get_width(label)) + label_x + m.text_gap
       right = right - w
       local hovered = part_zone(id, right, w, action)
-      renderer.draw_text(font, label, right + m.text_gap, ty, hovered and style.dialog_text_strong or style.dialog_text)
+      if mark > 0 then agent_icons.draw("pi", right + m.text_gap, y, h, model) end
+      renderer.draw_text(font, label, right + label_x, ty, hovered and style.dialog_text_strong or style.dialog_text)
     end
     if self.model then
       if self.thinking then
         choice("thinking", self.thinking == "off" and "thinking off" or self.thinking, function() self:pick_thinking() end)
       end
-      choice("model", ui.fit_text(font, tostring(self.model.id), width * 0.4), function() self:pick_model("") end)
+      local model = tostring(self.model.id)
+      choice("model", ui.fit_text(font, model, width * 0.4), function() self:pick_model("") end, model)
       right = right - gap
     end
 

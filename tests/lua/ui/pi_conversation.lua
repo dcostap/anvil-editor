@@ -179,6 +179,28 @@ test.describe("Pi Conversation", function()
     wait_until(function() return context.session.writes[1] == "x" end, "The Terminal did not take its input back")
   end)
 
+  test.it("shows the mark of the model's maker before the model, when it knows the maker", function(context)
+    local conversation = open(context)
+    local draw_canvas, marks = renderer.draw_canvas, {}
+    renderer.draw_canvas = function(canvas, x, y, ...)
+      marks[#marks + 1] = {x = x, y = y}
+      return draw_canvas(canvas, x, y, ...)
+    end
+    context.finish = function() renderer.draw_canvas = draw_canvas end
+    local function marked()
+      local place, found = zone(conversation, "model"), false
+      for _, mark in ipairs(marks) do
+        found = found or mark.x >= place.x and mark.x < place.x + place.w and mark.y >= place.y and mark.y < place.y + place.h
+      end
+      return found
+    end
+    -- The frame loop draws the Conversation.
+    local label = zone(conversation, "model").w
+    test.not_ok(marked(), "A model of an unknown maker has a mark")
+    context.pi.model = {provider = "local", id = "claude-opus-5-6"}
+    wait_until(function() core.redraw = true; return zone(conversation, "model").w > label and marked() end, "The model has no mark")
+  end)
+
   test.it("folds the tool calls, and opens a run, then one step", function(context)
     local conversation, view = open(context, talk())
     click(view, zone(conversation, "a1:call:1:run"))
