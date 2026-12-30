@@ -641,6 +641,15 @@ function SidebarView:close_hours(accept)
   if hours.return_focus then self.action("return_focus") end
 end
 
+-- A Pi's title without the folder that Pi adds to it, when the Project's row or the Pi's `place` shows that folder.
+-- A title without a session name has only the folder, so it stays.
+local function pi_title(title, project, place)
+  if place then title = title:gsub("^wt:%S+%s+", "") end
+  local suffix = " - " .. (place and place.repo or project.path:match("[^/\\]+$") or project.path)
+  local name = title:sub(1, -#suffix - 1)
+  return title:sub(-#suffix) == suffix and name:find("\u{03C0} %- .") and name or title
+end
+
 local function in_other_window(project, window_id)
   local owner = project and project.window_id
   return window_id and owner and owner ~= 0 and owner ~= window_id
@@ -1061,8 +1070,7 @@ function SidebarView:rebuild_rows()
       end
       local git = row.project.panes and row.project.panes.git
       row.branch = git and agent and agent.app == "pi" and git.sessions[session] or nil
-      -- The row shows the place, so the title does not repeat its worktree.
-      if row.branch then row.tab.name = row.tab.name:gsub("^wt:%S+%s+", "") end
+      if agent and agent.app == "pi" then row.tab.name = pi_title(row.tab.name, row.project, row.branch) end
       local snooze = self.snoozes[session]
       row.attention = self:attention(row.tab, session)
       if self.failed_prompts[session] then row.agent = {failure = "Prompt not sent"} end

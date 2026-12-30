@@ -3386,6 +3386,24 @@ test.describe("Sidebar Git information", function()
     one(texts(300, {repo="other-tool",branch="a-long-topic-name"}), "other-tool")
   end)
 
+  test.it("leaves the folder out of a Pi's title when the Sidebar shows it elsewhere", function()
+    local function title(name, place)
+      local data = model()
+      data[1].panes[2].name = name
+      data[1].panes.git.sessions = {a=place}
+      local view = SidebarView(function() end)
+      view:set_size(460, 900)
+      view:set_model(data, 1)
+      return view.rows[row_index(view, function(row) return row.tab and row.tab.terminal end)].tab.name
+    end
+    test.equal(title("\u{03C0} - Fix - it - other-tool", {repo="other-tool"}), "\u{03C0} - Fix - it")
+    test.equal(title("\u{280B} [2 min] \u{03C0} - Fix - Shop"), "\u{280B} [2 min] \u{03C0} - Fix")
+    test.equal(title("\u{03C0} - Fix - A - B", {repo="A - B"}), "\u{03C0} - Fix")
+    -- A Pi without a session name has only the folder.
+    test.equal(title("\u{03C0} - Shop"), "\u{03C0} - Shop")
+    test.equal(title("\u{03C0} - Fix - src"), "\u{03C0} - Fix - src")
+  end)
+
   test.it("keeps only the Project's branch when the Project is collapsed or searched", function()
     local view = sidebar(460, nil, {["project:C:/Shop"] = true})
     test.equal(count(view, "git"), 0)

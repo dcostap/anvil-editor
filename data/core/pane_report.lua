@@ -21,6 +21,18 @@ local closed = {}
 local wakes
 local git, watching
 
+-- The directory of each Pi in a Pane, by its Terminal Session ID.
+local function pi_directories()
+  local sessions = {}
+  for _, pane in ipairs(panes.ordered()) do
+    local view = pane.current_view
+    if view.terminal_view and view.session_id and view.agent_app == "pi" and view.reported_local_directory then
+      sessions[view.session_id] = view:reported_local_directory()
+    end
+  end
+  return sessions
+end
+
 -- Collect directories outside drawing. A suspended Project still sends changes to its Sidebar.
 local function watch_git()
   local project = core.root_project()
@@ -29,13 +41,7 @@ local function watch_git()
   core.add_background_thread(function()
     local status = require "plugins.git.session_status"
     while core.root_project() == project do
-      local sessions = {}
-      for _, pane in ipairs(panes.ordered()) do
-        local view = pane.current_view
-        if view.terminal_view and view.session_id and view.agent_app == "pi" and view.reported_local_directory then
-          sessions[view.session_id] = view:reported_local_directory()
-        end
-      end
+      local sessions = pi_directories()
       local busy = true
       status.load(project.path, sessions, function(value)
         busy = false
@@ -44,7 +50,10 @@ local function watch_git()
         pane_report.publish(false)
       end)
       while busy do coroutine.yield(0.5) end
-      coroutine.yield((git or next(sessions)) and 8 or 45)
+      -- A Pi that starts or moves shows its place at once, also after a start that restores its Terminal late.
+      local deadline, known = system.get_time() + (git and 8 or 45), common.serialize(sessions, {sort = true})
+      repeat coroutine.yield(1)
+      until system.get_time() >= deadline or common.serialize(pi_directories(), {sort = true}) ~= known
     end
     git, watching = nil, nil
   end)
