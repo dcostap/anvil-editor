@@ -540,7 +540,7 @@ return function(Conversation)
     if label then renderer.draw_text(font, ui.fit_text(font, label, right - x - ui.metrics().gap), x, y, color) end
   end
 
-  -- The use of the context, with the same limits as Pi's footer. It is quiet at first, and stands out when it fills up.
+  -- The use of the context, with the same limits as Pi's footer. Only its color changes when it fills up.
   function Conversation:context_look()
     local context = self.pi_context
     if not context then return end
@@ -595,16 +595,14 @@ return function(Conversation)
 
     local label, tone, percent = self:context_look()
     if label then
-      local label_font = tone and style.get_scaled_font(font, font:get_size(), "bold") or font
       local meter = math.floor(48 * SCALE)
-      local w = meter + m.gap + math.ceil(label_font:get_width(label)) + 2 * m.gap
+      local w = meter + m.gap + math.ceil(font:get_width(label)) + 2 * m.gap
       right = right - w
       local color = tone and ui.tone_color(tone) or muted
-      if tone then renderer.draw_rounded_rect(right, y, w, h, m.small_radius, ui.tint(color, tone == "danger" and 0.26 or 0.16)) end
       local hovered = part_zone("usage", right, w, function() self:show_usage() end)
       local bar_h = math.max(2, math.floor(4 * SCALE))
       draw_meter(right + m.gap, y + math.floor((h - bar_h) / 2), meter, bar_h, percent, color)
-      renderer.draw_text(label_font, label, right + 2 * m.gap + meter, ty, not tone and hovered and style.dialog_text_strong or color)
+      renderer.draw_text(font, label, right + 2 * m.gap + meter, ty, not tone and hovered and style.dialog_text_strong or color)
       right = right - gap
     end
 
