@@ -100,6 +100,16 @@ test.describe("Tab Groups", function()
     command.map["test:open_tab"] = nil
   end)
 
+  test.it("puts a View that cannot open in its Pane first in the Project, or in the Pane's Tab Group", function()
+    local _, _, _, c, d = filled()
+    -- A Terminal with a running program keeps its Pane.
+    for _, pane in ipairs {c, d} do pane.current_view.can_open_view = function() return false end end
+    test.ok(panes.place(function() return Tab "e" end, {pane = d}))
+    test.equal(shown(), "e a d [work: b c]")
+    test.ok(panes.place(function() return Tab "f" end, {pane = c}))
+    test.equal(shown(), "e a d [work: f b c]")
+  end)
+
   test.it("keeps its Tabs together and stays when it is empty", function()
     local work, a, b, c, d = filled()
     test.equal(shown(), "a d [work: b c]")

@@ -1413,9 +1413,9 @@ function M.present(view, opts)
   local blocked = current.can_open_view and not current:can_open_view(view)
   if current ~= view and (blocked or not M.accepts(pane, view)) then
     if existing then return nil, "View is owned by an incompatible Pane" end
-    quiet("Pane admission: opening a new group after %s (opening blocked=%s)", pane.id, tostring(blocked))
+    quiet("Pane admission: opening a new group instead of using %s (opening blocked=%s)", pane.id, tostring(blocked))
     return M.create {
-      factory = function() return view end, after_group = pane.group,
+      factory = function() return view end, tab_group = pane.group.tab_group,
       focus = opts.focus, history_limit = opts.history_limit,
     }
   end
