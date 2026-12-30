@@ -690,7 +690,9 @@ local function compute_line(
         signature = signature,
       }
     end
-    if render_line and render_line.disable_wrapping then
+    if render_line and (render_line.disable_wrapping
+      or (visible_end_col < start_col and #(render_line.fragments or {}) == 0))
+    then
       return finish({ start_col }, 0, "rendered_disabled")
     end
     local has_non_inline_widget = false
@@ -701,6 +703,65 @@ local function compute_line(
       end
     end
     if render_line and not has_non_inline_widget then
+      if start_col == 1 and not render_line.continuation_indent_col
+        and not render_line.__native_text_layout_cache
+        and width < math.huge
+      then
+        local effective_width = width - (render_line.wrap_right_inset or 0)
+        if effective_width > 0 then
+          local frags = render_line.fragments
+          local total_x = render_line.x_offset or 0
+          local cursor = 1
+          local fits = frags ~= nil
+          if fits then
+            for fi = 1, #frags do
+              local fragment = frags[fi]
+              local col1 = fragment.source_col1 or 1
+              local col2 = fragment.source_col2 or col1
+              if col1 ~= cursor or col2 < col1
+                or fragment.layout_x ~= nil
+                or (fragment.text_x_offset or 0) ~= 0
+              then
+                fits = false
+                break
+              end
+              cursor = col2
+              if not fragment.hidden then
+                local fw = fragment.width
+                if not fw then
+                  if fragment.widget then
+                    fw = fragment.widget.width or 0
+                  else
+                    local ftext = fragment.text or ""
+                    if #ftext > 0 then
+                      if ftext:find("\t", 1, true) then
+                        fits = false
+                        break
+                      end
+                      fw = (fragment.font or default_font):get_width(ftext)
+                    else
+                      fw = 0
+                    end
+                  end
+                end
+                total_x = total_x + fw
+                if total_x > effective_width then
+                  fits = false
+                  break
+                end
+              end
+            end
+          end
+          if fits and cursor == visible_end_col + 1 then
+            local continuation_font = render_line.continuation_indent_font or default_font
+            local bw = clamp_continuation_indent_width(
+              continuation_indent_width(continuation_font, line_text, measurement) or 0,
+              width
+            )
+            return finish({ 1 }, bw, "rendered_single_row")
+          end
+        end
+      end
       if perf_active then
         perf_bytes = math.max(0, visible_end_col - start_col + 1)
         local visible_text = line_text:sub(start_col, visible_end_col)

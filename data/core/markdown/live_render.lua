@@ -403,6 +403,7 @@ local function selection_touches_line(line, line_length, line1, col1, line2, col
 end
 
 live._empty_reveal_units = {}
+live._empty_fragments = {}
 
 local function reveal_units_for_line(view, line, state)
   state = state or current_selection_state(view)
@@ -6508,8 +6509,14 @@ end
 
 function provider:line_generation(view, line)
   if view_in_source_mode(view) then return "source" end
-  local pending = pending_render(view, line)
   local owner = view.__markdown_live_owner
+  local pending
+  if owner and (owner.reload_frozen_lines or owner.presentation_snapshot
+    or (owner.pending_lines and next(owner.pending_lines))
+    or owner.pre_edit_transaction)
+  then
+    pending = pending_render(view, line)
+  end
   local fence_generation = ""
   local mask = live._line_mask(view, line)
   local fenced
@@ -6535,10 +6542,21 @@ function provider:line_generation(view, line)
   context.pending = pending or false
   context.owner = owner or false
   context.fenced = fenced or false
+  local table_source = (not mask or live._band(mask, live._LM.TABLE) ~= 0)
+    and markdown_tables.shows_source(view, line)
+  if fence_generation == "" and semantic_state == "" and not table_source
+    and not (pending and not pending.kept)
+  then
+    local state = provider_generation_state(view)
+    if not state.default_line_generation then
+      state.default_line_generation = "font:" .. self:generation(view)
+    end
+    return state.default_line_generation
+  end
   return "font:" .. self:generation(view)
     .. fence_generation
     .. semantic_state
-    .. (markdown_tables.shows_source(view, line) and ":table-source" or "")
+    .. (table_source and ":table-source" or "")
     .. (pending and not pending.kept and ":pending:" .. tostring(pending.revision) or "")
 end
 
@@ -7424,6 +7442,36 @@ local function build_render_line(view, line, _context)
 end
 
 function provider:render_line(view, line, context)
+  local raw_line = view.buffer.lines[line]
+  if (raw_line == "\n" or raw_line == "") and not view_in_source_mode(view) then
+    local current_model = current_semantic_model(view)
+    if current_model and current_model:line_mask(line) == 0 then
+      local gen_state = provider_generation_state(view)
+      local rev = view.buffer.text_revision or 0
+      local pub_rev = current_model.published_revision
+      local body_lh = live_fonts.body_line_height(view)
+      local blank = view.__markdown_live_blank_prose_plan
+      if not blank or blank.markdown_typography_generation ~= gen_state.typography_generation
+        or blank.markdown_buffer_revision ~= rev
+        or blank.markdown_semantic_revision ~= pub_rev
+        or blank.text_row_height ~= body_lh
+      then
+        blank = {
+          source_text = "",
+          text_row_height = body_lh,
+          caret_height = body_lh,
+          markdown_typography_generation = gen_state.typography_generation,
+          markdown_projected = false,
+          markdown_provenance = "current",
+          markdown_buffer_revision = rev,
+          markdown_semantic_revision = pub_rev,
+          fragments = live._empty_fragments,
+        }
+        view.__markdown_live_blank_prose_plan = blank
+      end
+      return blank
+    end
+  end
   -- Building a line can resolve another line, so keep the caller's mark.
   local outer_width_read = view.__markdown_layout_width_read
   view.__markdown_layout_width_read = false
