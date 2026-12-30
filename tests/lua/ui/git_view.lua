@@ -2675,3 +2675,63 @@ test.describe("Git View command", function()
     test.not_ok(command.get_metadata("git:open_selected_historical_buffer").palette)
   end)
 end)
+
+test.describe("The diff of a branch in the Project Sidebar", function()
+  local process = require "core.process"
+  local root, saved
+  test.before_each(function()
+    panes.reset_for_tests()
+    saved = {root = core.root_panel, focus = core.set_active_view, active = core.active_view}
+    core.set_active_view = function(view) core.active_view = view end
+    core.root_panel = RootPanel()
+    root = USERDIR .. PATHSEP .. "branch-diff"
+    test.ok(common.mkdirp(root .. PATHSEP .. "repo"))
+  end)
+  test.after_each(function()
+    panes.reset_for_tests()
+    core.root_panel, core.set_active_view, core.active_view = saved.root, saved.focus, saved.active
+    test.ok(test.remove_tree(root, 30))
+  end)
+
+  test.it("shows the commits and changed files that the main branch does not have, or else the local changes", function()
+    local repo, tree = root .. PATHSEP .. "repo", root .. PATHSEP .. "tree"
+    local function git(cwd, ...)
+      local proc = assert(process.start({"git", "-c", "user.name=Test", "-c", "user.email=test@example.com", ...}, {cwd = cwd,
+        stdin = process.REDIRECT_DISCARD, stdout = process.REDIRECT_PIPE, stderr = process.REDIRECT_STDOUT}))
+      test.equal(proc:wait(process.WAIT_INFINITE, 0.01), 0)
+    end
+    local function write(path, text) local file = assert(io.open(path, "wb")); file:write(text); file:close() end
+    git(repo, "init", "-b", "main")
+    write(repo .. PATHSEP .. "a.txt", "a\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-m", "First")
+    git(repo, "worktree", "add", "-b", "feature", tree)
+    write(tree .. PATHSEP .. "b.txt", "b\n")
+    git(tree, "add", ".")
+    git(tree, "commit", "-m", "Add b")
+    -- The main branch goes on. Its new commit is not a part of the branch's work.
+    write(repo .. PATHSEP .. "c.txt", "c\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-m", "Add c")
+    write(tree .. PATHSEP .. "a.txt", "changed\n")
+    local function files(ahead)
+      local count = panes.count()
+      command.perform_with_context("git:open_checkout_diff",
+        {checkout = {name = "feature", head = "feature", main = "main", ahead = ahead, path = tree}})
+      local names
+      wait_until(function()
+        if panes.count() == count then return false end
+        local view = panes.active().current_view
+        local shown = view.model_tab and view:model_tab()
+        if not shown or not shown.changed_files or #shown.changed_files == 0 then return false end
+        names = {}
+        for _, record in ipairs(shown.changed_files) do names[#names + 1] = record.new_path or record.old_path end
+        table.sort(names)
+        return true
+      end, 60, "The diff did not open")
+      return names
+    end
+    test.same(files(1), {"a.txt", "b.txt"})
+    test.same(files(0), {"a.txt"})
+  end)
+end)

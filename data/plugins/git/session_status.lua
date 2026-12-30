@@ -4,10 +4,11 @@ local core = require "core"
 local common = require "core.common"
 local worker_pool = require "core.worker_pool"
 local backend = require "plugins.git.backend"
-local unmerged = require "plugins.git.unmerged"
 local sidebar_git = require "core.sidebar_git"
 local M = {}
 
+-- A branch whose last commit is older than this is old, in seconds.
+local OLD = 30 * 24 * 60 * 60
 -- A worktree that no Pi uses rarely changes. Its files are read again only after this time.
 M.IDLE_INTERVAL = 60
 
@@ -124,9 +125,22 @@ end
 
 local function folder_name(path) return path:match("[^/\\]+$") or path end
 
+-- The worktrees of `git worktree list --porcelain`, without bare repositories and deleted folders.
+local function parse_worktrees(text)
+  local list = {}
+  for block in (text:gsub("\r", "") .. "\n\n"):gmatch("(.-)\n\n") do
+    block = "\n" .. block
+    local path, head = block:match("\nworktree ([^\n]+)"), block:match("\nHEAD (%x+)")
+    if path and head and not block:find("\nprunable") then
+      list[#list + 1] = {path = backend.from_git_output_path(path), head = head, branch = block:match("\nbranch refs/heads/([^\n]+)")}
+    end
+  end
+  return list
+end
+
 local function list_worktrees(folder, done)
   git(folder, {"-c", "core.quotepath=false", "worktree", "list", "--porcelain"}, function(text, err)
-    done(unmerged.parse_worktrees(text or ""), err)
+    done(parse_worktrees(text or ""), err)
   end)
 end
 
@@ -201,7 +215,7 @@ function M.load(folder, sessions, used, done)
         if tree ~= root and (open[tree] or tree.ahead > 0 or changes.added or changes.files or changes.unknown) then
           local item = describe(tree)
           item.ahead = tree.ahead
-          item.old = not open[tree] and os.time() - (item.time or 0) >= unmerged.OLD or nil
+          item.old = not open[tree] and os.time() - (item.time or 0) >= OLD or nil
           result.branches[#result.branches + 1] = item
         end
       end

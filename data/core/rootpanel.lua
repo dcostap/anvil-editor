@@ -21,7 +21,7 @@ local function panes()
 end
 
 local function launcher()
-  return require("core.project_launcher").current()
+  return require "core.project_launcher"
 end
 
 local function file_open_begin(path, source)
@@ -762,10 +762,6 @@ function RootPanel:update()
   perf_end("rootpanel_initial_layout", layout_started, layout_scope)
   self:update_autoscroll()
   local current = {}
-  if not panes().shown_group() then
-    local home = launcher()
-    if home.update then home.update() end
-  end
   for _, view in ipairs(self:pane_views()) do
     current[view] = true
     call_view(view, "update")
@@ -841,7 +837,7 @@ function RootPanel:on_mouse_pressed(button, x, y, clicks)
       return true
     end
   end
-  if not view and launcher().on_mouse_pressed(button, x, y, clicks) then return true end
+  if not view and launcher().on_mouse_pressed(button, x, y) then return true end
   self.overlapping_view = view
   local pane = panes().pane_for_view(view) or (view and view.status_bar_pane)
   -- A click on the overlay beside the UI, such as over a hosted Sidebar, dismisses like one over a Pane.
@@ -919,12 +915,7 @@ function RootPanel:on_mouse_left()
 end
 
 function RootPanel:on_mouse_wheel(...)
-  local view = self.overlapping_view or self:view_at(self.mouse.x, self.mouse.y)
-  if not view then
-    local home = launcher()
-    if home.on_mouse_wheel then return home.on_mouse_wheel(...) end
-  end
-  return call_view(view, "on_mouse_wheel", ...)
+  return call_view(self.overlapping_view or self:view_at(self.mouse.x, self.mouse.y), "on_mouse_wheel", ...)
 end
 
 function RootPanel:keyboard_target()
@@ -1202,8 +1193,7 @@ function RootPanel:draw()
   self.above_sidebar = {}
   self:draw_wallpaper(#pane_views > 0)
   local group = panes().shown_group()
-  local home = not group and launcher()
-  if home and home.shown() then home.draw() else require("core.project_launcher").hide() end
+  if not group and launcher().shown() then launcher().draw() else launcher().hide() end
   if not core.fuzzy_searcher_active_view and next(covered) then
     for view in pairs(covered) do covered[view] = nil end
   end

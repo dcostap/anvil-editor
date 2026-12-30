@@ -15,8 +15,7 @@ local function store(values)
   for _, key in ipairs(KEYS) do cache[key] = type(values[key]) == "table" and values[key] or {} end
 end
 
----The times that the Sidebar saved, by Terminal Session: `seen`, when the user last looked, and `snoozes`.
-function pending.times()
+local function saved()
   local now = system.get_time()
   if not cache then
     cache = {read_at = now}
@@ -42,7 +41,7 @@ end
 function pending.order(projects, seen, snoozes, window_id)
   window_id = window_id or system.get_anvil_window_id()
   if not seen or not snoozes then
-    local times = pending.times()
+    local times = saved()
     seen, snoozes = seen or times.seen, snoozes or times.snoozes
   end
   local list = {}

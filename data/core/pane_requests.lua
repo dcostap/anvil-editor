@@ -229,7 +229,7 @@ local function execute(request, x, y)
   -- The Sidebar enters a Project with this request. Keyboard entry keeps the active Pane and selects the first Launcher
   -- button, if the Launcher shows. A click shows the Launcher.
   if action == "open_project" then
-    if request.keyboard then require("core.project_launcher").current().focus_from_keyboard() else panes.show_launcher() end
+    if request.keyboard then require("core.project_launcher").focus_from_keyboard() else panes.show_launcher() end
     return true
   end
   if action == "drag" then
@@ -294,7 +294,7 @@ local function execute(request, x, y)
     -- answer needs the keyboard.
     local asks = core.active_view == core.nag_view or core.active_view == core.global_prompt_bar
     if request.keep_sidebar and asks then system.focus_project_sidebar(false) end
-    if not request.keep_sidebar then require("core.project_launcher").current().focus_from_keyboard() end
+    if not request.keep_sidebar then require("core.project_launcher").focus_from_keyboard() end
     core.log_quiet("Sidebar key: %s Pane=%s performed=%s keep_sidebar=%s asks=%s", request.stroke,
       tostring(request.pane), tostring(performed), tostring(request.keep_sidebar), tostring(asks))
     return true

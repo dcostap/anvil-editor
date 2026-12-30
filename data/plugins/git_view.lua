@@ -486,16 +486,25 @@ function git_view.open_local_changes(project, filename)
   open_local_changes(view, filename)
 end
 
+-- Opens the whole work of `checkout`: its commits since it left the main branch, with the changed files in its folder.
+-- Without commits, it opens the Local Changes Diff.
+local function open_checkout_diff(checkout)
+  -- A worktree is another folder of the same repository, so it needs no Project of its own.
+  local place = {path = common.normalize_path(checkout.path)}
+  if (checkout.ahead or 0) == 0 or not checkout.main then return git_view.open_local_changes(place) end
+  backend.run_git(place.path, {"merge-base", "refs/heads/" .. checkout.main, checkout.head}, {}, function(result, err)
+    local base = not err and result and result.stdout:match("%x+")
+    if not base then return core.warn("Git View: %s and %s have no common commit", checkout.name, checkout.main) end
+    git_view.open_diff(place, {left = base, title = checkout.name, place = {placement = "new", focus = true}},
+      function(opened)
+        if opened.error then core.warn("Git View: Cannot open %s: %s", checkout.name, opened.error) end
+      end)
+  end)
+end
+
 -- The commands of a branch's row in the Project Sidebar. The row gives them its `checkout`.
 command.add(function() return (command.get_invocation_context() or {}).checkout ~= nil end, {
-  -- The work that the main branch does not have, or else the uncommitted changes.
-  ["git:open_checkout_diff"] = function()
-    local checkout = command.get_invocation_context().checkout
-    if (checkout.ahead or 0) == 0 or not checkout.main then
-      return git_view.open_local_changes {path = common.normalize_path(checkout.path)}
-    end
-    require("plugins.git.unmerged").open(core.root_project(), checkout.main, checkout)
-  end,
+  ["git:open_checkout_diff"] = function() open_checkout_diff(command.get_invocation_context().checkout) end,
   ["git:copy_checkout_path"] = function()
     system.set_clipboard(common.normalize_path(command.get_invocation_context().directory))
   end,
