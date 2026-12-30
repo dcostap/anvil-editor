@@ -440,7 +440,15 @@ end
 -- Finish the pending parse on the input thread when it fits the budget, so
 -- the next frame draws from real semantics instead of an edit projection.
 -- Returns the elapsed milliseconds when it tried to parse.
-function Model:settle(budget_ms)
+-- A read-only snapshot has no edit to settle before drawing. Its worker
+-- already parses this revision, so only a caller that is about to show its
+-- text sets `read_only`. Its submission waits for that caller.
+function Model:settle(budget_ms, read_only)
+  local buffer = self:buffer()
+  if not read_only and buffer and buffer:is_read_only() then
+    settle_queue[self] = nil
+    return nil
+  end
   local submission = self.pending_submission
   self.pending_submission = nil
   settle_queue[self] = nil
@@ -450,9 +458,6 @@ function Model:settle(budget_ms)
   then
     return nil
   end
-  -- Read-only snapshots have no edit to settle before drawing. Their worker
-  -- already parses this revision; do not repeat it on the UI thread.
-  if self:buffer():is_read_only() then return nil end
   -- Without a listener nothing draws this Buffer.
   if not next(self.listeners) then return nil end
   local first = not self.result

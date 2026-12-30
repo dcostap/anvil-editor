@@ -27,9 +27,14 @@ local EMPTY = {}
 local PAGE, PAGE_CHARS, TOOL_CHARS = 40, 32000, 400
 -- A long session drops its oldest entries from memory while the end shows. They load again on a scroll up.
 local MAX_ENTRIES, KEEP_ENTRIES = 600, 300
--- One entry loads in at most this many parts of PAGE_CHARS.
-local MAX_PARTS = 16
--- Seconds between two reads: while Pi works, and while it is idle.
+-- One entry loads in at most this many parts of PAGE_CHARS. This many entries load at once, for at most this many
+-- seconds before their page shows without them. Pi takes 16 reads at once, also from other devices.
+local MAX_PARTS, PARALLEL_ENTRIES, ENTRY_WAIT = 16, 6, 1
+-- A page shows when its messages are formatted, or after FORMAT_WAIT seconds. One frame gives a long one at most FORMAT_SLICE seconds.
+local FORMAT_WAIT, FORMAT_SLICE = 0.5, 0.008
+-- Seconds of a frame that can go to the format of other texts that it shows, such as a live answer or an opened step.
+local SETTLE_SECONDS = 0.02
+-- Seconds from one read to the next: while Pi works, and while it is idle.
 local WORKING_PAUSE, IDLE_PAUSE = 0.2, 1
 -- The conversation and the message box are at most this wide, at scale 1, so that lines stay easy to read.
 local MAX_WIDTH = 820
@@ -83,6 +88,7 @@ function Conversation:new(session)
   self.read_only = self.agent ~= nil and self.agent.managed ~= true
   self.commands, self.uploads, self.files, self.zones = {}, 0, {}, {}
   self.open, self.texts, self.folds, self.moves, self.births, self.seen, self.running = {}, {}, {}, {}, {}, {}, {}
+  self.run_keys = {}
   self.stick, self.last_max, self.content_h, self.box_h, self.live_h = true, 0, 0, 0, 0
   self.selection = Selection(self)
   -- The box below the messages, and the box that takes the keys: this one, a message that the user edits, or a list's.
@@ -209,15 +215,20 @@ function Conversation:request(method, params, on_reply, bytes)
   end)
 end
 
--- Sends a request from a thread, and waits for its answer.
-function Conversation:call(method, params)
+-- Sends a request from a thread. The function that it returns waits for the answer, so requests can run at once.
+function Conversation:ask(method, params)
   local done, err, result
   self:request(method, params, function(e, r) done, err, result = true, e, r end)
   local deadline = system.get_time() + 20
-  while not done and not self.closed and system.get_time() < deadline do coroutine.yield(0.02) end
-  if not done then return {code = "timeout", message = "Pi did not answer"} end
-  return err, result
+  return function()
+    while not done and not self.closed and system.get_time() < deadline do coroutine.yield(0.02) end
+    if not done then return {code = "timeout", message = "Pi did not answer"} end
+    return err, result
+  end
 end
+
+-- Sends a request from a thread, and waits for its answer.
+function Conversation:call(method, params) return self:ask(method, params)() end
 
 -- Changes this conversation: `on_done()` runs when Pi accepted it. A refusal shows at the message box, and runs `on_fail()`.
 function Conversation:act(method, params, on_done, on_fail)
@@ -246,7 +257,9 @@ end
 
 function Conversation:follow()
   while not self.closed do
-    local shown = self.session.shown()
+    local shown, started = self.session.shown(), system.get_time()
+    -- What Pi wrote while the View was hidden is not live.
+    if not shown then self.catching_up = true end
     -- The draft also goes to Pi when the user just switched to its Terminal.
     self:sync_draft()
     if (shown or self.failed_draft) and not self.closed then
@@ -255,10 +268,12 @@ function Conversation:follow()
     end
     do
       local now = system.get_time()
-      local deadline, frame = now + (not shown and 0.25 or self.working and WORKING_PAUSE or IDLE_PAUSE), now
+      local pause = not shown and 0.25 or self.working and WORKING_PAUSE or IDLE_PAUSE
+      local deadline, frame = math.max(started + pause, now + 0.05), now
       while not self.closed and not self.hurry do
         now = system.get_time()
         if now >= deadline or self.draft_due and now >= self.draft_due then break end
+        if self.session.shown() ~= shown then break end
         if shown and (self.working or self.live_count > 0) and now >= frame then core.redraw, frame = true, now + WORKING_FRAME end
         coroutine.yield(0.05)
       end
@@ -334,7 +349,9 @@ function Conversation:refresh()
   end
   local last = self.messages[#self.messages]
   options.after = last and last.id
-  local err, result = self:call("agent_transcript", options)
+  local transcript_reply = self:ask("agent_transcript", options)
+  local status_reply = not self.subagent and self:ask("agent_read", {instance = self.instance})
+  local err, result = transcript_reply()
   if self.closed then return end
   if err then
     local message = tostring(err.message or err.code)
@@ -361,9 +378,15 @@ function Conversation:refresh()
     self.failure, self.failing_since = "Reload this Pi to get Anvil's new extension", 0
     return
   end
+  -- The messages show whole, together with the status, so nothing that shows moves for what comes after it.
+  self:complete_messages(result.messages or EMPTY)
+  if not self.loaded or self.catching_up then self:prepare_messages(result.messages or EMPTY) end
+  local status_err, status
+  if status_reply then status_err, status = status_reply() end
+  if self.closed then return end
   local more = self:receive(result)
-  self:read_status()
-  self:complete_messages()
+  if status and not status_err then self:receive_status(status) end
+  self:load_setup()
   return more
 end
 
@@ -394,14 +417,16 @@ function Conversation:receive(result)
   end
   if type(result.draft) == "string" then receive_draft(self, result.draft) end
   local more_agents = self:receive_agents(result.subagents)
-  if self.subagent then self:receive_status(result.subagent) end
+  if self.subagent then self:receive_agent(result.subagent) end
   self.jobs = type(result.background) == "table" and result.background or EMPTY
   self.suggestion = not self.working and text_or_nil(result.prompt_suggestion) or nil
   if self.suggestion == self.dismissed_suggestion then self.suggestion = nil
   elseif self.suggestion then self.dismissed_suggestion = nil end
   local partial = type(result.partial_message) == "table" and text_or_nil(result.partial_message.text) or nil
+  partial = partial and text_or_nil(transcript.live_text(partial))
   if partial ~= self.partial then
     self.partial = partial
+    self.glide = self.loaded and not self.catching_up
     self:changed()
   end
   if not self.working then
@@ -414,7 +439,9 @@ function Conversation:receive(result)
   end
   self.loaded = true
   core.redraw = true
-  return more_agents or text_or_nil(result.next_after) ~= nil
+  local more = text_or_nil(result.next_after) ~= nil
+  if not more then self.catching_up = nil end
+  return more_agents or more
 end
 
 local function comparable(text)
@@ -436,8 +463,9 @@ function Conversation:add_messages(entries, before)
     if not known[message.id] then added[#added + 1] = message end
   end
   if #added == 0 then return end
-  -- Only what Pi just wrote fades in.
-  self.quiet = before or not self.loaded
+  -- Only what Pi just wrote fades in, and moves the messages up smoothly.
+  self.quiet = before or not self.loaded or self.catching_up
+  self.glide = not self.quiet
   if before then
     for i = #added, 1, -1 do table.insert(self.messages, 1, added[i]) end
   else
@@ -451,7 +479,7 @@ function Conversation:add_messages(entries, before)
           if comparable(message.text or ""):sub(1, #wanted) == wanted then
             table.remove(self.outbox, i)
             -- The text that the user sent goes on as this message, in its place.
-            self.texts[message.id], self.texts[sent.key] = self.texts[sent.key], nil
+            if not self.texts[message.id] then self.texts[message.id], self.texts[sent.key] = self.texts[sent.key], nil end
             self.moves[message.id], self.moves[sent.key] = self.moves[sent.key], nil
             self.births[message.id], self.seen[message.id] = {amount = 0.6}, true
             prompt = nil
@@ -468,7 +496,7 @@ function Conversation:add_messages(entries, before)
     for _, message in ipairs(added) do
       local live = self.texts.partial
       if live and message.role == "assistant" and (message.text or ""):find("%S") then
-        self.texts[message.id .. ":0"], self.texts.partial = live, nil
+        if not self.texts[message.id .. ":0"] then self.texts[message.id .. ":0"], self.texts.partial = live, nil end
         self.seen[message.id .. ":0"] = true
         self.partial = nil
       end
@@ -482,8 +510,27 @@ function Conversation:add_messages(entries, before)
   self:rebuild()
 end
 
+-- A run gets its key from its first step. It keeps that key while older steps join it, or while its first steps go, so it
+-- stays open and in its place.
+local function keep_run_keys(self)
+  local keys, taken = {}, {}
+  for _, block in ipairs(self.blocks) do
+    if block.kind == "run" then
+      for _, step in ipairs(block.steps) do
+        local key = self.run_keys[step.key] or step.result and self.run_keys[step.result]
+        if key and not taken[key] then block.key = key; break end
+      end
+      taken[block.key] = true
+      for _, step in ipairs(block.steps) do keys[step.key] = block.key end
+    end
+  end
+  self.run_keys = keys
+end
+
 function Conversation:rebuild()
   self.blocks = transcript.blocks(self.messages, self.session.cwd())
+  keep_run_keys(self)
+  for _, entry in pairs(self.texts) do entry.prepared = nil end
   self.answered = nil
   for i = #self.messages, 1, -1 do
     if self.messages[i].role == "assistant" then self.answered = transcript.time(self.messages[i].timestamp); break end
@@ -491,22 +538,27 @@ function Conversation:rebuild()
   self:changed()
 end
 
--- Reads one page of older entries when the top comes into view.
+-- Reads one page of older entries.
 function Conversation:load_older()
   if self.loading_older or not self.older then return end
   self.loading_older = true
-  local options = page_options(self)
-  options.before = self.older
-  self:request("agent_transcript", options, function(err, result)
+  core.add_background_thread(function()
+    local options = page_options(self)
+    options.before = self.older
+    local err, result = self:call("agent_transcript", options)
+    if not err then
+      self:complete_messages(result.messages or EMPTY)
+      self:prepare_messages(result.messages or EMPTY)
+    end
     self.loading_older = false
-    if err or not self.older or options.before ~= self.older then return end
+    if err or self.closed or not self.older or options.before ~= self.older then return end
     self.older = text_or_nil(result.next_before)
     self:add_messages(result.messages or EMPTY, true)
   end)
 end
 
--- The same for a subagent, from its row.
-function Conversation:receive_status(agent)
+-- What a subagent does now, from its row.
+function Conversation:receive_agent(agent)
   self.agent = agent
   self.model, self.thinking = type(agent.model) == "table" and agent.model or nil, text_or_nil(agent.thinking)
   self.running = {}
@@ -523,10 +575,7 @@ function Conversation:cold_for()
 end
 
 -- Pi's model, its thinking level and what it does now. The Machine knows them without a question to Pi.
-function Conversation:read_status()
-  if self.subagent then return end
-  local err, status = self:call("agent_read", {instance = self.instance})
-  if err or self.closed then return end
+function Conversation:receive_status(status)
   self.model = type(status.model) == "table" and status.model or nil
   self.thinking = text_or_nil(status.thinking)
   local activity = type(status.activity) == "table" and status.activity or EMPTY
@@ -539,12 +588,15 @@ function Conversation:read_status()
   local waiting = status.waiting_for_user == true
   if waiting ~= (self.waiting ~= nil) then self:changed() end
   self.waiting = waiting and (type(activity.prompt) == "table" and text_or_nil(activity.prompt.title) or "") or nil
-  if not self.setup and self.instance then
-    self.setup = {models = EMPTY}
-    local failure, setup = self:call("pi.models", {})
-    if not failure then self.setup = setup end
-    if not self:load_commands() then self.commands = setup and setup.commands or EMPTY end
-  end
+end
+
+-- The models and the commands of a Pi that the View did not know yet.
+function Conversation:load_setup()
+  if self.setup or self.subagent or not self.instance then return end
+  self.setup = {models = EMPTY}
+  local failure, setup = self:call("pi.models", {})
+  if not failure then self.setup = setup end
+  if not self:load_commands() then self.commands = setup and setup.commands or EMPTY end
 end
 
 -- Every command of Pi. An extension can add one at any time.
@@ -584,14 +636,58 @@ local function is_cut(message)
     and (not message.capped or ((message.text or ""):ulen() or 0) < (number(message.total_chars) or 0)) or false
 end
 
--- Loads the rest of each message that Pi cut to fit its page. A tool call loads its rest when the user opens it.
-function Conversation:complete_messages()
-  local changed = false
-  for i = #self.messages, 1, -1 do
-    local message = self.messages[i]
-    if not message.incomplete and is_cut(message) and not self.closed then complete(self, message); changed = true end
+-- Loads the rest of each of `messages` that Pi cut to fit its page, before they show. One that takes too long follows
+-- later. A tool call loads its rest when the user opens it.
+function Conversation:complete_messages(messages)
+  local cut = {}
+  for i = #messages, 1, -1 do if is_cut(messages[i]) then cut[#cut + 1] = messages[i] end end
+  local at, running, late = 0, math.min(#cut, PARALLEL_ENTRIES), false
+  for _ = 1, running do
+    core.add_background_thread(function()
+      while at < #cut and not self.closed do
+        at = at + 1
+        complete(self, cut[at])
+      end
+      running = running - 1
+      if late and not self.closed then self:rebuild() end
+    end)
   end
-  if changed then self:rebuild() end
+  local deadline = system.get_time() + ENTRY_WAIT
+  while running > 0 and not self.closed and system.get_time() < deadline do coroutine.yield(0.01) end
+  late = running > 0
+end
+
+-- Formats the last screen of `messages` in the background, before they show. So they do not show their Markdown source
+-- first, and the window does not wait for them.
+function Conversation:prepare_messages(messages)
+  local _, width = self:column()
+  local blocks, waiting, h = transcript.blocks(messages, self.session.cwd()), {}, 0
+  for i = #blocks, 1, -1 do
+    local block = blocks[i]
+    local w = block.kind == "assistant" and width or block.kind == "user" and self:card_w(width)
+    if w then
+      local view = self:text_for(block.key, block.text)
+      local entry = self.texts[block.key]
+      entry.prepared = true
+      waiting[#waiting + 1] = {key = block.key, entry = entry, w = w}
+      h = h + view:measure(w)
+      if h > self.size.y then break end
+    end
+  end
+  local deadline = system.get_time() + FORMAT_WAIT
+  repeat
+    local ready = true
+    for _, text in ipairs(waiting) do
+      -- Another branch or conversation can have closed it.
+      if self.texts[text.key] == text.entry then
+        local view = text.entry.view
+        view:measure(text.w)
+        view:settle_wrap(system.get_time() + FORMAT_SLICE)
+        ready = ready and view:is_settled()
+      end
+    end
+    if not ready then coroutine.yield(0.005) end
+  until ready or self.closed or system.get_time() >= deadline
 end
 
 ------------------------------------------------------------------------------------------------------------------
@@ -627,7 +723,7 @@ function Conversation:show_sent(text, box)
   local sent = {text = text, key = net.random_token()}
   self.outbox[#self.outbox + 1] = sent
   self.moves[sent.key], self.seen[sent.key] = {from = box.position.y}, true
-  self.stick = true
+  self.stick, self.glide = true, true
   self:changed()
   return sent
 end
@@ -1310,6 +1406,12 @@ function Conversation:column()
   return self.position.x + math.floor((self.size.x - w) / 2), w
 end
 
+-- The width of the text in a message card.
+function Conversation:card_w(width)
+  local pad = ui.metrics().pad_x
+  return math.max(1, width - pad - math.max(pad, trail_w()))
+end
+
 function Conversation:text_for(key, text)
   local entry = self.texts[key]
   if not entry then
@@ -1347,8 +1449,10 @@ function Conversation:layout(width)
   local m = ui.metrics()
   local size = ui.font():get_size()
   local key = self.laid_out
-  if key and key.width == width and key.size == size and not self.folding then return end
-  self.laid_out, self.folding = {width = width, size = size}, false
+  -- While older messages can still load, a short conversation stands at the end, so that they do not move it.
+  local room = self.older and self.size.y - self:composer_h() or 0
+  if key and key.width == width and key.size == size and key.room == room and not self.folding then return end
+  self.laid_out, self.folding = {width = width, size = size, room = room}, false
   local items, y, line, folded = {}, m.section_gap, row_h(), false
   for _, entry in pairs(self.texts) do entry.used = false end
   local used = {}
@@ -1382,7 +1486,7 @@ function Conversation:layout(width)
   end
   local function add_card(item, text_key, text)
     local head = item.author and ui.role_font("strong"):get_height() + m.text_gap or 0
-    add_text(item, text_key, text, m.pad_x, width - m.pad_x - math.max(m.pad_x, trail_w()), m.gap, 0)
+    add_text(item, text_key, text, m.pad_x, self:card_w(width), m.gap, 0)
     item.head, item.h, y = head, item.h + head, y + head + m.section_gap
   end
   local function add_step(step, indent, live)
@@ -1447,11 +1551,18 @@ function Conversation:layout(width)
   if self.waiting then add({kind = "waiting"}, m.control_h + 2 * m.gap, m.section_gap) end
   self.quiet = false
   for text_key, entry in pairs(self.texts) do
-    if not entry.used and not used[text_key] then
+    if not entry.used and not entry.prepared and not used[text_key] then
       self.selection:forget(entry.view)
       entry.view:on_close()
       self.texts[text_key] = nil
     end
+  end
+  if y < room then
+    for _, item in ipairs(items) do
+      item.y = item.y + room - y
+      if item.clip then item.clip = item.clip + room - y end
+    end
+    y = room
   end
   self.items, self.content_h = items, y
   -- Pi can leave the message that the user edits, for another branch.
@@ -1503,6 +1614,54 @@ local function follow_caret(self)
   self:scroll_by(common.clamp(0, y + (1 + pad) * h - bottom, y - pad * h - top))
 end
 
+-- What the user reads stays in place when something above it changes its height, such as an older page. `items` are
+-- those of the last layout. The first one that shows can be gone, so the next ones also count.
+local function keep_place(self, items)
+  if items == self.items then return end
+  local places
+  for _, item in ipairs(items) do
+    if item.y + item.h > self.scroll.y then
+      if not places then
+        places = {}
+        for _, now in ipairs(self.items) do places[now.id] = now.y end
+      end
+      if places[item.id] then
+        local moved = places[item.id] - item.y
+        if moved ~= 0 then
+          -- A scroll that is under way goes on from the new place.
+          self.scroll.y, self.scroll.to.y, self.scroll.move_data_y = self.scroll.y + moved, self.scroll.to.y + moved, nil
+        end
+        return
+      end
+    end
+  end
+end
+
+-- Shows the end. Only what is new and live moves the messages smoothly, by at most one screen.
+local function keep_end(self)
+  self.scroll.to.y = self:max_scroll()
+  local first = self.glide and self.scroll.to.y - self.size.y or self.scroll.to.y
+  if self.scroll.y < first or not self.glide then self.scroll.y, self.scroll.move_data_y = first, nil end
+end
+
+-- Lays the messages out for `width`, and scrolls to what must show.
+local function place_messages(self, width)
+  local items = self.items
+  self:layout(width)
+  if self.stick then keep_end(self) else keep_place(self, items) end
+end
+
+-- Formats the messages that show, or that the scroll goes to, up to `deadline`. Returns true when that changed a height.
+local function settle_messages(self, deadline)
+  if core.live_resize_active() then return false end
+  local first = math.min(self.scroll.y, self.scroll.to.y)
+  local last = math.max(self.scroll.y, self.scroll.to.y) + self.size.y
+  for _, item in ipairs(self.items) do
+    if item.text and item.y + item.h > first and item.y < last and system.get_time() < deadline then item.text:settle(deadline) end
+  end
+  return self.laid_out == nil
+end
+
 function Conversation:update()
   local m = ui.metrics()
   -- The View follows new messages while it shows its end. A click that opens something keeps the place.
@@ -1515,25 +1674,12 @@ function Conversation:update()
   self.box_x, self.box_y, self.box_w = x, self.position.y + self.size.y - footer_h() - self.box_h, width
   box:place(x + m.pad_x, self.box_y + m.gap, width - m.pad_x - math.max(m.pad_x, trail_w()), rows * box:get_line_height())
   box:update()
-  -- What the user reads stays in place when something above it changes its height, such as an older page.
-  local anchor
-  if not self.stick then
-    for _, item in ipairs(self.items) do
-      if item.y + item.h > self.scroll.y then anchor = item; break end
-    end
-  end
   self.selection:scroll()
-  self:layout(width)
+  -- A format can change the heights, and so bring other messages into view.
+  local deadline = system.get_time() + SETTLE_SECONDS
+  place_messages(self, width)
+  while settle_messages(self, deadline) do place_messages(self, width) end
   if self.hold_ends then self.hold, self.hold_ends = nil, nil end
-  if anchor then
-    for _, item in ipairs(self.items) do
-      if item.id == anchor.id then
-        local moved = item.y - anchor.y
-        self.scroll.y, self.scroll.to.y = self.scroll.y + moved, self.scroll.to.y + moved
-        break
-      end
-    end
-  end
   local top = self.position.y - self.scroll.y
   for _, item in ipairs(self.items) do
     if item.text and top + item.y + item.h > self.position.y and top + item.y < self.position.y + self.size.y then
@@ -1541,13 +1687,14 @@ function Conversation:update()
     end
   end
   self.last_max = self:max_scroll()
-  if self.stick then self.scroll.to.y = self.last_max end
   self.stick = false
   follow_caret(self)
   Conversation.super.update(self)
+  if self.scroll.y == self.scroll.to.y then self.glide = false end
   self.selection:follow()
   if self.picker and self.picker.input then self.picker.input:update() end
-  if self.loaded and self.older and self.scroll.y < self.size.y then self:load_older() end
+  -- Older messages load when the user scrolls near the top, and while the messages do not fill the View.
+  if self.loaded and self.older and self.scroll.y < self.size.y and (self.last_max == 0 or not self:at_end()) then self:load_older() end
   if self.session.shown() then self:update_git() end
 end
 

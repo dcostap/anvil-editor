@@ -1,4 +1,5 @@
 local command = require "core.command"
+local config = require "core.config"
 local core = require "core"
 local json = require "core.lsp.json"
 local panes = require "core.panes"
@@ -418,6 +419,151 @@ test.describe("Pi Conversation", function()
     end
     wait_until(function() return conversation.scroll.y > conversation.size.y end, "The place moved to the older messages")
     test.ok(math.abs(top()) < conversation.size.y, "The message that the user read left the View")
+  end)
+
+  -- Records each frame that shows messages, with animations on: how far the end is, the texts that it draws, and the
+  -- lowest edge of the last message.
+  local function watch(context, conversation)
+    local frames, draw, draw_text, transitions = {}, conversation.draw, renderer.draw_text, config.transitions
+    config.transitions = true
+    conversation.draw = function(self)
+      local texts = {}
+      renderer.draw_text = function(font, text, ...)
+        texts[#texts + 1] = tostring(text)
+        return draw_text(font, text, ...)
+      end
+      local ok, err = pcall(draw, self)
+      renderer.draw_text = draw_text
+      if not ok then error(err, 0) end
+      local last = self.items[#self.items]
+      if not last then return end
+      local places = {}
+      for _, item in ipairs(self.items) do places[item.id] = item.y - self.scroll.y end
+      frames[#frames + 1] = {places = places, left = self:max_scroll() - self.scroll.y, drawn = table.concat(texts, "\n"),
+        bottom = last.y + last.h - self.scroll.y, messages = #self.messages}
+    end
+    context.finish = function() config.transitions, conversation.draw, renderer.draw_text = transitions, nil, draw_text end
+    return frames
+  end
+
+  -- Opens Pi's Terminal, and watches its Conversation from the first frame.
+  local function open_watched(context, entries)
+    context.pi.entries = entries
+    local view = terminal.open {cwd = "C:/work/demo", focus = true, placement = "new"}
+    wait_until(function() return view.agent_app == "pi" end, "The Terminal did not report Pi")
+    view.session_id = view.session_id or "talk"
+    test.ok(command.perform("terminal:toggle_conversation"))
+    local frames = watch(context, view.conversation)
+    wait_until(function() return view.conversation.setup and #view.conversation.commands > 0 end, "The Conversation did not load")
+    return view.conversation, frames, view
+  end
+
+  local function draw_for(seconds)
+    local deadline = system.get_time() + seconds
+    while system.get_time() < deadline do core.redraw = true; coroutine.yield(0.01) end
+  end
+
+  test.it("shows the end of the conversation, whole and formatted, from its first frame", function(context)
+    local entries = {}
+    for i = 1, 60 do
+      entries[i] = {id = "m" .. i, role = i % 2 == 1 and "user" or "assistant",
+        text = ("Message %d is **bold**.\n\n## Title\n\n- one\n- two"):format(i)}
+    end
+    -- Pi cuts a long answer to fit its page.
+    local long = {}
+    for i = 1, 150 do long[i] = ("Line %d is **bold** too.\n"):format(i) end
+    context.pi.full.m60 = table.concat(long, "\n") .. "\nThe last line."
+    entries[60].text, entries[60].truncated, entries[60].total_chars = context.pi.full.m60:sub(1, 800), true, #context.pi.full.m60
+    local conversation, frames = open_watched(context, entries)
+    draw_for(0.5)
+    test.ok(#frames > 3, "The Conversation did not draw")
+    for i, frame in ipairs(frames) do
+      test.ok(math.abs(frame.left) < 1, ("Frame %d is %d pixels from the end"):format(i, frame.left))
+      test.not_ok(frame.drawn:find("**", 1, true), ("Frame %d shows Markdown source"):format(i))
+      test.ok(frame.drawn:find("The last line.", 1, true), ("Frame %d shows a cut message"):format(i))
+      test.ok(frame.drawn:find("deep", 1, true), ("Frame %d does not show the model"):format(i))
+    end
+    test.equal(#conversation.messages, 40, "It must not load older messages while the end shows")
+  end)
+
+  test.it("keeps a short end in place while older messages fill the View", function(context)
+    local entries = {}
+    for i = 1, 30 do entries[i] = {id = "m" .. i, role = i % 2 == 1 and "user" or "assistant", text = "Message " .. i} end
+    local ids, lines = {}, {}
+    for i = 1, 60 do ids[i], lines[i] = "c" .. i, tool("read", {path = "f" .. i}) end
+    entries[31] = {id = "calls", role = "assistant", text = table.concat(lines, "\n"), tool_call_ids = ids}
+    for i = 1, 60 do entries[31 + i] = {id = "r" .. i, role = "toolResult", tool_name = "read", tool_call_id = "c" .. i, text = "ok"} end
+    entries[92] = {id = "end", role = "assistant", text = "Done."}
+    local conversation, frames = open_watched(context, entries)
+    wait_until(function() return conversation:max_scroll() > 0 end, "The older messages did not fill the View")
+    draw_for(0.2)
+    for i, frame in ipairs(frames) do
+      test.ok(math.abs(frame.bottom - frames[1].bottom) < 1, ("Frame %d moved the last message"):format(i))
+    end
+  end)
+
+  test.it("scrolls on without a jump when older messages load on the way", function(context)
+    local entries = {}
+    for i = 1, 160 do entries[i] = {id = "m" .. i, role = i % 2 == 1 and "user" or "assistant", text = "Message " .. i} end
+    local conversation, frames = open_watched(context, entries)
+    wait_until(function()
+      if conversation.scroll.to.y > 0 then conversation:scroll_by(-150) end
+      coroutine.yield(0.01)
+      return #conversation.messages == #entries
+    end, "The older messages did not load")
+    for i = 2, #frames do
+      for id, y in pairs(frames[i].places) do
+        local before = frames[i - 1].places[id]
+        test.ok(not before or y >= before - 1, ("Frame %d moved %s up by %d pixels"):format(i, id, before and before - y or 0))
+      end
+    end
+  end)
+
+  test.it("keeps a run open while older steps join it", function(context)
+    local entries = {{id = "u1", role = "user", text = ("Start\n\n"):rep(60)}}
+    local ids, lines = {}, {}
+    for i = 1, 30 do ids[i], lines[i] = "c" .. i, tool("read", {path = "f" .. i}) end
+    entries[2] = {id = "calls", role = "assistant", text = table.concat(lines, "\n"), tool_call_ids = ids}
+    for i = 1, 30 do entries[2 + i] = {id = "r" .. i, role = "toolResult", tool_name = "read", tool_call_id = "c" .. i, text = "ok"} end
+    for i = 1, 25 do entries[32 + i] = {id = "m" .. i, role = i % 2 == 1 and "assistant" or "user", text = ("Message " .. i .. "\n\n"):rep(4)} end
+    local conversation = open(context, entries)
+    local run = conversation.items[1]
+    test.equal(run.kind, "run")
+    local steps = run.count
+    conversation:toggle(run.key)
+    wait_until(function() return conversation.items[2].kind == "step" end, "The run did not open")
+    conversation:scroll_by(-math.huge)
+    wait_until(function() return #conversation.messages == #entries end, "The older messages did not load")
+    wait_until(function()
+      for i, item in ipairs(conversation.items) do
+        if item.kind == "run" then return item.count > steps and conversation.items[i + 1].kind == "step" end
+      end
+    end, "The run closed")
+  end)
+
+  test.it("goes straight to what is new when it shows again, and glides only to live messages", function(context)
+    local entries = {}
+    for i = 1, 30 do entries[i] = {id = "m" .. i, role = i % 2 == 1 and "user" or "assistant", text = "Message **" .. i .. "**"} end
+    local conversation, frames, view = open_watched(context, entries)
+    terminal.open {cwd = "C:/work/demo", focus = true, placement = "new"}
+    wait_until(function() return not conversation.session.shown() end, "The Conversation still shows")
+    draw_for(0.3)
+    for i = 31, 60 do entries[i] = {id = "m" .. i, role = i % 2 == 1 and "user" or "assistant", text = "Message **" .. i .. "**"} end
+    panes.focus(panes.pane_for_view(view))
+    wait_until(function() return #conversation.messages == 60 end, "The new messages did not load")
+    draw_for(0.3)
+    for i, frame in ipairs(frames) do
+      test.ok(math.abs(frame.left) < 1, ("Frame %d is %d pixels from the end"):format(i, frame.left))
+      test.not_ok(frame.drawn:find("**", 1, true), ("Frame %d shows Markdown source"):format(i))
+    end
+    local before = #frames
+    entries[61] = {id = "m61", role = "assistant", text = ("One more\n\n"):rep(6)}
+    wait_until(function() return #conversation.messages == 61 end, "The live message did not arrive")
+    draw_for(0.5)
+    local glided = false
+    for i = before + 1, #frames do glided = glided or frames[i].left > 1 end
+    test.ok(glided, "A live message must glide in")
+    test.ok(math.abs(frames[#frames].left) < 1, "The end does not show")
   end)
 
   -- A long talk, scrolled to its end. Each message is one line, "Message <n>", between blank space.
