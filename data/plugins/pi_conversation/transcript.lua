@@ -105,6 +105,7 @@ local LINES = {model = "Model", thinking_level = "Thinking"}
 ---  "run"        tool calls and notices in a row, with `steps`. Each step has `key`, `name`, `summary`, `failed`,
 ---               `running`, `seconds`, `arguments`, `output` and `entries`: the entries to load when Pi cut them.
 ---               A step about subagents has their IDs in `agents`. A call also has its `id`, and `batch`: the ID of the message that made it.
+---               `result` is the ID of its result: the key that its step had before the call itself loaded.
 ---  "summary"    Pi's summary of earlier turns, with `title` and `text`
 ---  "agents"     the subagents that Pi just started, with their IDs in `agents`
 ---  "line"       a change of model or thinking level, or a cache miss, with `text` and `tone`
@@ -157,7 +158,7 @@ function M.blocks(messages, root)
       if not call then
         call = step {key = id, name = tool_name(message.tool_name), summary = first_line(text), time = message.timestamp, entries = {}}
       end
-      call.output, call.running, call.failed = text, nil, failed(message) or nil
+      call.output, call.result, call.running, call.failed = text, id, nil, failed(message) or nil
       call.seconds = type(message.duration_ms) == "number" and message.duration_ms / 1000 or nil
       if message.truncated then call.entries[#call.entries + 1] = message end
       call.agents = type(message.subagents) == "table" and message.subagents or nil
@@ -344,6 +345,18 @@ function M.pace(limits, key, now)
   if type(reset) ~= "number" or reset / 1000 <= now then return nil end
   local window = (type(minutes) == "number" and minutes > 0 and minutes or key == "session" and 300 or 10080) * 60
   return math.max(0, math.min(100, (1 - (reset / 1000 - now) / window) * 100))
+end
+
+---The part of an unfinished answer that can show. A table shows its Markdown source while its last row is incomplete or
+---its header has no rule yet, so those lines wait.
+function M.live_text(text)
+  local before, last = text:match("^(.*\n)([^\n]*)$")
+  if not before then before, last = "", text end
+  if last:find("^%s*|") then text = before elseif last ~= "" then return text end
+  local above, header = text:match("^(.*\n)([^\n]*)\n$")
+  if not above then above, header = "", text end
+  if header:find("^%s*|") and not above:find("|[^\n]*\n$") then return above end
+  return text
 end
 
 ---The time of an entry in seconds, as `os.time` gives it. Nil without a valid time.

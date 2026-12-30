@@ -1509,10 +1509,12 @@ function LineWrapping.reconstruct_breaks_async(textview, default_font, width, op
 end
 
 ---Synchronously finish a pending sliced reconstruction when a caller requires
----immediate geometry (primarily deterministic headless/UI test setup).
-function LineWrapping.complete_async_reconstruction(textview)
+---immediate geometry, such as a message that is about to show. It stops at
+---`deadline`, when given, and leaves the rest to the background slices.
+function LineWrapping.complete_async_reconstruction(textview, deadline)
   if not textview then return nil end
   while textview.__async_wrap_reconstruction do
+    if deadline and system.get_time() >= deadline then return false end
     local token = textview.__async_wrap_reconstruction
     if not token.advance then return false end
     local status = token.advance()

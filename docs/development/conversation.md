@@ -20,11 +20,15 @@ The View takes a `session` table, not a Terminal View, so another owner can show
 
 ## Data
 
-The View reads through the Machine server, as the Companion does, so it also works for Pi on another Machine. While its Pane shows, it reads new `agent_transcript` entries and `agent_read` five times each second while Pi works, and once each second while Pi is idle. A hidden Conversation reads nothing. The status line's dots redraw a few times each second instead of on each frame.
+The View reads through the Machine server, as the Companion does, so it also works for Pi on another Machine. While its Pane shows, it reads new `agent_transcript` entries and `agent_read` at the same time, five times each second while Pi works, and once each second while Pi is idle. A hidden Conversation reads nothing. The status line's dots redraw a few times each second instead of on each frame.
 
-Pi cuts long entries to fit a page. The View loads the rest of a message at once, and the rest of a tool call when the user opens it. Older entries load when the top comes into view. The View anchors the first visible item, so a height change above it does not move what the user reads.
+Pi cuts long entries to fit a page. The View loads the rest of a message before it shows, and the rest of a tool call when the user opens it. A page also waits until its last screen is formatted. Both waits have a limit, so a slow link or a very long message shows late instead of never. Do not show a page earlier in parts: each part that follows moves the text.
 
-A live answer and the entry that it becomes share one text, so the selection and the parse stay.
+Older entries load when the user scrolls near the top, or when the messages do not fill the View. The View anchors the first visible item, so a height change above it does not move what the user reads, also during a scroll. A run of steps keeps its key while older steps join it, so it stays open.
+
+The View goes straight to the end when it opens, shows again or changes its size. Only live messages move it smoothly, by at most one screen.
+
+A live answer and the entry that it becomes share one text, so the selection and the parse stay. A table row of a live answer waits until it is whole, because an incomplete one turns the table back into its Markdown source.
 
 When Pi goes back in its session tree, the last entry is no longer on the branch, and the View loads the branch again. After its own `pi.rewind`, the View ignores the messages that the user left until Pi has gone back.
 

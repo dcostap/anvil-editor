@@ -3,7 +3,9 @@
 local core = require "core"
 local Buffer = require "core.buffer"
 local Editor = require "core.editor"
+local linewrapping = require "core.linewrapping"
 local live = require "core.markdown.live_render"
+local model = require "core.markdown.model"
 local style = require "core.style"
 local syntax = require "core.syntax"
 local TextView = require "core.textview"
@@ -96,6 +98,28 @@ function MessageText:measure(width)
   local height = math.max(self:get_line_height(), bottom - self:get_visual_row_y_offset(1))
   self.measured = { width = width, font = font, size = font:get_size(), height = height }
   return height
+end
+
+---True when no parse or wrap of the text still runs in the background.
+function MessageText:is_settled()
+  local semantic = model.peek(self.buffer)
+  return not (semantic and semantic.status == "pending") and not self.__async_wrap_reconstruction
+end
+
+---Goes on with a wrap that runs in the background, up to `deadline`.
+function MessageText:settle_wrap(deadline)
+  self:update_wrap_cache()
+  linewrapping.complete_async_reconstruction(self, deadline)
+end
+
+---Finishes the parse and the wrap that otherwise run in the background, up to `deadline`, so that a text about to show
+---does not first show its Markdown source. A new height goes to `on_change`.
+function MessageText:settle(deadline)
+  local semantic = model.peek(self.buffer)
+  if semantic and semantic.status == "pending" then
+    semantic:settle(math.max(1, (deadline - system.get_time()) * 1000), true)
+  end
+  self:settle_wrap(deadline)
 end
 
 ---Places the text with its first row at (`x`, `top`), wrapped to `width`. Returns its height.

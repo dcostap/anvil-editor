@@ -98,6 +98,17 @@ test.describe("Pi transcript", function()
     test.equal(transcript.detail {arguments = "{}"}, "")
   end)
 
+  test.it("holds back a table row of a live answer until it is whole", function()
+    local head, rule, row = "Found:\n\n| A | B |\n", "|---|---|\n", "| 1 | 2 |\n"
+    for _, case in ipairs {
+      {"Found:\n\n| A", "Found:\n\n"}, {head, "Found:\n\n"}, {head .. "|---|-", "Found:\n\n"},
+      {head .. rule, head .. rule}, {head .. rule .. "|", head .. rule}, {head .. rule .. row .. "| 3 |", head .. rule .. row},
+      {head .. rule .. row .. "\nDone | re", head .. rule .. row .. "\nDone | re"}, {"| A | B |\n", ""}, {"Plain", "Plain"}, {"", ""},
+    } do
+      test.equal(transcript.live_text(case[1]), case[2])
+    end
+  end)
+
   test.it("formats tokens, times and summaries as Pi does", function()
     test.same({transcript.tokens(999), transcript.tokens(1234), transcript.tokens(85000), transcript.tokens(1.5e6)},
       {"999", "1.2k", "85k", "1.5M"})
