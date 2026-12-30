@@ -193,7 +193,7 @@ return function(Conversation)
     local ghost = box == self.focused and self:ghost()
     if not ghost then return end
     local font, line = live_fonts.body(box), #box.buffer.lines
-    local x, y = box:get_line_screen_position(line, #box.buffer.lines[line])
+    local x, y = box:get_caret_screen_position(line, #box.buffer.lines[line])
     y = y + centered(font, live_fonts.body_line_height(box))
     self.kbd = self.kbd or Kbd {keys = "tab"}
     local kbd_w = self.kbd:content_width()
@@ -690,8 +690,9 @@ return function(Conversation)
     local box = self.box
     self:draw_frame(box, self.box_x, self.box_y, self.box_w, self.box_h)
     if box:get_text() == "" and not self:ghost() then
-      local font, _, y = live_fonts.body(box), box:get_line_screen_position(1, 1)
-      renderer.draw_text(font, "Message Pi", box.position.x, y + centered(font, live_fonts.body_line_height(box)),
+      -- A space in an empty box moves only the caret.
+      local font, x, y = live_fonts.body(box), box:get_caret_screen_position(1, 1)
+      renderer.draw_text(font, "Message Pi", x, y + centered(font, live_fonts.body_line_height(box)),
         style.dialog_placeholder)
     end
     box:draw()

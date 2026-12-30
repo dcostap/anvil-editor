@@ -295,6 +295,26 @@ test.describe("Pi Conversation", function()
     test.is_nil(conversation:ghost(), "Escape must dismiss the prediction")
   end)
 
+  test.it("starts the hint and the predicted prompt at the caret, also after a space in the empty box", function(context)
+    local conversation = open(context)
+    local draw_text, starts = renderer.draw_text, {}
+    renderer.draw_text = function(font, text, x, ...)
+      starts[text] = x
+      return draw_text(font, text, x, ...)
+    end
+    context.finish = function() renderer.draw_text = draw_text end
+    core.on_event("textinput", " ")
+    test.equal(conversation.box:get_text(), "")
+    local function at_caret(text)
+      local caret = conversation.box:get_caret_screen_position(1, 1)
+      test.ok(caret > conversation.box.position.x, "The space did not move the caret")
+      wait_until(function() core.redraw = true; return starts[text] == caret end, text .. " does not start at the caret")
+    end
+    at_caret("Message Pi")
+    context.pi.suggestion = "run the tests"
+    at_caret("run the tests")
+  end)
+
   test.it("chooses the model and the thinking level from a list", function(context)
     local conversation, view = open(context)
     core.on_event("textinput", "/mod")
