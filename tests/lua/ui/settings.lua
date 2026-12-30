@@ -90,6 +90,22 @@ test.describe("settings", function()
     os.remove(USERDIR .. "/user_settings.lua")
   end)
 
+  test.it("shows a value that a command changes while the page exists", function()
+    local view = settings.show_config("Generated Settings", {
+      path_prefix = "plugins.test_settings",
+      { label = "Feature", path = "feature", type = settings.type.TOGGLE, default = false }
+    })
+    local toggle = test.not_nil(find_child(view, Toggle))
+    core.root_panel:update()
+    test.equal(toggle:is_toggled(), false)
+
+    settings.set("plugins.test_settings.feature", true)
+    test.equal(toggle:is_toggled(), true)
+
+    toggle:on_click()
+    test.equal(config.plugins.test_settings.feature, false)
+  end)
+
   test.it("shows standalone config views and persists prefixed values", function()
     local applied
     local view = settings.show_config("Generated Settings", {

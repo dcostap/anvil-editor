@@ -190,6 +190,19 @@ end, {
     {keywords = {"pi", "agent", "chat", "messages", "view", "terminal", "switch"}}),
 })
 
+-- The same setting as Settings → Terminal → Open Pi in Conversation View.
+command.add_toggle("terminal:toggle_conversation_by_default", {
+  palette = true,
+  metadata = {keywords = {"open pi in conversation view", "agent", "chat", "messages", "setting"}},
+  get = function() return config.plugins.terminal.open_pi_as_conversation end,
+  set = function(enabled)
+    config.plugins.terminal.open_pi_as_conversation = enabled
+    local settings = package.loaded["plugins.settings"]
+    if settings then settings.set("plugins.terminal.open_pi_as_conversation", enabled) end
+    core.log_quiet("Conversation by default: enabled=%s", tostring(enabled))
+  end,
+})
+
 -- The commands of a box, before those of text editing with the same keys. Each applies only while it has something to do.
 local function in_box(applies)
   return function()

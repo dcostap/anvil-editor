@@ -742,6 +742,27 @@ test.describe("Pi Conversation", function()
     wait_until(function() return view.conversation_shown end, "The next Pi did not show as a Conversation")
   end)
 
+  test.it("turns the default on and off with a command, and saves it", function(context)
+    local settings = require("core.config").plugins.terminal
+    local user_settings = require "plugins.settings"
+    local path, saved_config = USERDIR .. PATHSEP .. "user_settings.lua", user_settings.config
+    user_settings.config = {}
+    context.finish = function()
+      settings.open_pi_as_conversation = false
+      user_settings.config = saved_config
+      os.remove(path)
+    end
+    local name = "terminal:toggle_conversation_by_default"
+    test.ok(command.perform(name), "The command must work without a Pi")
+    test.equal(settings.open_pi_as_conversation, true)
+    test.equal(command.get_status(name), true)
+    test.equal(dofile(path).config.plugins.terminal.open_pi_as_conversation, true)
+    test.ok(command.perform(name))
+    test.equal(settings.open_pi_as_conversation, false)
+    test.equal(command.get_status(name), false)
+    test.equal(dofile(path).config.plugins.terminal.open_pi_as_conversation, false)
+  end)
+
   test.it("shows the shell again when Pi ends", function(context)
     local _, view = open(context, talk())
     test.equal(view.agent_app, "pi")

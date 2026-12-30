@@ -2,7 +2,7 @@
 
 A Terminal View with Pi can show Pi's Conversation instead of its Terminal. `terminal:toggle_conversation` switches between the two. Pi keeps running in the Terminal Session, so its Pane, Tab, Snooze and agent tools do not change.
 
-Settings → Terminal → Open Pi in Conversation View (`config.plugins.terminal.open_pi_as_conversation`) is off by default. When on, the View switches once Pi identifies itself. A manual switch or a saved Workspace choice takes precedence. A new Pi in the same shell gets the default again.
+Settings → Terminal → Open Pi in Conversation View (`config.plugins.terminal.open_pi_as_conversation`) is off by default. `terminal:toggle_conversation_by_default` changes the same setting from the Command Palette. When on, the View switches once Pi identifies itself. A manual switch or a saved Workspace choice takes precedence. A new Pi in the same shell gets the default again.
 
 | File | Purpose |
 | --- | --- |

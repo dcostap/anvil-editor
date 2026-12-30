@@ -1224,13 +1224,22 @@ local function save_settings()
   end
 end
 
----Apply and save a config value from a command.
+-- The path and option of each toggle on a settings page. A page stays built while it is hidden.
+local toggle_options = setmetatable({}, { __mode = "k" })
+
+---Apply and save a config value from a command, and show it on the settings pages.
 ---@param path string
 ---@param value any
 function settings.set(path, value)
   set_config_value(config, path, value)
   set_config_value(settings.config, path, value)
   save_settings()
+  for toggle, shown in pairs(toggle_options) do
+    if shown.path == path then
+      local get_value = shown.option.get_value
+      if get_value then toggle.enabled = get_value(value) else toggle.enabled = value end
+    end
+  end
   core.redraw = true
 end
 
@@ -1641,6 +1650,7 @@ local function add_control(pane, option, context)
   elseif option.type == settings.type.TOGGLE then
     ---@type widget.toggle
     local toggle = Toggle(pane, option.label, option_value)
+    if path then toggle_options[toggle] = { path = path, option = option } end
     widget = toggle
     found = true
 
