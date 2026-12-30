@@ -74,6 +74,7 @@ typedef struct {
   uint32_t client_id;
   uint64_t attached_at, replay_bytes;
   uint64_t attach_count;
+  uint64_t typed_attach; /* The attachment that last carried typed input to a revived shell. */
   char id[ANVIL_TERMINAL_ID_LENGTH + 1];
   TerminalColors *colors;
   size_t scrollback_lines;
@@ -707,6 +708,12 @@ static bool request_control(TerminalSession *session) {
    same pipe, so the host gives it to the program only when the request wins. */
 static bool write_typed(TerminalSession *session, const uint8_t *data, size_t length) {
   if (session->viewer && !session->take_pending && length && !request_control(session)) return false;
+  /* The host must not add a pending Pi resume to a line that the user started. It ignores this after a decision.
+     A lost pipe can lose both records, so each attachment sends it again. */
+  if (length && session->revived && session->typed_attach != session->attach_count) {
+    if (!enqueue_record(session, ANVIL_TERMINAL_DEFER_AGENT, NULL, 0)) return false;
+    session->typed_attach = session->attach_count;
+  }
   return write_all(session, data, length);
 }
 

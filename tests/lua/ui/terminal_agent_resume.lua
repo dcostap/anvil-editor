@@ -627,6 +627,31 @@ test.describe("Terminal agent resume", function()
     test.equal(without_extension(launches(dir)[2])[2]:match("[^/\\]+$"), session_file_name(dir))
   end)
 
+  recovery_case("does not add a pending resume to a line the user started", "pi typed line", function(exe, dir, open)
+    local state = finish(start_pi(exe, dir, open()))
+    local saved = record(state.session_id).recovery_agent
+    -- A folder in place of the conversation keeps the ownership check pending.
+    local file = dir .. "/" .. session_file_name(dir)
+    test.ok(os.rename(file, file .. ".held")); test.ok(system.mkdir(file))
+    local view = ready(open(state))
+    -- The prompt can wrap anywhere in the line.
+    local function shown() return (screen_text(view):gsub("%s*\n", "")) end
+    test.ok(wait_for(view, function()
+      return record(state.session_id).resume_claimed and not view.agent_resume_command
+    end, 30))
+    test.ok(view:on_text_input("echo TYPED_"))
+    test.ok(wait_for(view, function() return shown():find("echo TYPED_", 1, true) end, 30))
+    test.ok(test.remove_tree(file)); test.ok(os.rename(file .. ".held", file))
+    test.ok(wait_for(view, function() return not view.agent_resume_session end, 60), "the resume never settled")
+    test.equal(record(state.session_id).recovery_agent, saved, "typing discarded the saved conversation")
+    test.ok(view:on_text_input("LINE"))
+    test.ok(view:on_key_pressed("return"))
+    test.ok(wait_for(view, function() return select(2, shown():gsub("TYPED_LINE", "")) == 2 end, 30),
+      "the typed line did not run alone: " .. screen_text(view))
+    test.not_ok(shown():find("Start-Process", 1, true), screen_text(view))
+    test.equal(#launches(dir), 1)
+  end)
+
   recovery_case("rechecks an undelivered resume after transport reconnect", "pi transport", function(exe, dir, open)
     local state = finish(start_pi(exe, dir, open()))
     local restored = open(state)
