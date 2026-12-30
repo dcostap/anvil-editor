@@ -1061,7 +1061,7 @@ function SidebarView:rebuild_rows()
       end
       local git = row.project.panes and row.project.panes.git
       row.branch = git and agent and agent.app == "pi" and git.sessions[session] or nil
-      -- The row shows the branch, so the title does not repeat its worktree.
+      -- The row shows the place, so the title does not repeat its worktree.
       if row.branch then row.tab.name = row.tab.name:gsub("^wt:%S+%s+", "") end
       local snooze = self.snoozes[session]
       row.attention = self:attention(row.tab, session)
@@ -1097,7 +1097,7 @@ function SidebarView:rebuild_rows()
   local tables = {}
   for _, project in ipairs(projects) do
     local git = project.panes and project.panes.git
-    if git and project.state ~= "dormant" and not project.scratch then
+    if git and git.root and project.state ~= "dormant" and not project.scratch then
       local _, collapsed = project_fold(project)
       local entry = {git = git, name_w = font_variant("bold"):get_width(look.name(project)), folded = collapsed or searching,
         fold_key = "branches:" .. project.path}
@@ -2761,7 +2761,7 @@ end
 -- A Tab's name wraps onto at most this many lines.
 local NAME_LINES = 2
 
--- A Pi's branch takes at most this part of its Tab's first line.
+-- The branch or repository of a Pi takes at most this part of its Tab's first line.
 local BRANCH_WIDTH = 0.42
 
 -- The parts of a Tab's first line: its Snooze's note at the right edge, the width that the note, the attention dot and

@@ -159,9 +159,17 @@ function sidebar_git.draw(line, top, cy, bottom, dx, hovered)
   if line.age then draw_text(font, line.age, line.right - line.age_w + dx, cy, style.dim) end
 end
 
----The branch of a Pi, shortened to `width`, and the width that it takes with its icon.
-function sidebar_git.tag(branch, width)
-  local label = fit_branch(branch, width - icon_step())
+---The label of a Pi's `place`, shortened to `width`, and the width that it takes with its icon. In another repository
+---the branch goes first, because it would look like a branch of the Project.
+function sidebar_git.tag(place, width)
+  width = width - icon_step()
+  local label
+  if place.repo then
+    label = place.branch and place.repo .. "/" .. place.branch or place.repo
+    if style.font:get_width(label) > width + 0.5 then label = tab.fit(style.font, place.repo, width) end
+  else
+    label = fit_branch(place.branch, width)
+  end
   return label, icon_step() + style.font:get_width(label)
 end
 

@@ -3270,7 +3270,7 @@ test.describe("Sidebar Git information", function()
         panes={active=1,visible=1,
           {id="pane-1",group=1,name="init.lua"},
           {id="pane-2",group=2,name=pi.title,terminal={session="a",state="running",busy=false}},
-          git={root={branch="master",added=276,removed=5,time=now-16*HOUR},sessions={a="side"},branches={
+          git={root={branch="master",added=276,removed=5,time=now-16*HOUR},sessions={a={branch="side"}},branches={
             {branch="side",ahead=2,time=now-2*DAY},
             {branch="fix/ledger-totals",ahead=0,added=670,removed=1,time=now-9*DAY},
             {branch="icons",ahead=0,files=3,time=now-3*DAY},
@@ -3367,6 +3367,23 @@ test.describe("Sidebar Git information", function()
     for _, item in ipairs(texts) do if item.text == "side" then branch = item end end
     test.ok(branch.x > title.right and branch.y == title.y, "The Pi's branch is not at the end of its title line")
     test.equal(branch.right, one(texts, "16h").right)
+  end)
+
+  test.it("names the repository of a Pi that works outside a Project without one", function()
+    local function texts(width, place)
+      local data = model()
+      data[1].panes.git = {branches={},sessions={a=place}}
+      local view = SidebarView(function() end)
+      view:set_size(width, 900)
+      view:set_model(data, 1)
+      test.equal(count(view, "git"), 0)
+      return drawn_texts(view, width, 900)
+    end
+    local drawn = texts(460, {repo="other-tool"})
+    test.equal(one(drawn, "other-tool").y, one(drawn, "\u{03C0} - Fix export").y)
+    one(texts(460, {repo="other-tool",branch="topic"}), "other-tool/topic")
+    -- The branch alone would look like a branch of the Project, so the repository stays.
+    one(texts(300, {repo="other-tool",branch="a-long-topic-name"}), "other-tool")
   end)
 
   test.it("keeps only the Project's branch when the Project is collapsed or searched", function()

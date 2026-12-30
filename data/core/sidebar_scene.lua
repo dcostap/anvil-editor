@@ -97,7 +97,7 @@ function Scene.model()
     {branch = "icons", files = 3, time = now - 12 * DAY},
     {branch = "perf/markdown-layout", ahead = 2, time = now - 63 * DAY, old = true},
     {branch = "experiment/lean-simulation", ahead = 1, time = now - 80 * DAY, old = true},
-  }, sessions = {a = "fix/pi-revival-reattach"}}
+  }, sessions = {a = {branch = "fix/pi-revival-reattach"}}}
   model[#model].panes.git = {root = {branch = "main", time = now - 56 * DAY}, branches = {}, sessions = {}}
   return model
 end

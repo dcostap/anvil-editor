@@ -44,7 +44,7 @@ local function watch_git()
         pane_report.publish(false)
       end)
       while busy do coroutine.yield(0.5) end
-      coroutine.yield(git and 8 or 45)
+      coroutine.yield((git or next(sessions)) and 8 or 45)
     end
     git, watching = nil, nil
   end)

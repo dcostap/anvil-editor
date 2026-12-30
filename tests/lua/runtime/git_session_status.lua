@@ -109,7 +109,28 @@ test.describe("Project Sidebar Git status", function()
     local tree = context.tree("side folder", "-b", "side")
     local result = test.not_nil(load(context.repo, {one = tree .. PATHSEP .. "src", two = context.repo, three = tree,
       four = USERDIR}))
-    test.same(result.sessions, {one = "side", three = "side"})
+    test.same(result.sessions, {one = {branch = "side"}, three = {branch = "side"}})
+  end)
+
+  test.it("names the repository of a Pi that works outside the Project's repository", function(context)
+    local plain, other = context.root .. PATHSEP .. "plain", context.root .. PATHSEP .. "other"
+    test.ok(common.mkdirp(plain))
+    test.ok(common.mkdirp(other .. PATHSEP .. "src"))
+    git(other, "init", "-b", "main")
+    write(other .. PATHSEP .. "a.txt", "a\n")
+    git(other, "add", ".")
+    git(other, "commit", "-m", "First")
+    git(other, "worktree", "add", context.root .. PATHSEP .. "linked", "-b", "topic")
+    local sessions = {main = other .. PATHSEP .. "src", linked = context.root .. PATHSEP .. "linked", here = plain}
+    local expected = {main = {repo = "other"}, linked = {repo = "other", branch = "topic"}}
+    -- The Project's folder has no repository, so the result has no checkout.
+    local result = test.not_nil(load(plain, sessions))
+    test.is_nil(result.root)
+    test.same(result.sessions, expected)
+    result = test.not_nil(load(context.repo, sessions))
+    test.equal(result.root.branch, "main")
+    test.same(result.sessions, expected)
+    test.is_nil((load(plain, {here = plain})))
   end)
 
   test.it("reads a repository without a commit and refuses a folder without one", function(context)

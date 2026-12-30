@@ -1,5 +1,5 @@
 -- The Git information of a Project in the Project Sidebar: the checkout of its folder, the worktrees with work that
--- the main branch does not have, and the worktree of each Pi.
+-- the main branch does not have, and the place of each Pi that works elsewhere.
 local core = require "core"
 local common = require "core.common"
 local worker_pool = require "core.worker_pool"
@@ -111,32 +111,64 @@ local function read_times(folder, trees, state, done)
   end)
 end
 
+-- The worktree of `trees` that contains `path`.
+local function checkout(trees, path)
+  local best
+  for _, tree in ipairs(trees) do
+    if (not best or #tree.path > #best.path) and
+        (common.path_equals(path, tree.path) or common.path_belongs_to(path, tree.path)) then best = tree end
+  end
+  return best
+end
+
+local function folder_name(path) return path:match("[^/\\]+$") or path end
+
+local function list_worktrees(folder, done)
+  git(folder, {"-c", "core.quotepath=false", "worktree", "list", "--porcelain"}, function(text, err)
+    done(unmerged.parse_worktrees(text or ""), err)
+  end)
+end
+
+-- Names the repository of each Pi in `sessions` that works outside the Project's repository, and its branch when
+-- that is not the main branch. A Pi outside every repository gets no name.
+local function read_places(sessions, places, done)
+  local paths, seen = {}, {}
+  for _, path in pairs(sessions) do
+    if not seen[path] then seen[path], paths[#paths + 1] = true, path end
+  end
+  each(paths, function(path, next_path)
+    list_worktrees(path, function(trees)
+      local tree = checkout(trees, path)
+      if tree then
+        local branch = tree.branch or tree ~= trees[1] and folder_name(tree.path) or nil
+        if branch == "main" or branch == "master" then branch = nil end
+        local place = {repo = label(folder_name(trees[1].path)), branch = branch and label(branch)}
+        for id, other in pairs(sessions) do if other == path then places[id] = place end end
+      end
+      next_path()
+    end)
+  end, done)
+end
+
 ---Reads the repository of the Project `folder`. `sessions` has the directory of each Pi, by its Terminal Session ID.
 ---`done` gets the `root` checkout, the `branches` of the other worktrees with work, newest first and `old` ones last,
----and in `sessions` the branch of each Pi in another worktree. Without a repository it gets nil.
+---and in `sessions` the `branch` of each Pi in another worktree, or the `repo` of a Pi in another repository.
+---Without a repository there is no `root`, and without anything to show `done` gets nil.
 function M.load(folder, sessions, done)
   local state = states[folder] or {ahead = {}, times = {}, changes = {}, checked = -math.huge}
   states[folder] = state
-  git(folder, {"-c", "core.quotepath=false", "worktree", "list", "--porcelain"}, function(text, err)
-    local trees = unmerged.parse_worktrees(text or "")
-    local function checkout(path)
-      local best
-      for _, tree in ipairs(trees) do
-        if (not best or #tree.path > #best.path) and
-            (common.path_equals(path, tree.path) or common.path_belongs_to(path, tree.path)) then best = tree end
-      end
-      return best
-    end
-    local root = checkout(folder)
-    if not root then return done(nil, err and err.message or "Project checkout not found") end
+  list_worktrees(folder, function(trees, err)
+    local root = checkout(trees, folder)
     -- The Project's name already tells its folder. Another detached worktree has only the folder's name.
     for _, tree in ipairs(trees) do
-      tree.name = label(tree.branch or tree == root and tree.head:sub(1, 8) or tree.path:match("[^/\\]+$") or tree.path)
+      tree.name = label(tree.branch or tree == root and tree.head:sub(1, 8) or folder_name(tree.path))
     end
-    local result, open = {branches = {}, sessions = {}}, {[root] = true}
+    local result, open, elsewhere = {branches = {}, sessions = {}}, {}, {}
+    if root then open[root] = true end
     for id, path in pairs(sessions) do
-      local tree = checkout(path)
-      if tree and tree ~= root then result.sessions[id], open[tree] = tree.name, true end
+      local tree = checkout(trees, path)
+      if tree and tree ~= root then result.sessions[id], open[tree] = {branch = tree.name}, true
+      elseif not tree and not common.path_equals(path, folder) then elsewhere[id] = path end
     end
     local now = system.get_time()
     local all = now - state.checked >= M.IDLE_INTERVAL and (not core.window or system.app_has_focus(core.window))
@@ -164,21 +196,26 @@ function M.load(folder, sessions, done)
       end)
       done(result)
     end
-    git(folder, {"for-each-ref", "--format=%(objectname)", "refs/heads/main", "refs/heads/master"}, function(refs)
-      read_ahead(folder, refs and refs:match("%x+") or root.head, trees, state, function()
-        read_times(folder, trees, state, function()
-          local known = {}
-          each(trees, function(tree, next_tree)
-            local old = state.changes[tree.path]
-            known[tree.path] = old
-            if old and old.head == tree.head and not open[tree] and not all then return next_tree() end
-            read_changes(tree, function(changes)
-              changes.head, known[tree.path] = tree.head, changes
-              next_tree()
+    read_places(elsewhere, result.sessions, function()
+      if not root then
+        return done(next(result.sessions) and result or nil, err and err.message or "Project checkout not found")
+      end
+      git(folder, {"for-each-ref", "--format=%(objectname)", "refs/heads/main", "refs/heads/master"}, function(refs)
+        read_ahead(folder, refs and refs:match("%x+") or root.head, trees, state, function()
+          read_times(folder, trees, state, function()
+            local known = {}
+            each(trees, function(tree, next_tree)
+              local old = state.changes[tree.path]
+              known[tree.path] = old
+              if old and old.head == tree.head and not open[tree] and not all then return next_tree() end
+              read_changes(tree, function(changes)
+                changes.head, known[tree.path] = tree.head, changes
+                next_tree()
+              end)
+            end, function()
+              state.changes = known
+              finish()
             end)
-          end, function()
-            state.changes = known
-            finish()
           end)
         end)
       end)
