@@ -1076,6 +1076,10 @@ function SidebarView:rebuild_rows()
       if self.failed_prompts[session] then row.agent = {failure = "Prompt not sent"} end
       -- A Terminal that waits for revival keeps its Snooze, so its row shows the Snooze too.
       if snooze and snooze > now then row.snooze = snooze end
+      -- An agent that only waits says nothing on a second line. A read result is the same as an idle agent.
+      local shown = row.agent
+      row.quiet = shown and (shown.state == "idle" or shown.state == "done") and not (shown.command or shown.failure
+        or shown.step or row.attention == "done" or row.attention == "error") or nil
       local span = self.snooze_spans[session]
       if span and span.to <= now then row.woke = span end
     end
@@ -1083,7 +1087,7 @@ function SidebarView:rebuild_rows()
   end
   local function tab_height(row)
     row.lines = #self:name_lines(row, self.width, now)
-    return (row.agent and m.agent or m.terminal) + (row.lines - 1) * m.line
+    return (row.agent and not row.quiet and m.agent or m.terminal) + (row.lines - 1) * m.line
   end
   local function add_tab(row, agent)
     mark(row, agent)
@@ -2769,27 +2773,48 @@ end
 -- A Tab's name wraps onto at most this many lines.
 local NAME_LINES = 2
 
--- The branch or repository of a Pi takes at most this part of its Tab's first line.
-local BRANCH_WIDTH = 0.42
+-- The branch or repository of a Pi, and the Agent Name, take at most these parts of a Tab's first line.
+local BRANCH_WIDTH, HANDLE_WIDTH = 0.42, 0.3
+
+-- The end of an agent's first line, in `width`: the Pi's branch, and for an agent without a second line its Agent Name
+-- and the time since it waits. Each part has its `x` from the end's left edge. Nil when there is nothing to show.
+local function line_end(row, width, now, noted)
+  local age = row.quiet and not noted and tab.age_text(row.agent.since, now) or nil
+  local handle = row.quiet and row.handle or nil
+  if not (row.branch or age or handle) then return nil end
+  local tail = row.tail
+  if tail and tail.width == width and tail.age == age then return tail end
+  tail = {width = width, age = age}
+  local x, gap = 10 * SCALE, 8 * SCALE
+  -- Most ages take the same width, so the branches before them end at one edge.
+  local age_w = age and math.max(style.font:get_width(age), style.font:get_width("00h")) or 0
+  local room = width - (age and age_w + gap or 0)
+  if handle then
+    local font = font_variant("small")
+    tail.handle = tab.fit(font, handle, room * HANDLE_WIDTH)
+    tail.handle_w = font:get_width(tail.handle)
+    room = room - tail.handle_w - gap
+  end
+  if row.branch then
+    local w
+    tail.branch, w = sidebar_git.tag(row.branch, room * BRANCH_WIDTH)
+    tail.branch_x, x = x, x + w + gap
+  end
+  if handle then tail.handle_x, x = x, x + tail.handle_w + gap end
+  if age then tail.age_x, x = x + age_w - style.font:get_width(age), x + age_w + gap end
+  tail.w = x - gap
+  row.tail = tail
+  return tail
+end
 
 -- The parts of a Tab's first line: its Snooze's note at the right edge, the width that the note, the attention dot and
--- the Pi's branch leave for the Tab's content, the name's font, and the branch's label and width.
+-- the line's end leave for the Tab's content, the name's font, and the line's end.
 function SidebarView:tab_line(row, width, now)
   local note = row.snooze and snooze_text(row.snooze, now) or row.woke and woke_text(row.woke, now)
   if note then width = width - snooze_note_width(note) - 6 * SCALE end
   if row.attention then width = width - ATTENTION_DOT * SCALE * 2 - 6 * SCALE end
-  local branch, branch_w
-  if row.branch then
-    local tag = row.branch_tag
-    if not tag or tag.width ~= width then
-      tag = {width = width}
-      tag.label, tag.w = sidebar_git.tag(row.branch, width * BRANCH_WIDTH)
-      row.branch_tag = tag
-    end
-    branch, branch_w = tag.label, tag.w
-    width = width - branch_w - 10 * SCALE
-  end
-  return note, width, row.attention and font_variant("bold") or style.font, branch, branch_w
+  local tail = line_end(row, width, now, note ~= nil)
+  return note, width - (tail and tail.w or 0), row.attention and font_variant("bold") or style.font, tail
 end
 
 -- The lines of a Tab's name in a Sidebar `width` wide, and true when the last line cuts the name.
@@ -3184,14 +3209,24 @@ function SidebarView:draw_tab(row, x, y, width, now)
   local shimmer = tab.working(row.tab.terminal or {}, row.agent) and self:shimmer_phase() or nil
   -- A Terminal that needs the user has a dot at the right edge of its name's line and a bold name.
   local right = x + width
-  local note, content_width, name_font, branch, branch_w = self:tab_line(row, width, now)
-  local content_right = x + content_width + (branch and branch_w + 10 * SCALE or 0)
+  local note, content_width, name_font, tail = self:tab_line(row, width, now)
+  local tail_x = x + content_width
+  local content_right = tail_x + (tail and tail.w or 0)
   if note then draw_snooze(note, right, y + m.terminal / 2) end
   if row.attention then
     local radius = ATTENTION_DOT * SCALE
     dot(content_right + 6 * SCALE + radius, y + m.terminal / 2, radius, tab.attention_color(row.attention))
   end
-  if branch then sidebar_git.draw_tag(branch, content_right - branch_w, y + m.terminal / 2) end
+  if tail then
+    if tail.branch then sidebar_git.draw_tag(tail.branch, tail_x + tail.branch_x, y + m.terminal / 2) end
+    if tail.handle then
+      local font = font_variant("small")
+      text(tail.handle, tail_x + tail.handle_x, y + math.floor((m.terminal - font:get_height()) / 2), style.accent, font)
+    end
+    if tail.age then
+      text(tail.age, tail_x + tail.age_x, y + math.floor((m.terminal - style.font:get_height()) / 2), style.dim)
+    end
+  end
   -- A Snooze's note replaces the Terminal's age.
   local spinning, name_x = tab.draw(row.tab, x, y, content_width, m.terminal, {name_color = style.text, now = now,
     clock = self.clock, name_font = name_font, note = not note, dir = true, number_font = font_variant("number"), number_gutter = m.number_gutter, shimmer = not row.agent and shimmer or nil,
@@ -3199,6 +3234,7 @@ function SidebarView:draw_tab(row, x, y, width, now)
   if spinning then self.spinning = true end
   local unread = row.attention == "done" or row.attention == "error"
   local step_y = y + m.terminal - 6 * SCALE + ((row.lines or 1) - 1) * m.line
+  if row.quiet then return end
   if row.handle and right - name_x > 72 * SCALE then
     local font = font_variant("small")
     local handle = tab.fit(font, row.handle, (right - name_x) * 0.53)

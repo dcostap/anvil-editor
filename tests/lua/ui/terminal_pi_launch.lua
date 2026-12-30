@@ -115,7 +115,7 @@ test.describe("Pi launch", function()
     test.equal(tab.agent_line(row.agent, os.time()), "Idle")
     test.equal(row.tab.name, PI_TITLE)
     test.equal(row.tab.terminal.model, "Claude Test")
-    test.equal(row.h, height)
+    test.ok(row.h < height, "a Pi that waits for its first prompt keeps the status line")
     test.equal(#session.writes, 1)
   end)
 

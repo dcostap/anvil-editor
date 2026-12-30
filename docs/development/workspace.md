@@ -66,7 +66,9 @@ Only colored text is work that waits. Branch names, icons and ages are grey. The
 
 `core.sidebar_git` lays out all tables with one rule, so the Projects look alike. In a narrow Sidebar they first drop the icons of the lower branches, then the ages, and then move below the Project names. `plugins.git.session_status` reads the data with the Git workers outside drawing, one command at a time. The Project's checkout and the worktrees of its Pis refresh about every 8 seconds and when a Pi starts or moves, the other worktrees at most once a minute while Anvil has focus, or when their commit changes. `core.pane_report` drops these optional details first if the report would overflow. Run `runtime/git_session_status.lua`, `ui/pane_report.lua` and `ui/sidebar_view.lua` after changes. Check the `project-sidebar` and `project-sidebar-wide` render scenarios after visual changes.
 
-A Pi that has exchanged an agent message shows its Agent Name as `@name` on the status line. Reading an agent or inspecting the Workspace is not a message. The name is independent of the Pi footer's tool-use indicator.
+An agent that only waits has one line, with the time since its last turn at the end. The second line shows only when it says something: the current step, a question, an error, an Unread Result, or that the agent is unloaded.
+
+A Pi that has exchanged an agent message shows its Agent Name as `@name` on the status line, or before the time when the row has one line. Reading an agent or inspecting the Workspace is not a message. The name is independent of the Pi footer's tool-use indicator.
 
 When a Pane closes, its Project reports the local Terminal Sessions it kept for Reopen Closed Pane. The Sidebar skips their old scan records, including records for Terminals from the Pane's history. A detached Terminal without a Close marker stays in the list.
 

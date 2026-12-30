@@ -1136,11 +1136,16 @@ test.describe("Sidebar agent status", function()
     local data = model({agent_state="idle",agent_app="pi",agent_since=now})
     view:set_model(data, 1)
     test.is_nil(find(drawn(view), name))
-    data = model({agent_state="idle",agent_app="pi",agent_since=now,agent_messaged=true})
+    data = model({agent_state="working",agent_app="pi",agent_since=now,agent_messaged=true})
     view:set_model(data, 1)
     local texts = drawn(view, 440, 800)
-    local tag = test.not_nil(find(texts, name))
-    test.ok(find(texts, "Idle").right <= tag.x)
+    test.ok(find(texts, "Working").right <= test.not_nil(find(texts, name)).x)
+    -- A waiting Pi has one line, so the name is on it.
+    data = model({agent_state="idle",agent_app="pi",agent_since=now-300,agent_messaged=true})
+    view:set_model(data, 1)
+    texts = drawn(view, 440, 800)
+    local tag, title = test.not_nil(find(texts, name)), find(texts, "\u{03C0} - GLP4")
+    test.ok(title.right <= tag.x and tag.right <= find(texts, "5m").x)
     for _, item in ipairs(drawn(view, 220, 800)) do test.ok(item.right <= 220, item.text) end
   end)
 
@@ -1163,7 +1168,7 @@ test.describe("Sidebar agent status", function()
     local medium = "\u{03C0} - Pending software tasks report for Dario"
     local long = "\u{03C0} - Viabilidad de la eliminaci\u{00F3}n de R imputada en el informe mensual de todas las sucursales"
     local function session(id, title)
-      return {id=id,title=title,cwd="C:/P",state="running",busy=0,activity=now,agent_state="done",agent_since=now}
+      return {id=id,title=title,cwd="C:/P",state="running",busy=0,activity=now,agent_state="working",agent_since=now}
     end
     local view = SidebarView(function() end)
     view:set_size(300, 800)
@@ -1188,10 +1193,10 @@ test.describe("Sidebar agent status", function()
     test.equal(first.text .. " " .. second.text, medium)
     test.equal(second.x, first.x, "The second line does not start below the first")
     test.ok(second.y > first.y and status.y > second.y, "The lines do not stack: " .. joined(texts))
-    test.equal(status.text, "Done")
+    test.equal(status.text, "Working")
     first, second, status = lines_after("\u{03C0} - Viabilidad")
     test.ok(second.text:find("\u{2026}$"), "The second line is not shortened: " .. second.text)
-    test.equal(status.text, "Done", "The name draws more than two lines")
+    test.equal(status.text, "Working", "The name draws more than two lines")
     test.ok(first.right <= 300 and second.right <= 300, "The name runs past the Sidebar's edge")
   end)
 
@@ -1238,16 +1243,39 @@ test.describe("Sidebar agent status", function()
     test.is_nil(find(texts, "Done"), "The last agent status still shows")
   end)
 
+  test.it("says nothing about an agent that only waits, except since when", function()
+    local view = SidebarView(function() end)
+    local function shown(agent, active)
+      view:set_model(model(agent, active or 1), 1)
+      local texts = drawn(view)
+      local index = row_index(view, function(row) return row.tab and row.tab.terminal end)
+      return texts, view.rows[index].h, find(texts, "\u{03C0} - GLP4")
+    end
+    local _, tall = shown({agent_state="working",agent_since=now})
+    for _, state in ipairs {"idle", "done"} do
+      -- The active Tab is read.
+      local texts, height, title = shown({agent_state=state,agent_since=now-2*60*60}, 2)
+      test.ok(height < tall, "A waiting agent keeps the second line")
+      test.is_nil(find(texts, state == "idle" and "Idle" or "Done"))
+      local age = test.not_nil(find(texts, "2h"), joined(texts))
+      test.ok(age.y == title.y and age.x > title.right, "The age is not on the title's line")
+    end
+    for _, agent in ipairs {{agent_state="error",agent_message="No connection"}, {agent_state="blocked"},
+      {agent_state="idle",agent_step="Waiting for subagents"}} do
+      agent.agent_since = now - 60
+      local _, height = shown(agent, 2)
+      test.equal(height, tall, "An agent with something to say has no second line")
+    end
+  end)
+
   test.it("marks an agent's result until its Tab was active", function()
     local view = SidebarView(function() end)
     local result = {agent_state="done",agent_message="GLP4",agent_since=now-120}
     view:set_model(model(result, 1), 1)
-    local unseen = test.not_nil(find(drawn(view), "Done"), "The result is missing")
+    test.not_nil(find(drawn(view), "Done"), "The result is missing")
     view:set_model(model(result, 2), 1)
     view:set_model(model(result, 1), 1)
-    local seen = test.not_nil(find(drawn(view), "Done"), "The seen result is missing")
-    test.ok(unseen.color ~= seen.color, "The result looks the same before and after its Tab was active")
-    test.same(seen.color, style.dim)
+    test.is_nil(find(drawn(view), "Done"), "The result still shows after its Tab was active")
   end)
 
   test.it("counts agents that need an answer in an unloaded Project's hint", function()
@@ -2371,7 +2399,7 @@ test.describe("Sidebar motion", function()
       test.ok(count > 1, "A working agent's step does not shimmer")
       test.ok(delay and delay <= 1 / 30, "A working agent does not ask for the next frame")
       -- An agent waiting at its prompt keeps its shell busy, but it does not work.
-      count, delay = watch(sidebar("idle"), "Idle")
+      count, delay = watch(sidebar("idle"), "PowerShell")
       test.equal(count, 1, "An agent at its prompt shimmers")
       test.is_nil(delay, "An agent at its prompt keeps the Sidebar drawing")
     end)
@@ -3366,7 +3394,9 @@ test.describe("Sidebar Git information", function()
     local title, branch = one(texts, "\u{03C0} - Fix export"), nil
     for _, item in ipairs(texts) do if item.text == "side" then branch = item end end
     test.ok(branch.x > title.right and branch.y == title.y, "The Pi's branch is not at the end of its title line")
-    test.equal(branch.right, one(texts, "16h").right)
+    local age = one(texts, "now")
+    test.ok(branch.right < age.x and age.y == title.y, "The time does not end the line")
+    test.equal(age.right, one(texts, "16h").right)
   end)
 
   test.it("names the repository of a Pi that works outside a Project without one", function()
@@ -3383,7 +3413,7 @@ test.describe("Sidebar Git information", function()
     test.equal(one(drawn, "other-tool").y, one(drawn, "\u{03C0} - Fix export").y)
     one(texts(460, {repo="other-tool",branch="topic"}), "other-tool/topic")
     -- The branch alone would look like a branch of the Project, so the repository stays.
-    one(texts(300, {repo="other-tool",branch="a-long-topic-name"}), "other-tool")
+    one(texts(350, {repo="other-tool",branch="a-long-topic-name"}), "other-tool")
   end)
 
   test.it("leaves the folder out of a Pi's title when the Sidebar shows it elsewhere", function()
