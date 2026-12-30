@@ -9,7 +9,7 @@ local FocusFeedback = require "core.focus_feedback"
 local look = require "core.project_look"
 local sidebar_git = require "core.sidebar_git"
 local command = require "core.command"
-local wakeup = require "core.wakeup"
+local sidebar_tags = require "core.sidebar_tags"
 local context_menu = require "core.context_menu"
 local icons = context_menu.icons
 
@@ -102,8 +102,8 @@ local GROUPS_ROWS = 16
 ---@param snoozes table<string, number>? The Snooze time of each Terminal Session, by its ID.
 ---@param snooze_spans table<string, {from: number, to: number}>? The start and end of each Terminal Session's last
 ---Snooze, by its ID, until the Terminal gets new work after it.
----@param failed_prompts table<string, table>? The Tab Group prompt that each Terminal Session did not get, by its ID.
-function SidebarView:new(action, collapsed, seen, snoozes, snooze_spans, failed_prompts)
+---@param tags table? The state of `core.sidebar_tags`. Every surface shares the table.
+function SidebarView:new(action, collapsed, seen, snoozes, snooze_spans, tags)
   self.action, self.rows, self.scroll, self.bottom_scroll = action, {}, 0, 0
   self.collapsed = collapsed or {}
   -- When the user last looked at each Terminal Session, by its ID. Every surface shares it.
@@ -111,7 +111,7 @@ function SidebarView:new(action, collapsed, seen, snoozes, snooze_spans, failed_
   -- Every surface shares the Snoozes too.
   self.snoozes = snoozes or {}
   self.snooze_spans = snooze_spans or {}
-  self.failed_prompts = failed_prompts or {}
+  self.tags = tags or sidebar_tags.valid()
   self.width, self.view_h = 240, 600
   self.main_h, self.bottom_h = 0, 0
   -- The search field's text, caret and selection. `query` is its text.
@@ -138,6 +138,44 @@ end
 
 local function row_key(row)
   return row and row.id_key
+end
+
+-- The radius of a Terminal Tab's attention dot and of a tag's circle, and the space between tags, before scaling.
+local ATTENTION_DOT, TAG_RADIUS, TAG_GAP = 3, 4.5, 3
+
+local function dot(x, cy, radius, color)
+  renderer.draw_rounded_rect(x - radius, cy - radius, radius * 2, radius * 2, radius, color)
+end
+
+-- An outline `stroke` wide along a rounded rectangle's edge. One polygon with a seam draws it, so it needs no fill
+-- below it and shows on a transparent surface too.
+local function ring(x, y, w, h, radius, stroke, color)
+  local r = math.min(radius, w / 2, h / 2)
+  local ix, iy, iw, ih = x + stroke, y + stroke, w - 2 * stroke, h - 2 * stroke
+  local ir = math.max(0, r - stroke)
+  renderer.draw_poly({
+    {x, y + r, x, y, x + r, y},
+    {x + w - r, y, x + w, y, x + w, y + r},
+    {x + w, y + h - r, x + w, y + h, x + w - r, y + h},
+    {x + r, y + h, x, y + h, x, y + h - r},
+    {x, y + r},
+    {ix, iy + ir},
+    {ix, iy + ih - ir, ix, iy + ih, ix + ir, iy + ih},
+    {ix + iw - ir, iy + ih, ix + iw, iy + ih, ix + iw, iy + ih - ir},
+    {ix + iw, iy + ir, ix + iw, iy, ix + iw - ir, iy},
+    {ix + ir, iy, ix, iy, ix, iy + ir},
+  }, color)
+end
+
+-- A tag's circle. It is hollow, because the filled dots tell what needs the user.
+local function tag_circle(x, cy, color)
+  local radius = TAG_RADIUS * SCALE
+  ring(x - radius, cy - radius, 2 * radius, 2 * radius, radius, math.max(1, 2 * SCALE), style.tag_colors[color])
+end
+
+-- The width of a row's tag circles at the end of its first line.
+local function tags_width(row)
+  return row.tags and (#row.tags * (2 * TAG_RADIUS + TAG_GAP) + 5) * SCALE or 0
 end
 
 -- Sizes in pixels at the current font and scale.
@@ -184,8 +222,8 @@ function SidebarView:metrics()
   m.number_gutter = m.tab_left - 3 * SCALE
   -- The space between a Pane Group and the other rows of its Project. A line divides it.
   m.group_gap = 11 * SCALE
-  -- The space above and below a Tab Group. A Tab dropped there does not join the group.
-  m.tab_group_gap = 7 * SCALE
+  -- The space between a Project's branches and its other rows.
+  m.branches_gap = 7 * SCALE
   self.metrics_cache = m
   return m
 end
@@ -218,7 +256,7 @@ function SidebarView:reset_cursor_to_selection()
   self:reveal_cursor()
 end
 
--- `inactive` tells that only the Window lost focus. The Sidebar keeps the keyboard, so its cursor, search and hours
+-- `inactive` tells that only the Window lost focus. The Sidebar keeps the keyboard, so its cursor, search and entry
 -- field stay until the Window is active again.
 function SidebarView:on_focus(focused, refresh_pending, inactive)
   local resumed = focused and self.inactive
@@ -231,8 +269,8 @@ function SidebarView:on_focus(focused, refresh_pending, inactive)
   self.peek_wanted, self.peek_sent, self.manual_peek = nil, nil, nil
   -- A hidden Sidebar can still hold the previous Pane report when it gets the keyboard.
   self.focus_pending = focused and refresh_pending or nil
-  -- The hours field asks for the keyboard and waits for it. It closes when the Sidebar loses the keyboard.
-  if not focused then self.hours = nil end
+  -- The entry field asks for the keyboard and waits for it. It closes when the Sidebar loses the keyboard.
+  if not focused then self.entry = nil end
   self.focus_feedback:update(focused and self or nil)
   self.input:set_text("")
   self.query, self.cursor = "", nil
@@ -251,24 +289,23 @@ end
 function SidebarView:on_text_input(text)
   if not self.focused then return end
   self.unload_ask = nil
-  if self.hours then
-    -- The hours field takes whole hours only.
-    self.hours.input:insert((text:gsub("%D", "")))
+  if self.entry then
+    self.entry.input:insert(self.entry.digits and text:gsub("%D", "") or text)
     return
   end
   self.input:insert(text)
   self:input_changed()
 end
 
--- The field that takes the keyboard's text: the hours field while it is open, or else the search field.
+-- The field that takes the keyboard's text: the entry field while it is open, or else the search field.
 function SidebarView:field()
-  return self.hours and self.hours.input or self.input
+  return self.entry and self.entry.input or self.input
 end
 
--- Whether the line command `name` edits a field: the hours field, the search field while it has a query, or a
+-- Whether the line command `name` edits a field: the entry field, the search field while it has a query, or a
 -- paste that starts a query.
 function SidebarView:edits(name)
-  return self.focused == true and (self.hours ~= nil or self.query ~= "" or name == "paste")
+  return self.focused == true and (self.entry ~= nil or self.query ~= "" or name == "paste")
 end
 
 -- Performs the editor's line command `name` in the field, such as "select_to_previous_word_start". Without a
@@ -278,8 +315,8 @@ function SidebarView:edit(name)
   local input = self:field()
   if not input:perform(name) then return false end
   self.unload_ask = nil
-  if self.hours then
-    input:set_text((input.text:gsub("%D", "")))
+  if self.entry then
+    if self.entry.digits then input:set_text((input.text:gsub("%D", ""))) end
   else
     self:input_changed()
   end
@@ -294,25 +331,28 @@ command.add(function(view, ...)
   return SidebarView:is_class_of(view), view, ...
 end, {
   ["sidebar:snooze"] = function(view, target, hours) view:set_snooze(target, hours) end,
-  ["sidebar:snooze_until_wakeup"] = function(view, target, wake)
-    view:set_snooze_until(target, wakeup.next(wake, os.time()))
-  end,
   ["sidebar:snooze_custom"] = function(view, target) view:ask_snooze_hours(target) end,
-  ["sidebar:tab_group"] = function(view, path, op, id, pane) view:tab_group_request(path, op, id, pane) end,
-  ["sidebar:failed_prompt"] = function(view, session, choice)
-    if view.action("failed_prompt", session, choice) == false then return end
-    view.failed_prompts[session] = nil
-    view:rebuild_rows()
+  ["sidebar:toggle_tag"] = function(view, session, id) view:set_tags(sidebar_tags.toggle(view.tags, session, id)) end,
+  ["sidebar:new_tag"] = function(view, session)
+    view:ask("Tag name", "", function(name) return view:set_tags(sidebar_tags.add(view.tags, name, session)) end)
   end,
+  ["sidebar:edit_tags"] = function(view, key)
+    local row, index = view:row_by_key(key)
+    if row then view:show_menu(view:tags_menu(), row, view.width, view:row_y(index)) end
+  end,
+  ["sidebar:rename_tag"] = function(view, tag)
+    view:ask("Tag name", tag.name, function(name) return view:set_tags(sidebar_tags.rename(view.tags, tag.id, name)) end)
+  end,
+  ["sidebar:recolor_tag"] = function(view, id, color) view:set_tags(sidebar_tags.recolor(view.tags, id, color)) end,
+  ["sidebar:delete_tag"] = function(view, id) view:set_tags(sidebar_tags.remove(view.tags, id)) end,
   ["sidebar:remove_snooze"] = function(view, target) view:set_snooze(target, nil) end,
   ["sidebar:mark_read"] = function(view, item, session)
     view:look(item, session, os.time())
     view:rebuild_rows()
   end,
   -- These show their Project, so the user sees the new Pane or an unsaved-file question.
-  ["sidebar:perform"] = function(view, path, name, pane, machine, tab_group)
-    view.action("request", "select", path, {action = "perform", command = name, pane = pane or nil,
-      machine = machine or nil, tab_group = tab_group})
+  ["sidebar:perform"] = function(view, path, name, pane, machine)
+    view.action("request", "select", path, {action = "perform", command = name, pane = pane or nil, machine = machine})
   end,
   ["sidebar:close_pane"] = function(view, path, pane)
     view.action("request", "select", path, {action = "close", pane = pane})
@@ -335,16 +375,54 @@ end, {
   ["sidebar:show_project_in_folder"] = function(view, project) view.action("show_in_folder", project.row_id) end,
 })
 
--- A change to a Tab Group. Its Dialog needs the Project, so these requests show it.
-function SidebarView:tab_group_request(path, op, id, pane)
-  local shows = op == "create" or op == "customize"
-  self.action("request", shows and "select" or "direct", path, {action = "tab_group", op = op, id = id or nil,
-    tab = pane or nil})
+function SidebarView:attention(item, session)
+  return tab.attention(item, self.seen[session], self.snoozes[session])
 end
 
--- A prompt that did not go out needs the user, also when the user looks at its Terminal.
-function SidebarView:attention(item, session)
-  return self.failed_prompts[session] and "error" or tab.attention(item, self.seen[session], self.snoozes[session])
+-- Saves a new state of the tags, and shows it. False without a state, so the field that asked for a name stays open.
+function SidebarView:set_tags(state)
+  if not state then return false end
+  local saved, err = self.action("tags", state)
+  if saved == false then
+    core.error("Could not save tags: %s", tostring(err))
+    return
+  end
+  self.tags.list, self.tags.sessions = state.list, state.sessions
+  self:rebuild_rows()
+end
+
+local function tag_icon(color)
+  return function(x, y, height) tag_circle(x + 8 * SCALE, y + height / 2, color) end
+end
+
+-- The menu item that puts tags on a Terminal Session, for the Tab's row.
+function SidebarView:tag_item(row, session)
+  local add = {label = "New Tag…", command = "sidebar:new_tag", args = {self, session}}
+  if #self.tags.list == 0 then return add end
+  local items, set = {}, self.tags.sessions[session] or {}
+  for _, tag in ipairs(self.tags.list) do
+    items[#items + 1] = {label = tag.name, icon = tag_icon(tag.color), detail = set[tag.id] and "\u{2713}" or nil,
+      command = "sidebar:toggle_tag", args = {self, session, tag.id}}
+  end
+  items[#items + 1], items[#items + 2] = "-", add
+  items[#items + 1] = {label = "Edit Tags…", command = "sidebar:edit_tags", args = {self, row.id_key}}
+  return {label = "Tag", items = items}
+end
+
+-- Each tag with its name, colors and Delete. The shell shows two menu levels above the Project, so this is a menu of
+-- its own.
+function SidebarView:tags_menu()
+  local menu = {}
+  for _, tag in ipairs(self.tags.list) do
+    local items = {{label = "Rename…", icon = icons.rename, command = "sidebar:rename_tag", args = {self, tag}},
+      {label = "Delete", icon = icons.delete, command = "sidebar:delete_tag", args = {self, tag.id}}, "-"}
+    for _, color in ipairs(sidebar_tags.COLORS) do
+      items[#items + 1] = {label = color:gsub("^%l", string.upper), icon = tag_icon(color),
+        detail = color == tag.color and "\u{2713}" or nil, command = "sidebar:recolor_tag", args = {self, tag.id, color}}
+    end
+    menu[#menu + 1] = {label = tag.name, icon = tag_icon(tag.color), items = items}
+  end
+  return menu
 end
 
 -- Whether a Tab's Terminal runs on this PC. Only such a session can unload (`TerminalView:can_unload`).
@@ -367,10 +445,7 @@ function SidebarView:context_menu(row)
           args = {self, path, pane, target.session, row.tab.terminal.host, not pi and row.tab.name or nil}}
       end
       -- An agent's question needs an answer, not a look.
-      if self.failed_prompts[target.session] then
-        items[#items + 1] = {label = "Retry Prompt", command = "sidebar:failed_prompt", args = {self, target.session, "retry"}}
-        items[#items + 1] = {label = "Discard Prompt", command = "sidebar:failed_prompt", args = {self, target.session, "discard"}}
-      elseif row.attention and row.attention ~= "blocked" then
+      if row.attention and row.attention ~= "blocked" then
         items[#items + 1] = {label = "Mark as Read", command = "sidebar:mark_read",
           args = {self, row.tab, target.session}}
       end
@@ -382,44 +457,17 @@ function SidebarView:context_menu(row)
           args = {self, target, hours}}
       end
       times[#times + 1] = {label = "Custom…", command = "sidebar:snooze_custom", args = {self, target}}
-      local wake
-      for _, group in ipairs((row.project.panes or {}).tab_groups or {}) do
-        if group.id == row.tab.tab_group then wake = group.wake end
-      end
-      if wake then
-        local now = os.time()
-        items[#items + 1] = {label = "Snooze until group's scheduled wake up",
-          detail = wakeup.when_text(wakeup.next(wake, now), now),
-          command = "sidebar:snooze_until_wakeup", args = {self, target, wake}}
-      end
       items[#items + 1] = {label = "Snooze", items = times}
       if self.snoozes[target.session] then
         items[#items + 1] = {label = "Remove Snooze", command = "sidebar:remove_snooze", args = {self, target}}
       end
+      if target.session then items[#items + 1] = self:tag_item(row, target.session) end
       if unloadable(row.project, row.tab) then
         items[#items + 1] = {label = "Unload", icon = tab.UNLOADED_ICON, command = "sidebar:unload_terminals",
           args = {self, path, pane}}
       end
       items[#items + 1] = "-"
     end
-    local groups = {}
-    for _, group in ipairs((row.project.panes or {}).tab_groups or {}) do
-      if group.id ~= row.tab.tab_group then
-        groups[#groups + 1] = {label = group.name, command = "sidebar:tab_group", args = {self, path, "add", group.id, pane}}
-      end
-    end
-    local new_group = {label = "New Group…", command = "sidebar:tab_group", args = {self, path, "create", false, pane}}
-    if #groups > 0 then
-      groups[#groups + 1], groups[#groups + 2] = "-", new_group
-      items[#items + 1] = {label = "Add to Group", items = groups}
-    else
-      items[#items + 1] = new_group
-    end
-    if row.tab.tab_group then
-      items[#items + 1] = {label = "Remove from Group", command = "sidebar:tab_group",
-        args = {self, path, "leave", false, pane}}
-    end
-    items[#items + 1] = "-"
     items[#items + 1] = {label = "Duplicate", icon = icons.split_right, command = "sidebar:perform",
       args = {self, path, "pane:copy_view_to_new_group", pane}}
     items[#items + 1] = {label = "Close", icon = icons.close, command = "sidebar:close_pane", args = {self, path, pane}}
@@ -456,22 +504,6 @@ function SidebarView:context_menu(row)
     add("Show in File Explorer", icons.reveal, "git:show_checkout_in_folder", "direct")
     return items
   end
-  if row.kind == "tab_group" then
-    local path, id, items = row.project.path, row.tab_group.id, {}
-    items[1] = {label = "Customize Group…", icon = icons.settings, command = "sidebar:tab_group",
-      args = {self, path, "customize", id}}
-    if not config.simple_mode then
-      items[#items + 1] = "-"
-      items[#items + 1] = {label = "New Terminal", icon = icons.terminal, command = "sidebar:perform",
-        args = {self, path, "terminal:open_at_project_root", false, false, id}}
-      items[#items + 1] = {label = "New Pi", icon = icons.pi, command = "sidebar:perform",
-        args = {self, path, "terminal:open_pi", false, false, id}}
-    end
-    items[#items + 1] = "-"
-    items[#items + 1] = {label = row.empty and "Remove Group" or "Ungroup", icon = icons.close,
-      command = "sidebar:tab_group", args = {self, path, "remove", id}}
-    return items
-  end
   if row.kind ~= "project" then return nil end
   local project, items = row.project, {}
   local owner = project.window_id or 0
@@ -500,7 +532,6 @@ function SidebarView:context_menu(row)
     end
     -- A Project keeps its closed Panes in memory, so an unloaded Project has none.
     if loaded then
-      items[#items + 1] = {label = "New Group…", command = "sidebar:tab_group", args = {self, project.path, "create"}}
       items[#items + 1] = {label = "Reopen Closed Pane", icon = icons.reopen, command = "sidebar:perform",
         args = {self, project.path, "core:reopen_last_closed_pane"}}
       for _, item in ipairs(project.panes or {}) do
@@ -545,6 +576,11 @@ end
 function SidebarView:open_menu(row, x, y, button)
   local items = row and self:context_menu(row)
   if not items then return false end
+  self:show_menu(items, row, x, y, button)
+  return true
+end
+
+function SidebarView:show_menu(items, row, x, y, button)
   self.focus_pending = nil
   self.unload_ask = nil
   -- The menu takes pointer input, so end the row's hover until the pointer returns.
@@ -552,7 +588,6 @@ function SidebarView:open_menu(row, x, y, button)
   local _, index = self:row_by_key(row.id_key)
   self.action("menu", items, x, y, button, row.project.row_id, {side = "right",
     anchor = {x = 0, y = self:row_y(index), w = self.width, h = row.h}, target = {view = self, key = row.id_key}})
-  return true
 end
 
 -- The row whose Context Menu shows, or nil.
@@ -563,16 +598,27 @@ end
 
 -- Opens the Context Menu of the cursor's row, as the Context Menu key does at the editor's caret.
 function SidebarView:open_cursor_menu()
-  if not self.focused or self.hours or not self.cursor then return false end
+  if not self.focused or self.entry or not self.cursor then return false end
   return self:open_menu(self:get_cursor(), self.width, self:row_y(self.cursor))
 end
 
--- Opens the field that takes a Snooze time in whole hours for the Pane `target`.
-function SidebarView:ask_snooze_hours(target)
+-- Opens the entry field in place of the search field. An empty field shows `label`. Enter gives the text to `accept`,
+-- which returns false to keep the field open. With `digits`, the field takes only digits.
+function SidebarView:ask(label, text, accept, digits)
   -- A field opened with the mouse gives the keyboard back when it closes. One opened from the keyboard keeps it.
-  self.hours = {session = target.session, target = target, input = LineInput(), return_focus = not self.focused}
+  self.entry = {label = label, input = LineInput(text), accept = accept, digits = digits, return_focus = not self.focused}
+  self.entry.input:perform("select_all")
   self.action("focus")
   self:rebuild_rows()
+end
+
+-- Asks for a Snooze time in whole hours, above zero, for the Pane `target`.
+function SidebarView:ask_snooze_hours(target)
+  self:ask("Hours", "", function(text)
+    local hours = tonumber(text)
+    if not hours or hours < 1 then return false end
+    self:set_snooze(target, hours)
+  end, true)
 end
 
 -- Snoozes the Pane `target` for `hours` from now, or removes its Snooze for nil. The time is saved first, so the
@@ -616,37 +662,7 @@ function SidebarView:on_request(text)
     end
     return true
   end
-  if ok and type(request) == "table" and request.action == "move_snoozes" then return self:move_snoozes(request) end
   return self:on_snooze_request(text)
-end
-
--- A Tab Group got a new Wakeup. The Snoozes of `sessions` that end at its old time, `from`, now end at `to`.
-function SidebarView:move_snoozes(request)
-  local from, to = request.from, request.to
-  if type(request.sessions) ~= "table" or type(from) ~= "number" or type(to) ~= "number" or to <= 0 or to % 1 ~= 0 then
-    core.log_quiet("Sidebar Snooze move rejected")
-    return false
-  end
-  local moved = {}
-  for _, session in ipairs(request.sessions) do
-    if self.snoozes[session] == from then
-      moved[#moved + 1], self.snoozes[session] = session, to
-      if self.snooze_spans[session] then self.snooze_spans[session].to = to end
-    end
-  end
-  if #moved == 0 then return true end
-  local saved, err = self.action("snooze", moved[1])
-  if saved == false then
-    for _, session in ipairs(moved) do
-      self.snoozes[session] = from
-      if self.snooze_spans[session] then self.snooze_spans[session].to = from end
-    end
-    core.error("Could not save Snooze: %s", tostring(err))
-    return false
-  end
-  core.log_quiet("Sidebar Snoozes moved with their Tab Group's Wakeup: count=%d until=%d", #moved, to)
-  self:rebuild_rows()
-  return true
 end
 
 -- Agent control requests use absolute times, so delivery does not extend the requested Snooze.
@@ -664,15 +680,13 @@ function SidebarView:on_snooze_request(text)
   return self:set_snooze_until(request, request.until_time)
 end
 
--- Closes the hours field. With `accept`, a whole number of hours above zero sets the Snooze; other text keeps
--- the field open.
-function SidebarView:close_hours(accept)
-  local hours = self.hours
-  local count = accept and tonumber(hours.input.text)
-  if accept and not (count and count >= 1) then return end
-  self.hours = nil
-  if count then self:set_snooze(hours.target, count) else self:rebuild_rows() end
-  if hours.return_focus then self.action("return_focus") end
+-- Closes the entry field, with `accept` only when its owner takes the text.
+function SidebarView:close_entry(accept)
+  local entry = self.entry
+  if accept and entry.accept(entry.input.text) == false then return end
+  self.entry = nil
+  self:rebuild_rows()
+  if entry.return_focus then self.action("return_focus") end
 end
 
 -- A Pi's title without the folder that Pi adds to it, when the Project's row or the Pi's `place` shows that folder.
@@ -731,7 +745,7 @@ end
 -- The Peek of the cursor row: a Project id and a Pane number. Zero shows the Selected Project as it is.
 function SidebarView:peek_target()
   if not config.sidebar_peek and not self.manual_peek then return 0, 0 end
-  if not self.focused or self.hours or self.drag or self.reorder then return 0, 0 end
+  if not self.focused or self.entry or self.drag or self.reorder then return 0, 0 end
   local row = self:get_cursor()
   if self.manual_peek and self.manual_peek ~= row_key(row) then
     self.manual_peek = nil
@@ -803,7 +817,7 @@ end
 
 -- Pane History belongs to the Window, not the Sidebar cursor's row.
 function SidebarView:move_pane_history(direction)
-  if not self.focused or self.hours then return false end
+  if not self.focused or self.entry then return false end
   local project = self:selected_project()
   if not project then return false end
   self.focus_pending, self.unload_ask = nil, nil
@@ -825,7 +839,7 @@ end
 -- keyboard to the Project, unless `keep_sidebar` keeps it here, as for a key that closes Panes. The Project then
 -- takes the keyboard only to ask a question.
 function SidebarView:forward_key(stroke, keep_sidebar)
-  if not self.focused or self.hours or not forwardable(stroke) then return false end
+  if not self.focused or self.entry or not forwardable(stroke) then return false end
   local row = self:get_cursor()
   local project = row and row.project or self:selected_project()
   if not project then return false end
@@ -841,7 +855,7 @@ end
 
 -- Copies the cursor row's name: a Tab's name, with a file's path, or a Project's path.
 function SidebarView:copy_cursor_name()
-  if not self.focused or self.hours then return false end
+  if not self.focused or self.entry then return false end
   local row = self:get_cursor()
   local text = row and (row.tab and tab.copy_text(row.tab)
     or row.kind == "project" and row.project.path:gsub("/", PATHSEP))
@@ -853,7 +867,7 @@ end
 
 -- The Pane close command unloads a Project header. Other rows keep their normal key forwarding.
 function SidebarView:unload_cursor_project(repeating)
-  if not self.focused or self.hours then return false end
+  if not self.focused or self.entry then return false end
   local row = self:get_cursor()
   if not row or row.kind ~= "project" then return false end
   self.focus_pending = nil
@@ -882,9 +896,9 @@ end
 function SidebarView:on_key_pressed(key, repeating)
   if not self.focused then return end
   self.focus_pending = nil
-  if self.hours then
-    if key == "escape" then self:close_hours(false)
-    elseif key == "return" or key == "keypad enter" then self:close_hours(true) end
+  if self.entry then
+    if key == "escape" then self:close_entry(false)
+    elseif key == "return" or key == "keypad enter" then self:close_entry(true) end
     return
   end
   local row = self:get_cursor()
@@ -922,7 +936,7 @@ function SidebarView:on_key_pressed(key, repeating)
       for index = self.cursor - 1, 1, -1 do
         local parent = self.rows[index]
         if parent.project == row.project
-          and (parent.kind == "project" or parent == row.parent or parent == row.section) then
+          and (parent.kind == "project" or parent == row.section) then
           self.cursor = index
           break
         end
@@ -1104,12 +1118,12 @@ function SidebarView:rebuild_rows()
       end
       local snooze = self.snoozes[session]
       row.attention = self:attention(row.tab, session)
-      if self.failed_prompts[session] then row.agent = {failure = "Prompt not sent"} end
+      row.tags = sidebar_tags.of(self.tags, session)
       -- A Terminal that waits for revival keeps its Snooze, so its row shows the Snooze too.
       if snooze and snooze > now then row.snooze = snooze end
       -- An agent that only waits says nothing on a second line. A read result is the same as an idle agent.
       local shown = row.agent
-      row.quiet = shown and (shown.state == "idle" or shown.state == "done") and not (shown.command or shown.failure
+      row.quiet = shown and (shown.state == "idle" or shown.state == "done") and not (shown.command
         or shown.step or row.attention == "done" or row.attention == "error") or nil
       local span = self.snooze_spans[session]
       if span and span.to <= now then row.woke = span end
@@ -1122,7 +1136,7 @@ function SidebarView:rebuild_rows()
   end
   local function add_tab(row, agent)
     mark(row, agent)
-    local group = row.parent or row.section
+    local group = row.section
     if (only_attention or group and group.collapsed and not searching) and not row.attention then return end
     add(row, tab_height(row))
   end
@@ -1172,55 +1186,6 @@ function SidebarView:rebuild_rows()
     local sections = entry and entry.sections
     if entry and not sections then project_row.git = entry.line end
     only_attention = collapsed and not searching
-    -- Tab Groups. A collapsed Project shows single Tabs, so it has no groups.
-    local group_rows, used = {}, {}
-    for _, group in ipairs(not only_attention and panes.tab_groups or {}) do
-      local key = "tab_group:" .. project.path .. ":" .. group.id
-      group_rows[group.id] = {kind = "tab_group", project = project, tab_group = group, key = key, id_key = key,
-        count = 0, empty = true, collapsed = self:is_collapsed(key, false), snoozed_rows = {}}
-    end
-    for _, item in ipairs(panes) do
-      local row = group_rows[item.tab_group]
-      if row then row.empty, row.count, used[item.tab_group] = false, row.count + 1, true end
-    end
-    -- The Snoozed Panes of a fold: of one Tab Group, or of the Project outside its groups. The fold shows a question
-    -- from a Snoozed agent, and a Snooze that came due before the Project woke its Pane, so a collapsed fold or
-    -- Project still tells the user.
-    local function add_snoozed(rows, parent)
-      if #rows == 0 then return end
-      local fold_key = "snoozed:" .. project.path .. (parent and ":" .. parent.tab_group.id or "")
-      local fold = {kind = "terminal_group", project = project, label = "Snoozed", count = #rows, key = fold_key,
-        id_key = fold_key, snoozed = true, collapsed = self:is_collapsed(fold_key, true), parent = parent,
-        depth = parent and 2 or nil}
-      fold.line = sidebar_git.group_line(fold.label, fold.collapsed and #rows,
-        m.tab_x + ((fold.depth or 1) - 1) * m.indent)
-      for _, row in ipairs(rows) do fold.attention = fold.attention or needs_user(row.attention, row.agent) end
-      local hidden = only_attention or parent and parent.collapsed and not searching
-      if not hidden or fold.attention then add(fold, m.terminal) end
-      if not hidden and (searching or not fold.collapsed) then
-        for _, row in ipairs(rows) do
-          row.section = fold
-          add(row, tab_height(row))
-        end
-      end
-    end
-    local open_group
-    local function enter_group(id)
-      if open_group and open_group.tab_group.id == id then return end
-      if open_group then add_snoozed(open_group.snoozed_rows, open_group) end
-      open_group = group_rows[id]
-      if open_group then add(open_group, m.terminal) end
-    end
-    -- The empty Tab Groups that come before the Pane `before`, or at the end for nil.
-    local function add_empty_groups(before)
-      for _, group in ipairs(not only_attention and panes.tab_groups or {}) do
-        -- With branches, all Tab Groups come after them.
-        if not used[group.id] and (group.before == before or sections and before == nil) then
-          enter_group(group.id)
-          used[group.id] = true
-        end
-      end
-    end
     local shown, sizes, records, snoozed = {}, {}, {}, {}
     for _, item in ipairs(panes) do sizes[item.group or 0] = (sizes[item.group or 0] or 0) + 1 end
     for _, terminal in ipairs(project.terminals or {}) do records[terminal.id] = terminal end
@@ -1247,28 +1212,22 @@ function SidebarView:rebuild_rows()
       -- Tabs, so it has no containers.
       local bracket = sizes[group] > 1 and not only_attention and {first = (panes[index - 1] or {}).group ~= group,
         last = (panes[index + 1] or {}).group ~= group} or nil
-      if not section then
-        add_empty_groups(item.id)
-        enter_group(item.tab_group)
-      end
-      local parent = open_group
       local row = {kind = "tab", project = project, tab = item, selected = index == active, bracket = bracket,
-        id_key = "tab:" .. project.path .. ":" .. tostring(item.id), parent = parent, section = section,
-        depth = parent and 2 or section and section.depth + 1 or nil}
+        id_key = "tab:" .. project.path .. ":" .. tostring(item.id), section = section,
+        depth = section and section.depth + 1 or nil}
       if item.snoozed then
-        row.depth = parent and 3 or 2
-        local list = parent and parent.snoozed_rows or snoozed
-        list[#list + 1] = mark(row, item.agent)
+        row.depth = 2
+        snoozed[#snoozed + 1] = mark(row, item.agent)
       else
         add_tab(row, item.agent)
       end
-      if parent then parent.pending = add_pending(parent.pending, needs_user(row.attention, row.agent)) end
-      -- A collapsed group stands for the active Tab that it hides.
-      local group = parent or section
-      if group and row.selected and group.collapsed and not searching and not row.attention then group.selected = true end
+      -- A collapsed branch stands for the active Tab that it hides.
+      if section and row.selected and section.collapsed and not searching and not row.attention then
+        section.selected = true
+      end
       project_row.pending = add_pending(project_row.pending, needs_user(row.attention, row.agent))
     end
-    -- Each branch with the Tabs that work on it, then the Tabs in Tab Groups and the Snoozed ones.
+    -- Each branch with the Tabs that work on it, then the Snoozed ones.
     local placed = {}
     for _, section in ipairs(sections or {}) do
       local first, key = panes[section.tabs[1]], "branch:" .. project.path .. ":" .. section.id
@@ -1286,8 +1245,6 @@ function SidebarView:rebuild_rows()
       end
     end
     for index in ipairs(panes) do if not placed[index] then add_pane(index) end end
-    add_empty_groups(nil)
-    enter_group(nil)
     -- Terminal Sessions that no Pane shows. Recent ones and those that need the user show directly, and so do
     -- those from hosts that do not report activity. Older ones fold into groups. A Session in a Pane's history
     -- shows only when it needs the user.
@@ -1323,8 +1280,22 @@ function SidebarView:rebuild_rows()
         end
       end
     end
-    -- Snoozed Panes fold at the end of their Tab Group or of the Project.
-    add_snoozed(snoozed)
+    -- Snoozed Panes fold at the end of the Project. The fold shows a question from a Snoozed agent, and a Snooze that
+    -- came due before the Project woke its Pane, so a collapsed fold or Project still tells the user.
+    if #snoozed > 0 then
+      local fold_key = "snoozed:" .. project.path
+      local fold = {kind = "terminal_group", project = project, label = "Snoozed", count = #snoozed, key = fold_key,
+        id_key = fold_key, snoozed = true, collapsed = self:is_collapsed(fold_key, true)}
+      fold.line = sidebar_git.group_line(fold.label, fold.collapsed and #snoozed, m.tab_x)
+      for _, row in ipairs(snoozed) do fold.attention = fold.attention or needs_user(row.attention, row.agent) end
+      if not only_attention or fold.attention then add(fold, m.terminal) end
+      if not only_attention and (searching or not fold.collapsed) then
+        for _, row in ipairs(snoozed) do
+          row.section = fold
+          add(row, tab_height(row))
+        end
+      end
+    end
   end
   area = "main"
   local other_windows = {}
@@ -1379,14 +1350,15 @@ function SidebarView:rebuild_rows()
     for _, row in ipairs(rows) do
       if row.project and row.kind ~= "terminal_group" then
         local project_match = common.fuzzy_match(look.name(row.project), self.query) ~= nil
-        local name = row.tab and row.tab.name or row.tab_group and row.tab_group.name
-        row.matches = project_match or name and common.fuzzy_match(name, self.query) ~= nil
-          or row.parent and row.parent.matches
-        if row.matches then matches[row.project], matches[row.parent or row] = true, true end
+        row.matches = project_match or row.tab and common.fuzzy_match(row.tab.name, self.query) ~= nil
+        for _, tag in ipairs(row.tags or {}) do
+          row.matches = row.matches or common.fuzzy_match(tag.name, self.query) ~= nil
+        end
+        if row.matches then matches[row.project] = true end
       end
     end
     for _, row in ipairs(rows) do
-      if row.matches or row.kind == "project" and matches[row.project] or matches[row] then
+      if row.matches or row.kind == "project" and matches[row.project] then
         filtered[#filtered + 1] = row
       end
     end
@@ -1401,15 +1373,13 @@ function SidebarView:rebuild_rows()
     -- A Pane Group has space above and below it, but not under its Project's row or the Snoozed fold's row.
     local starts, ends = row.bracket and row.bracket.first, previous and previous.bracket and previous.bracket.last
     if (starts or ends) and previous and previous.area == row.area and previous.project == row.project
-      and previous.kind ~= "project" and previous.kind ~= "git" and previous.kind ~= "tab_group" and not previous.snoozed
+      and previous.kind ~= "project" and previous.kind ~= "git" and not previous.snoozed
       and row.kind ~= "project" then
       row.spaced, previous.spaced_after = starts or nil, ends or nil
       if row.area == "main" then main_y = main_y + m.group_gap else bottom_y = bottom_y + m.group_gap end
     elseif previous and previous.area == row.area and previous.project == row.project and previous.kind ~= "project"
-      and ((previous.kind == "tab_group" and previous or previous.parent)
-        ~= (row.kind == "tab_group" and row or row.parent)
-        or (previous.line or previous.section) and not (row.line or row.section)) then
-      if row.area == "main" then main_y = main_y + m.tab_group_gap else bottom_y = bottom_y + m.tab_group_gap end
+      and (previous.line or previous.section) and not (row.line or row.section) then
+      if row.area == "main" then main_y = main_y + m.branches_gap else bottom_y = bottom_y + m.branches_gap end
     end
     previous = row
     if row.area == "main" then
@@ -1536,7 +1506,7 @@ function SidebarView:clamp_scroll()
   self.bottom_scroll = math.max(0, math.min(self.bottom_scroll, self.bottom_h + m.pad - bottom_height))
 end
 
-function SidebarView:search_open() return self.query ~= "" or self.hours ~= nil end
+function SidebarView:search_open() return self.query ~= "" or self.entry ~= nil end
 
 function SidebarView:list_top()
   local m = self:metrics()
@@ -1705,11 +1675,6 @@ function SidebarView:on_mouse_pressed(button, x, y)
     end
     return
   end
-  if row.kind == "tab_group" then
-    -- A click folds the group at its release. A press that moves far enough drags the group.
-    if button == "left" then self.press = {key = row.id_key, x = x, y = y, click = true} end
-    return
-  end
   if row.kind ~= "project" then return end
   if button == "left" then
     -- A click acts at its release. A loaded Project's press becomes a reorder drag when the pointer moves far enough.
@@ -1820,15 +1785,18 @@ end
 function SidebarView:get_tooltip()
   if self.scroll_drag or self.drag or self.reorder then return nil end
   local row = self.hover
-  if row and row.tab_group and row.tab_group.wake then return "Wakes " .. wakeup.long_text(row.tab_group.wake) end
   local item = row and row.tab
   if not item or not item.terminal then return nil end
-  local failed = self.failed_prompts[item.terminal.session]
-  if failed then return failed.error end
   local x, width = self:tab_bounds(row, self.width)
+  local tags_w = tags_width(row)
+  if row.tags and (self.hover_x or 0) >= x + width - tags_w then
+    local names = {}
+    for index, tag in ipairs(row.tags) do names[index] = tag.name end
+    return table.concat(names, ", ")
+  end
   if row.woke then
     local now = os.time()
-    if (self.hover_x or 0) >= x + width - snooze_note_width(woke_text(row.woke, now)) then
+    if (self.hover_x or 0) >= x + width - tags_w - snooze_note_width(woke_text(row.woke, now)) then
       local age = tab.age_text(row.woke.to, now)
       return string.format("Back from a %s Snooze %s", span_text(row.woke),
         age == "now" and "just now" or age .. " ago")
@@ -1853,7 +1821,7 @@ function SidebarView:on_mouse_moved(x, y)
   local press = self.press
   if press and math.max(math.abs(x - press.x), math.abs(y - press.y)) >= DRAG_THRESHOLD * SCALE then
     local row, index = self:row_by_key(press.key)
-    if not press.click or row and (row.kind == "tab_group" or row.kind == "git" and row.name and row.first) then
+    if not press.click or row and row.kind == "git" and row.name and row.first then
       self.press = nil
       if row then
         self.drag = {key = press.key, row = row}
@@ -1925,10 +1893,7 @@ function SidebarView:unchanged(source, place, anchor)
   if anchor.project.path ~= source.project.path then return false end
   -- A Snoozed Tab wakes beside a Tab that is not Snoozed.
   if source.tab.snoozed and not anchor.tab.snoozed then return false end
-  local tab_group = place.tab_group
-  if tab_group == nil then tab_group = anchor.tab.tab_group end
   local single = not source.bracket
-  if place.mode == "group" and (tab_group or nil) ~= source.tab.tab_group then return false end
   if anchor.id_key == source.id_key then return place.mode == "join" or single end
   -- Other Pane Groups can be between two neighbours, because the Snoozed fold lists its Tabs apart.
   local next = self:neighbor(anchor, place.side == "after" and 1 or -1)
@@ -1938,55 +1903,25 @@ function SidebarView:unchanged(source, place, anchor)
 end
 
 -- A line beside a Tab. Inside a Pane Group with several Panes the new Pane joins it, except on the group's outer
--- edge, where `outer` places a new group beside it. A Tab Group's Tab gives its group too, unless `leave` is true.
-function SidebarView:line_target(row, side, outer, source, leave)
+-- edge, where `outer` places a new group beside it.
+function SidebarView:line_target(row, side, outer, source)
   local bracket = row.bracket
   local edge = bracket and (side == "before" and bracket.first or side == "after" and bracket.last)
   local join = bracket and not (outer and edge) or false
   local place = {mode = join and "join" or "group", anchor = row.tab.id, side = side}
-  if leave and row.parent and not join then place.tab_group = false end
   if source and self:unchanged(source, place, row) then return nil end
   return {kind = "line", row = row, project = row.project, place = place, inset = join, area = row.area,
-    nested = row.section ~= nil or row.parent ~= nil and place.tab_group == nil, y = side == "before" and row.y or row.y + row.h}
+    nested = row.section ~= nil, y = side == "before" and row.y or row.y + row.h}
 end
 
--- The line above `row`, a Tab or a Tab Group outside other groups. The new Pane stays outside too.
-function SidebarView:above_target(row, source)
-  if row.kind == "tab" then return self:line_target(row, "before", true, source, true) end
-  if row.kind ~= "tab_group" then return nil end
-  for _, item in ipairs(row.project.panes or {}) do
-    if item.tab_group == row.tab_group.id then
-      return {kind = "line", row = row, project = row.project, area = row.area, y = row.y,
-        place = {mode = "group", anchor = item.id, side = "before", tab_group = false}}
-    end
-  end
-end
-
--- The line below the last row of a Tab Group, in the gap at `y`. The new Pane stays outside the group.
-function SidebarView:below_group_target(row, source)
-  local _, index = self:row_by_key(row.id_key)
-  local next = self.rows[index + 1]
-  if next and next.project == row.project and next.area == row.area then
-    if next.kind == "tab" or next.kind == "tab_group" and not next.empty then return self:above_target(next, source) end
-  end
-  return {kind = "line", row = row, project = row.project, area = row.area, y = row.y + row.h, place = {mode = "group"}}
-end
-
--- The line for a dragged Tab Group: between the Tabs and the groups of its Project, never inside a group or a split.
--- The Tab Groups stay after the branches. A dragged branch goes between the other branches with Tabs, after the main one.
+-- The line for a dragged branch: between the other branches with Tabs, after the main one.
 function SidebarView:block_target(y, source)
   if self.query ~= "" then return nil end
   local blocks, own = {}, nil
   for index, row in ipairs(self.rows) do
-    local top, inside
-    if source.kind == "git" then
-      top, inside = row.kind == "git" and row.name and row.first, row.section and row.section.name
-    else
-      top = row.kind == "tab_group" or row.kind == "tab" and not row.parent and not row.section and not row.tab.snoozed
-      inside = row.parent
-    end
+    local top, inside = row.kind == "git" and row.name and row.first, row.section and row.section.name
     if row.project and row.project.path == source.project.path and row.area == source.area and (top or inside) then
-      if top and not (row.bracket and not row.bracket.first) then
+      if top then
         blocks[#blocks + 1] = {row = row, top = self:row_y(index)}
         if row.id_key == source.id_key then own = #blocks end
       end
@@ -2002,10 +1937,9 @@ function SidebarView:block_target(y, source)
   end
   if place == own or place == own + 1 then return nil end
   local before, last = blocks[place], blocks[#blocks]
-  local anchor = (before or last).row
   return {kind = "line", row = before and before.row or last.last, project = source.project, area = source.area,
     y = before and before.row.y or last.last.y + last.last.h,
-    anchor = anchor.first or (anchor.tab or anchor.tab_group).id,
+    anchor = (before or last).row.first,
     side = before and "before" or "after"}
 end
 
@@ -2015,7 +1949,7 @@ function SidebarView:end_target(project, source)
   for _, row in ipairs(self.rows) do
     if row.kind == "tab" and row.project.path == project.path and not row.tab.snoozed then last = row end
   end
-  return last and self:line_target(last, "after", true, source, true) or nil
+  return last and self:line_target(last, "after", true, source) or nil
 end
 
 -- Whether a drop of `source` on `row` keeps its Snooze: both are Snoozed Tabs of one Project.
@@ -2044,7 +1978,7 @@ function SidebarView:branch_target(project, source)
       end
     end
   end
-  if target and target.kind == "tab" then return self:line_target(target, "after", true, source, true) end
+  if target and target.kind == "tab" then return self:line_target(target, "after", true, source) end
   return target and {kind = "row", row = target, project = project, place = {mode = "group"}} or nil
 end
 
@@ -2063,9 +1997,8 @@ function SidebarView:drop_target_at(x, y, source)
   if not sections or not accepts(project) then return target end
   if not target then return over and over.kind == "git" and self:branch_target(project, source) or nil end
   local place = target.place
-  -- A split, a Tab Group, the Snoozed fold and the Project's row take the Tab as in every Project.
-  if not place or place.mode == "join" or place.tab_group or row.kind == "project" or keeps_snooze(row, source)
-    or place.tab_group == nil and place.anchor and row.parent then return target end
+  -- A split, the Snoozed fold and the Project's row take the Tab as in every Project.
+  if not place or place.mode == "join" or row.kind == "project" or keeps_snooze(row, source) then return target end
   local name = source and source.tab.branch or nil
   local known = not source or source.project.path == project.path or not source.tab.terminal
   if known and in_branch(row.section, name) then return target end
@@ -2080,9 +2013,6 @@ function SidebarView:tab_target(y, source)
     -- Just below a Project's last Tab: in the gap before the next Project, or below the list.
     local above = lines and self:tab_above(y)
     if not above or not accepts(above.project) then return nil end
-    if above.kind == "tab_group" or above.parent and not keeps_snooze(above, source) then
-      return self:below_group_target(above, source)
-    end
     if above.tab.snoozed and not keeps_snooze(above, source) then
       return self:end_target(above.project, source)
     end
@@ -2093,27 +2023,17 @@ function SidebarView:tab_target(y, source)
   if row.kind == "git" then
     -- A branch's row takes a drop before its first Tab.
     local first = self.rows[index + 1]
-    return lines and first and first.tab and first.section == row and self:line_target(first, "before", true, source, true) or nil
+    return lines and first and first.tab and first.section == row and self:line_target(first, "before", true, source) or nil
   end
   local fold = (row.snoozed or row.kind == "tab" and row.tab.snoozed) and not keeps_snooze(row, source)
-  -- A Tab Group's row, and the Snoozed fold inside it, take a drop at the end of the group.
-  local group = row.kind == "tab_group" and row or fold and row.parent
-  if group then
-    if lines and row == group and part < EDGE then
-      local above = self:above_target(row, source)
-      if above then return above end
-    end
-    return {kind = "row", row = group, project = row.project, place = {mode = "group", tab_group = group.tab_group.id}}
-  end
   -- A drop cannot snooze, so the Snoozed fold takes a drop from outside it after the Project's other Tabs.
   if fold then
     return lines and self:end_target(row.project, source) or nil
   end
   if row.kind == "project" then
     local first = self.rows[index + 1]
-    if lines and part > 1 - EDGE and first and first.project == row.project
-      and (first.kind == "tab" or first.kind == "tab_group" and not first.empty) then
-      return self:above_target(first, source)
+    if lines and part > 1 - EDGE and first and first.project == row.project and first.kind == "tab" then
+      return self:line_target(first, "before", true, source)
     end
     if source and row.project.path == source.project.path then return nil end
     return {kind = "row", row = row, project = row.project, place = {mode = "group"}}
@@ -2131,7 +2051,7 @@ function SidebarView:tab_target(y, source)
   return {kind = "row", row = row, project = row.project, place = place}
 end
 
--- The Tab or Tab Group row that ends at most one Tab's height above `y` in the main list, when no row is between them.
+-- The Tab row that ends at most one Tab's height above `y` in the main list, when no row is between them.
 function SidebarView:tab_above(y)
   if y < self:list_top() or y >= self:main_bottom() then return nil end
   local above, bottom
@@ -2139,8 +2059,7 @@ function SidebarView:tab_above(y)
     local row_bottom = row.area == "main" and self:row_y(index) + row.h
     if row_bottom and row_bottom <= y and (not bottom or row_bottom > bottom) then above, bottom = row, row_bottom end
   end
-  if above and (above.kind == "tab" or above.kind == "tab_group" or above.parent)
-    and y - bottom < self:metrics().terminal then return above end
+  if above and above.kind == "tab" and y - bottom < self:metrics().terminal then return above end
 end
 
 -- The route, Project path and request for a drop. A Tab moves inside its Project, or its Project exports it to the
@@ -2179,14 +2098,11 @@ function SidebarView:card_slot(row, y)
   return {x = m.tab_left, y = y, w = self.width - m.pad - m.tab_left, h = row.h}
 end
 
--- The name of a dragged Tab Group or branch.
-local function block_name(row) return row.tab_group and row.tab_group.name or row.name end
-
 -- The dragged Tab's chip: below and right of the pointer, so the drop mark under the pointer stays visible.
 function SidebarView:card_chip(drag)
   local m = self:metrics()
   local content = drag.row.tab and tab.width(drag.row.tab, m.terminal)
-    or style.font:get_width(block_name(drag.row)) + 8 * SCALE
+    or style.font:get_width(drag.row.name) + 8 * SCALE
   local w = math.min(self.width - 2 * m.pad, m.tab_x - m.tab_left + content + 10 * SCALE)
   return {x = common.clamp(drag.x + 12 * SCALE, m.pad, self.width - m.pad - w), y = drag.y + 10 * SCALE,
     w = w, h = m.terminal}
@@ -2247,9 +2163,8 @@ function SidebarView:finish_drag(x, y)
     self:end_drag(target)
     if target then
       self.pending = {key = source.id_key, deadline = system.get_time() + PENDING_MOVE}
-      self.action("request", "direct", source.project.path, source.kind == "git"
-        and {action = "branch", pane = source.first, anchor = target.anchor, side = target.side}
-        or {action = "tab_group", op = "move", id = source.tab_group.id, anchor = target.anchor, side = target.side})
+      self.action("request", "direct", source.project.path,
+        {action = "branch", pane = source.first, anchor = target.anchor, side = target.side})
     end
     return
   end
@@ -2813,8 +2728,7 @@ end
 function SidebarView:dim_target(row)
   local key = row.id_key
   local drag, pending = self.drag, self.pending
-  local parent = row.parent or row.section
-  local group_key = parent and parent.id_key
+  local group_key = row_key(row.section)
   if drag and (drag.key == key or drag.key == group_key)
     or pending and (pending.key == key or pending.key == group_key) then return 0.35 end
   if not row.selected and (row.snooze or row.agent and not row.agent.command
@@ -2844,33 +2758,6 @@ end
 local function fade(color, amount)
   if amount >= 1 then return color end
   return {color[1], color[2], color[3], (color[4] or 255) * amount}
-end
-
--- The radius of a Terminal Tab's attention dot, before scaling.
-local ATTENTION_DOT = 3
-
-local function dot(x, cy, radius, color)
-  renderer.draw_rounded_rect(x - radius, cy - radius, radius * 2, radius * 2, radius, color)
-end
-
--- An outline `stroke` wide along a rounded rectangle's edge. One polygon with a seam draws it, so it needs no fill
--- below it and shows on a transparent surface too.
-local function ring(x, y, w, h, radius, stroke, color)
-  local r = math.min(radius, w / 2, h / 2)
-  local ix, iy, iw, ih = x + stroke, y + stroke, w - 2 * stroke, h - 2 * stroke
-  local ir = math.max(0, r - stroke)
-  renderer.draw_poly({
-    {x, y + r, x, y, x + r, y},
-    {x + w - r, y, x + w, y, x + w, y + r},
-    {x + w, y + h - r, x + w, y + h, x + w - r, y + h},
-    {x + r, y + h, x, y + h, x, y + h - r},
-    {x, y + r},
-    {ix, iy + ir},
-    {ix, iy + ih - ir, ix, iy + ih, ix + ir, iy + ih},
-    {ix + iw - ir, iy + ih, ix + iw, iy + ih, ix + iw, iy + ih - ir},
-    {ix + iw, iy + ir, ix + iw, iy, ix + iw - ir, iy},
-    {ix + ir, iy, ix, iy, ix, iy + ir},
-  }, color)
 end
 
 -- A small triangle that points right when closed and turns to point down as it opens.
@@ -2924,9 +2811,10 @@ local function line_end(row, width, now, noted)
   return tail
 end
 
--- The parts of a Tab's first line: its Snooze's note at the right edge, the width that the note, the attention dot and
--- the line's end leave for the Tab's content, the name's font, and the line's end.
+-- The parts of a Tab's first line: its Snooze's note before the tags at the right edge, the width that the tags, the
+-- note, the attention dot and the line's end leave for the Tab's content, the name's font, and the line's end.
 function SidebarView:tab_line(row, width, now)
+  width = width - tags_width(row)
   local note = row.snooze and snooze_text(row.snooze, now) or row.woke and woke_text(row.woke, now)
   if note then width = width - snooze_note_width(note) - 6 * SCALE end
   if row.attention then width = width - ATTENTION_DOT * SCALE * 2 - 6 * SCALE end
@@ -3217,10 +3105,6 @@ function SidebarView:draw_row(row, y, width, now)
     self:draw_section(row, left + 4 * SCALE, y, right)
     return
   end
-  if row.kind == "tab_group" then
-    self:draw_tab_group(row, y, width)
-    return
-  end
   if row.kind == "tab" or row.kind == "terminal" then
     if row.attention then self:draw_attention(row, y, width) end
     local x, tab_width = self:tab_bounds(row, width)
@@ -3280,44 +3164,6 @@ local function draw_snooze(label, right, cy)
   clock(right - label_w - 4 * SCALE - size, cy, style.dim)
 end
 
--- A Tab Group's color, or grey without one.
-local function tab_group_color(group) return style.tab_group_colors[group.color] or style.dim end
-
--- A Tab Group's name on a chip in the group's color. A collapsed group also shows how many Tabs it hides.
--- A scheduled group shows its Wakeup at the right edge, with a star when it sends a prompt.
-function SidebarView:draw_tab_group(row, y, width)
-  local m = self:metrics()
-  local cy = y + row.h / 2
-  local color = tab_group_color(row.tab_group)
-  local tx, tw = self:tab_bounds(row, width)
-  local right = tx + tw
-  if row.pending and row.collapsed then
-    right = self:draw_pending(row.pending, nil, cy, right - ATTENTION_DOT * SCALE) - 6 * SCALE
-  end
-  local wake = row.tab_group.wake
-  if wake then
-    local star = row.tab_group.prompt and " \u{2726}" or ""
-    local label = wakeup.text(wake) .. star
-    -- The days give way to the name. The Dialog and the tooltip have them.
-    local name_w = style.font:get_width(row.tab_group.name) + 24 * SCALE
-    if tx + tw - m.rail_x - name_w - snooze_note_width(label) < 6 * SCALE then label = wakeup.time_text(wake.minute) .. star end
-    draw_snooze(label, right, cy)
-    right = right - snooze_note_width(label) - 6 * SCALE
-  end
-  local font, count = style.font, row.collapsed and row.count > 0 and tostring(row.count) or nil
-  local small = font_variant("small")
-  local count_w = count and small:get_width(count) + 8 * SCALE or 0
-  local x, pad = m.rail_x, 6 * SCALE
-  local name_x = x + pad + 12 * SCALE
-  local name = tab.fit(font, row.tab_group.name, math.max(0, right - count_w - pad - name_x))
-  local h = font:get_height() + 4 * SCALE
-  local w = name_x + font:get_width(name) + pad - x
-  renderer.draw_rounded_rect(x, math.floor(cy - h / 2), w, h, m.radius * 0.8, fade(color, 0.2))
-  chevron(x + pad + 3 * SCALE, cy, self.chevrons[row.key], color)
-  text(name, name_x, y + math.floor((row.h - font:get_height()) / 2), color, font)
-  if count then text(count, x + w + 8 * SCALE, y + math.floor((row.h - small:get_height()) / 2), style.dim, small) end
-end
-
 -- A Tab's or Terminal Session's content in [x, x + width): its icon, name and status, and an agent's step below.
 -- A long name wraps onto a second line, which pushes the agent's step down.
 function SidebarView:draw_tab(row, x, y, width, now)
@@ -3329,7 +3175,13 @@ function SidebarView:draw_tab(row, x, y, width, now)
   local note, content_width, name_font, tail = self:tab_line(row, width, now)
   local tail_x = x + content_width
   local content_right = tail_x + (tail and tail.w or 0)
-  if note then draw_snooze(note, right, y + m.terminal / 2) end
+  if row.tags then
+    for index, tag in ipairs(row.tags) do
+      tag_circle(right - (TAG_RADIUS + (#row.tags - index) * (2 * TAG_RADIUS + TAG_GAP)) * SCALE, y + m.terminal / 2,
+        tag.color)
+    end
+  end
+  if note then draw_snooze(note, right - tags_width(row), y + m.terminal / 2) end
   if row.attention then
     local radius = ATTENTION_DOT * SCALE
     dot(content_right + 6 * SCALE + radius, y + m.terminal / 2, radius, tab.attention_color(row.attention))
@@ -3389,26 +3241,6 @@ function SidebarView:draw_containers(area, width, lifted)
       draw_branch(row, row.last)
     end
   end
-  -- A Tab Group's rail in its color runs beside its rows.
-  local group, last
-  local function draw_group()
-    if not last then return end
-    local top, bottom = origin + group.shown.y + group.h, origin + last.shown.y + last.h
-    if last.shown.clip_bottom then bottom = math.min(bottom, origin + last.shown.clip_bottom) end
-    if bottom - top > 4 * SCALE then
-      renderer.draw_rounded_rect(m.rail_x, top, m.rail, bottom - top - 2 * SCALE, m.rail / 2,
-        fade(tab_group_color(group.tab_group), last.shown.alpha * group.shown.dim * 0.7))
-    end
-  end
-  for _, row in ipairs(self.rows) do
-    if row.area == area and row.shown and (row.lifted or false) == lifted then
-      if row.kind == "tab_group" then
-        draw_group()
-        group, last = row, nil
-      elseif group and row.parent == group then last = row end
-    end
-  end
-  draw_group()
   for _, row in ipairs(self.rows) do
     if row.area == area and row.bracket and row.shown and (row.lifted or false) == lifted then
       if row.bracket.first or not first then first, joined = row, false end
@@ -3544,8 +3376,7 @@ function SidebarView:draw_card(width, height, now)
   renderer.set_clip_rect(x, y, w, h)
   if alpha < 0.999 then renderer.push_transform(0, 0, 1, alpha) end
   if not card.row.tab then
-    text(block_name(card.row), tx, y + math.floor((h - style.font:get_height()) / 2),
-      card.row.tab_group and tab_group_color(card.row.tab_group) or style.dim)
+    text(card.row.name, tx, y + math.floor((h - style.font:get_height()) / 2), style.dim)
   elseif tab.draw(card.row.tab, tx, y + math.floor((h - m.terminal) / 2), x + w - 8 * SCALE - tx, m.terminal,
       {name_color = style.text, now = now, clock = self.clock}) then
     self.spinning = true
@@ -3566,12 +3397,12 @@ function SidebarView:draw_notice()
 end
 
 -- The search field shows only while a query is typed. It grows in and fades as it opens, and keeps the last query
--- while it closes. The hours field for a Snooze shows in its place.
+-- while it closes. The entry field shows in its place.
 function SidebarView:draw_search(width, height)
   local open = self.shown.search
   local input = self:field()
   if self:search_open() then
-    self.shown_input = {text = input.text, caret = input.caret, anchor = input.anchor, hours = self.hours ~= nil}
+    self.shown_input = {text = input.text, caret = input.caret, anchor = input.anchor, entry = self.entry}
   end
   local shown = self.shown_input
   if open <= 0.01 or not shown then return end
@@ -3586,8 +3417,10 @@ function SidebarView:draw_search(width, height)
     style.background)
   local icon = style.icon_font
   local ix = x + 8 * SCALE
-  if shown.hours then
+  if shown.entry and shown.entry.digits then
     clock(ix + (icon:get_width("L") - style.font:get_height() * 0.6) / 2, y + h / 2, style.accent)
+  elseif shown.entry then
+    dot(ix + icon:get_width("L") / 2, y + h / 2, TAG_RADIUS * SCALE, style.accent)
   else
     text("L", ix, y + math.floor((h - icon:get_height()) / 2), style.accent, icon)
   end
@@ -3607,7 +3440,7 @@ function SidebarView:draw_search(width, height)
     local left = offset_x(first)
     renderer.draw_rect(tx - scroll + left, ty, offset_x(last) - left, font:get_height(), style.selection)
   end
-  if shown.hours and shown.text == "" then text("Hours", tx + SCALE + caret_w * 2, ty, style.dim) end
+  if shown.entry and shown.text == "" then text(shown.entry.label, tx + SCALE + caret_w * 2, ty, style.dim) end
   text(shown.text, tx - scroll, ty, style.text)
   renderer.draw_rect(tx - scroll + caret_x + SCALE, ty, caret_w, font:get_height(), style.accent)
   renderer.set_clip_rect(0, 0, width, height)

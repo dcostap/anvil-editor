@@ -88,14 +88,12 @@ end
 
 local function failed(output) return output ~= nil and (output.is_error == true or output.process_failed == true) end
 
--- A message from another agent, or a scheduled prompt: who sent it, and its text without Anvil's header.
+-- A message from another agent: who sent it, and its text without Anvil's header.
 local function sent_by_agent(message)
   local text, kind = message.text, message.custom_type
   if kind == "anvil-task" or kind == "anvil-steering" or kind == "anvil-reply" then
     local author, body = text:match("^Anvil agent %w+ from ([^\n]+)\n[^\n]*\n\n(.*)$")
     return author or "Agent", body or text
-  elseif kind == "anvil-wakeup" then
-    return "Scheduled prompt", text
   end
 end
 

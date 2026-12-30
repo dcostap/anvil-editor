@@ -39,13 +39,13 @@ end
 ---The sections of an open Project, in their order: the main branch, the other branches with Tabs, the branches with
 ---work but without Tabs, and `Older` with the old ones. Each section has an `id`, its Git `item`, the `tabs` in it by
 ---their index in `panes`, and its branch `name`, which the main branch does not have. A section inside another one has
----that `parent`. Tabs in Tab Groups and Snoozed Tabs have no section. `is_collapsed(id, default)` tells whether the user
+---that `parent`. Snoozed Tabs have no section. `is_collapsed(id, default)` tells whether the user
 ---folded a section. A folded section has the `count` of what it hides, and its inner sections are not in the list.
 function sidebar_git.sections(panes, is_collapsed)
   local main = {id = "/main", main = true, item = panes.git.root, tabs = {}}
   local sections, by_name, by_group = {main}, {}, {}
   for index, item in ipairs(panes) do
-    if not item.tab_group and not item.snoozed then
+    if not item.snoozed then
       -- A split goes with its first Tab.
       local section = item.group and by_group[item.group] or item.branch and by_name[item.branch]
       if not section and item.branch then

@@ -362,52 +362,6 @@ test.describe("Dialog with a layout body", function()
     }
   end
 
-  test.it("sets a time from the dial, the quarters and typed digits", function()
-    local TimePicker = require "core.ui.time_picker"
-    local changes = {}
-    local picker = TimePicker {value = 540, on_change = function(value) changes[#changes + 1] = value; return value ~= 0 end}
-    local other = TextField {}
-    local instance = dialog.Dialog {title = "Time", body = layout.Column {picker, other}}
-    instance:open()
-    dialog.update()
-    -- The outer ring has the hours to 12, and the inner ring the later ones.
-    for hour = 0, 23 do
-      local x, y = picker:hour_point(hour)
-      test.equal(picker:hour_at(x, y), hour)
-    end
-    -- A drag gives one change, when it ends.
-    local x, y = picker:hour_point(3)
-    instance:on_modal_mouse_pressed("left", x, y, 1)
-    x, y = picker:hour_point(17)
-    instance:on_modal_mouse_moved(x, y)
-    test.equal(picker.value, 17 * 60); test.equal(#changes, 0)
-    instance:on_modal_mouse_released("left", x, y)
-    test.same(changes, {17 * 60})
-    local quarters = picker.quarters
-    x, y = quarters.x + quarters.w - 8, quarters.y + quarters.h / 2
-    instance:on_modal_mouse_pressed("left", x, y, 1)
-    instance:on_modal_mouse_released("left", x, y)
-    test.same(changes, {17 * 60, 17 * 60 + 45})
-    -- Typed digits apply on Enter, and take each minute.
-    for text, value in pairs {["930"] = 570, ["09:05"] = 545, ["9.5"] = 545, ["1807"] = 1087, ["1:30"] = 90, ["25"] = 125} do
-      instance:focus(other); instance:focus(picker)
-      instance:on_modal_text_input(text)
-      test.equal(picker.value, value, text)
-      picker:activate()
-      test.equal(changes[#changes], value, text)
-    end
-    -- Up and Down step the marked part. Minutes go to the next quarter.
-    instance:focus(other); picker:set_value(23 * 60 + 5); instance:focus(picker)
-    instance:perform("move_to_previous_line"); test.equal(picker.value, 5)
-    instance:perform("move_to_next_char"); instance:perform("move_to_previous_line"); test.equal(picker.value, 15)
-    instance:perform("move_to_next_line"); instance:perform("move_to_next_line"); test.equal(picker.value, 45)
-    -- Escape puts the time back first, then closes. A refused time goes back too.
-    instance:cancel(); test.equal(picker.value, 23 * 60 + 5); test.ok(instance.is_open)
-    instance:on_modal_text_input("0000"); picker:activate()
-    test.equal(changes[#changes], 0); test.equal(picker.value, 23 * 60 + 5)
-    instance:cancel(); test.not_ok(instance.is_open)
-  end)
-
   test.it("chooses from a Select's list with keys, typed letters and clicks, and keeps the Dialog open", function()
     open_editor("behind")
     local changes = {}

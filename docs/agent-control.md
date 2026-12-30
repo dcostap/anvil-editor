@@ -41,8 +41,6 @@ The default target is the caller's Project. Operations preserve focus unless `fo
 
 A `pane` or `terminal` close request approves the calling agent's own running Terminal Session, identified by its credential. Other Views keep their normal close checks, including unsaved files and busy Terminals in Navigation History. Reconnecting sessions still require confirmation. No `force` argument is available. Self-close can stop the agent before the tool reply arrives.
 
-Use `tab_group` to organize a Project's Tabs. `create` takes a `name`, and optionally a `color` and members as `panes` or `terminals`; the group takes the place of its first member. `update` changes the given fields, and `color: "none"` removes the color. `add` moves members into a `group`, also from another one. `ungroup` takes members out. `delete` removes the group and leaves its Tabs. `workspace_state` lists `tab_groups` in Sidebar order, and each Pane's `tab_group`. `pi_start` and `terminal_start` take a `tab_group` for the new Pane. Groups belong to loaded Projects; open a Project first to change its groups.
-
 “Anvil integration” means these editor operations. A request such as “snooze for 5 hours” means Anvil's Snooze, not a timer or delayed message.
 
 Call `snooze` with `action: "set"`, `seconds: 18000`, and a new `request_id` for five hours. Omit `pane` and `terminal` to use the calling agent's own Terminal Session. To target another Terminal, supply either its `pane` or its `terminal` ID, not both. A client without a Terminal credential must name a target.
@@ -168,8 +166,7 @@ An active turn can answer a steering request without ending its other work. If t
 | `memory_report` | Read process counters and Terminal allocations. Explicit `collect: true` adds a collection comparison and Lua owner census. |
 | `pane` | Create, split, move, focus, or close a Pane. Move it to another loaded Project. |
 | `project` | Open or unload a Project in the caller's Window, or fold or unfold its Sidebar row. |
-| `tab_group` | Create, change or delete a Tab Group, set its Wakeup and prompt, or put Panes in it and take them out. |
-| `snooze` | Set or remove Snooze for a Terminal's Pane, for a time or until its Tab Group wakes; default to the caller's Terminal. |
+| `snooze` | Set or remove Snooze for a Terminal's Pane; default to the caller's Terminal. |
 | `open_file` | Open a file at a line in a new Pane or split. |
 | `diff_open` | Open a Git diff in a new Pane or split, with Diff Notes on its lines. |
 | `code_open` | Open a Code Tour of editable file ranges, with optional notes. |

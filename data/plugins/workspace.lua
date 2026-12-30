@@ -267,17 +267,6 @@ local function journal_changes(key)
     if not now[id] then lines[#lines + 1] = "closed " .. old.text end
   end
   journal_panes.panes = now
-  -- Snapshots hold the prompts, so a line gives only a prompt's length.
-  local groups = {}
-  for _, group in ipairs(panes.tab_groups) do
-    groups[group.id] = string.format("%s name=%q wakes=%s prompt=%d", group.id, group.name,
-      group.wake and require("core.wakeup").text(group.wake) or "never", #(group.prompt or ""))
-    if groups[group.id] ~= journal_panes.groups[group.id] then lines[#lines + 1] = "group " .. groups[group.id] end
-  end
-  for id, text in pairs(journal_panes.groups) do
-    if not groups[id] then lines[#lines + 1] = "removed group " .. text end
-  end
-  journal_panes.groups = groups
   return lines
 end
 
@@ -362,8 +351,8 @@ local function save_workspace(during_use)
   local serialization_ended = system.get_time()
   local journal = journal_changes(key)
   if during_use and key == last_saved_key and text == last_saved_text and #journal == 0 then return true end
-  -- A change to the Panes or Tab Groups keeps a snapshot. Other changes, such as a cursor move, are too many.
-  local groups = common.serialize(pane_state and {pane_state.groups, pane_state.tab_groups} or {}, { sort = true })
+  -- A change to the Panes keeps a snapshot. Other changes, such as a cursor move, are too many.
+  local groups = common.serialize(pane_state and pane_state.groups or {}, { sort = true })
   local history = #journal > 0 or groups ~= last_saved_groups
   local saved, err
   if during_use then

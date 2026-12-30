@@ -105,29 +105,14 @@ function Scene.model()
   return model
 end
 
--- Tab Groups in a loaded Project: a scheduled one with a split, a Snoozed Terminal and a Terminal that needs the user,
--- a folded one and an empty one.
-local function add_tab_groups(model)
-  local panes = model[1].panes
-  for index, id in pairs({[1] = "work", [2] = "work", [3] = "work", [4] = "old", [6] = "work"}) do
-    panes[index].tab_group = id
-  end
-  table.insert(panes, 4, table.remove(panes, 6))
-  for index, item in ipairs(panes) do if item.group > 1 then item.group = index end end
-  -- Two Snoozed Tabs share a split in the group's Snoozed fold.
-  for index, title in ipairs {"npm run watch", "npm run lint"} do
-    local item = terminal_tab(20 + index, 20, "snoozed-" .. index, title, 2 * DAY, false, 5)
-    item.snoozed, item.tab_group = true, "work"
-    table.insert(panes, 4 + index, item)
-  end
-  panes.tab_groups = {
-    {id = "work", name = "Nightly checks", color = "green", wake = {minute = 540, days = {2, 3, 4, 5, 6}}, prompt = true},
-    {id = "old", name = "Reviews", color = "purple", wake = {minute = 1050}},
-    {id = "idle", name = "Later"},
-  }
+-- Tags on the first Project's Terminals, one of them with two.
+local function scene_tags()
+  return {list = {{id = 1, name = "waiting on others", color = "purple"}, {id = 2, name = "urgent", color = "red"},
+      {id = 3, name = "review", color = "blue"}},
+    sessions = {a = {[1] = true}, b = {[2] = true, [3] = true}, deepseek = {[3] = true}, h = {[2] = true}}}
 end
 
--- mode is nil, "wide", "search", "drag", "reorder", "groups", "menu" or "unload". The second Project is collapsed, so it shows only its agent's question and its
+-- mode is nil, "wide", "search", "drag", "reorder", "tags", "menu" or "unload". The second Project is collapsed, so it shows only its agent's question and its
 -- count. docs-site is collapsed in the main list, and its agent asks a question. The first Project's "npm run dev" Pane is snoozed, and its DeepSeek
 -- Terminal came back from a Snooze. A Dormant Project in the collapsed "Last week" group has an Unread Result.
 function Scene:new(mode)
@@ -145,13 +130,11 @@ function Scene:new(mode)
   end,
     {["branch:C:/Projects/anvil-editor:/older"] = false,
       ["branch:C:/Projects/anvil-editor:fix/pi-revival-reattach"] = mode == "wide",
-      ["tab_group:C:/Projects/anvil-editor:old"] = true, ["snoozed:C:/Projects/anvil-editor:work"] = false,
       ["snoozed:C:/Projects/anvil-editor"] = mode ~= "wide",
       ["project:D:/Work/Israel Mallo Mart\u{00ED}nez - ManualSistemas"] = true, ["project:C:/Projects/docs-site"] = true},
     {},
-    {c = os.time() + 3 * 60 * 60, ["snoozed-1"] = os.time() + 5 * 60 * 60, ["snoozed-2"] = os.time() + 5 * 60 * 60}, {deepseek = {from = os.time() - 3 * DAY - 25 * MINUTE, to = os.time() - 25 * MINUTE}},
-    mode == "groups" and {deepseek = {error = "Pi is not connected to Anvil"}} or nil)
-  if mode == "groups" or mode == "menu" then add_tab_groups(model) end
+    {c = os.time() + 3 * 60 * 60}, {deepseek = {from = os.time() - 3 * DAY - 25 * MINUTE, to = os.time() - 25 * MINUTE}},
+    (mode == "tags" or mode == "menu") and scene_tags() or nil)
   self.sidebar:set_model(model, 1)
   self.wide = mode == "wide"
   if mode == "search" then
@@ -222,7 +205,7 @@ function Scene:draw()
     self:start_reorder(width, height)
   end
   if self.menu then
-    -- The Context Menu of a Tab that is not selected, in a Tab Group with a Wakeup.
+    -- The Context Menu of a Tab that is not selected, with its tags.
     self.menu = false
     self.sidebar:set_size(width, height)
     self.sidebar:on_mouse_pressed("right", 150 * SCALE, tab_y(self.sidebar, "pane-3", 0.6))
