@@ -18,7 +18,7 @@ local function publish(path, value)
 end
 
 -- `open_ids` lists the Terminal Session records without a closed marker.
-function M.new(server, live_record, open_ids, saved_session, wakeup_terminal)
+function M.new(server, live_record, open_ids, saved_session)
   -- One Control for each Project, keyed by its path. It holds the Project's Pi conversations.
   local controls, registered = {}, {}
   local pending = {}
@@ -210,7 +210,10 @@ function M.new(server, live_record, open_ids, saved_session, wakeup_terminal)
         -- Device-only transcript options, not part of the MCP tool.
         local images = method == "agent_transcript" and args.images == true
         local background, draft = args.background, args.draft == true
-        args.images, args.background, args.draft = nil, nil, nil
+        local subagent, subagents = args.subagent, args.subagents
+        args.images, args.background, args.draft, args.subagent, args.subagents = nil, nil, nil, nil, nil
+        -- An older Pi ignores this, so its reply has no `subagent`, and the View does not take it for that conversation.
+        assert(subagent == nil or type(subagent) == "string" and #subagent <= 64 and subagent:match("^[%w_%-]+$"), "Invalid subagent")
         local value = control:call(method, args, sender, info)
         -- The sending Pi gets an explicit reply, as for its own `agent_send`.
         local peer = origin and origin.control.peers[origin_id]
@@ -223,6 +226,8 @@ function M.new(server, live_record, open_ids, saved_session, wakeup_terminal)
           local query = value
           query.options.images = images or nil
           query.options.draft = draft or nil
+          query.options.subagent = subagent
+          if type(subagents) == "number" and subagents >= 0 and subagents % 1 == 0 then query.options.subagents = subagents end
           if type(background) == "string" and #background <= 15 and (background == "" or background:match("^bg%-%d+$")) then
             query.options.background = background
           end
@@ -281,8 +286,7 @@ function M.new(server, live_record, open_ids, saved_session, wakeup_terminal)
     end, function() return client.dead end, "work:" .. client.device .. ":" .. params.caller)
   end
   -- Starts Pi in the Project `root`, or revives its Terminal `revive`. A Project that is not loaded loads without focus
-  -- first. `done(ok, result, code)` runs once, when the shell is ready, unless `dead()`. Without a loaded Project, no
-  -- Window can load one, and the code is "no_window".
+  -- first. `done(ok, result, code)` runs once, when the shell is ready, unless `dead()`.
   local function start(root, revive, dead, done)
     if not hub then return done(false, "Agent control is disabled", "disabled") end
     core.add_thread(function()
@@ -306,7 +310,7 @@ function M.new(server, live_record, open_ids, saved_session, wakeup_terminal)
         local endpoints
         hub:discover({}, function(found) endpoints = found end)
         while not endpoints do coroutine.yield(.05) end
-        if not endpoints[1] then return done(false, "Open Anvil on the desktop first", "no_window") end
+        if not endpoints[1] then return done(false, "Open Anvil on the desktop first", "not_loaded") end
         -- One that hangs, or an Anvil without the shell, cannot load a Project. Another one can.
         local loading, err
         for _, endpoint in ipairs(endpoints) do
@@ -344,7 +348,7 @@ function M.new(server, live_record, open_ids, saved_session, wakeup_terminal)
     end
     start(root, revive and params.terminal, function() return client.dead end, function(ok, result, code)
       if client.dead then return end
-      if not ok then return server.fail(client, id, code == "no_window" and "not_loaded" or code, result) end
+      if not ok then return server.fail(client, id, code, result) end
       if revive then
         return server.reply(client, id, {result = {terminal = result.terminal, pi = result.pi == true}})
       end
@@ -354,45 +358,6 @@ function M.new(server, live_record, open_ids, saved_session, wakeup_terminal)
   end
   methods["pi.new"] = function(client, id, params) return start_terminal(client, id, params, false) end
   methods["terminal.revive"] = function(client, id, params) return start_terminal(client, id, params, true) end
-  local prompts = require("core.wakeup_prompts").new {
-    log = server.log, terminal = wakeup_terminal,
-    start = function(project, terminal, done)
-      start(project, terminal, function() return false end, function(ok, result, code)
-        done(ok, not ok and result or nil, code == "no_window")
-      end)
-    end,
-    send = function(terminal, command)
-      local record = live_record(terminal)
-      local item = record and observe(record)
-      local peer = item and item.control.peers[terminal]
-      -- A receipt of a Pi that stopped reporting proves nothing.
-      if not peer or system.get_time() - peer.seen >= 10 then return nil, "Pi is not connected to Anvil" end
-      local receipt = peer.receipts[command.id]
-      if receipt and receipt.status == "failed" and receipt.attempt ~= command.attempt then
-        -- The user asked for another try.
-        peer.receipts[command.id], receipt = nil, nil
-      end
-      if receipt then
-        if receipt.error == "Unknown Pi control operation" then receipt.error = "Reload this Pi to get Anvil's new extension" end
-        return receipt
-      end
-      local ok, err = pcall(item.control.queue_agent_command, item.control, {terminal = terminal}, command)
-      return nil, not ok and tostring(err) or nil
-    end,
-  }
-  core.add_thread(function()
-    -- Anvil starts this server first. Its Projects need a moment to load.
-    local next_check = system.get_time() + 5
-    while true do
-      local clock = system.get_time()
-      if clock >= next_check then
-        next_check = clock + 5
-        core.try(prompts.check, prompts, os.time())
-      end
-      core.try(prompts.deliver, prompts, os.time(), clock)
-      coroutine.yield(1)
-    end
-  end)
   -- `terminal.snooze {project, terminal, seconds}` snoozes the Terminal's Pane in the loaded Project, as the Sidebar
   -- does. Without `seconds`, it removes the Snooze.
   methods["terminal.snooze"] = function(client, id, params)
@@ -510,6 +475,17 @@ function M.new(server, live_record, open_ids, saved_session, wakeup_terminal)
       return server.fail(client, id, "invalid_request", "Name the conversation, and a draft of at most 32768 bytes")
     end
     pi_command(client, id, params, {action = "draft", text = text, base = base}, "Pi did not take the draft")
+  end
+  -- `pi.subagent {project, terminal, instance, agent, operation, text}` sends `text` to a subagent of an optional Pi
+  -- extension (`operation = "send"`), or stops it ("stop"). A finished one goes on with the message.
+  methods["pi.subagent"] = function(client, id, params)
+    local stop, text = params.operation == "stop", params.text
+    if type(params.instance) ~= "string" or type(params.agent) ~= "string" or #params.agent > 64
+        or not stop and (params.operation ~= "send" or type(text) ~= "string" or #text > 32768) then
+      return server.fail(client, id, "invalid_request", "Name the conversation, a subagent, and a message or a stop")
+    end
+    pi_command(client, id, params, {action = "subagent", agent = params.agent, operation = params.operation,
+      text = not stop and text or nil}, "The subagent did not confirm it")
   end
   -- `pi.compact {project, terminal, instance, provider, model, instructions}` compacts Pi's context while Pi is idle.
   -- With a model, a Pi extension compacts with that model. The reply comes when Pi starts the compaction; the

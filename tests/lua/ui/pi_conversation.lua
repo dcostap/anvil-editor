@@ -31,7 +31,18 @@ local function fake_pi()
     for i, entry in ipairs(pi.entries) do if entry.id == id then return i end end
   end
   function pi:answer(method, params)
-    if method == "agent_transcript" then
+    if method == "agent_transcript" and params.subagent then
+      -- A subagent's own conversation. `talks` has its entries, and `agents` its row.
+      local row
+      for _, agent in ipairs(self.agents) do if agent.id == params.subagent then row = agent end end
+      local messages, seen = {}, params.after == nil
+      for _, entry in ipairs(self.talks[params.subagent] or {}) do
+        if seen then messages[#messages + 1] = entry end
+        seen = seen or entry.id == params.after
+      end
+      return nil, {instance = "i1", messages = messages, active_turn = row.active, subagent = row,
+        context = {tokens = row.context_tokens, window = row.context_window, percent = 25, auto = true}}
+    elseif method == "agent_transcript" then
       if params.overview then
         return nil, {commands = {{name = "mean", source = "prompt", text = "Get what I mean?"},
           {name = "simple", source = "prompt", description = "Simplicity"},
@@ -56,7 +67,8 @@ local function fake_pi()
       return nil, {instance = "i1", messages = messages, active_turn = self.working, context = self.context,
         next_before = not params.after and first > 1 and self.entries[first].id or nil,
         partial_message = self.partial and {text = self.partial}, prompt_suggestion = self.suggestion,
-        draft = params.draft and self.draft or nil}
+        draft = params.draft and self.draft or nil,
+        subagents = self.agents and params.subagents and {revision = 1, agents = self.agents} or nil}
     elseif method == "agent_read" then
       return nil, {model = self.model, thinking = self.thinking, waiting_for_user = self.question ~= nil,
         activity = {phase = self.working and "thinking" or "idle", since = os.time() * 1000, tools = self.tools or {},
@@ -81,8 +93,12 @@ local function fake_pi()
     end
     return nil, {}
   end
-  pi.client = {request = function(_, method, params, _, on_reply)
-    core.add_thread(function() on_reply(pi:answer(method, params)) end)
+  pi.client = {features = {"pi.subagent"}, request = function(_, method, params, _, on_reply)
+    core.add_thread(function()
+      local err, result = pi:answer(method, params)
+      -- As over the wire, the View gets its own tables.
+      on_reply(err, result and json.decode(json.encode(result)))
+    end)
   end}
   return pi
 end
@@ -293,6 +309,26 @@ test.describe("Pi Conversation", function()
     conversation.box:set_text("")
     press("escape")
     test.is_nil(conversation:ghost(), "Escape must dismiss the prediction")
+  end)
+
+  test.it("starts the hint and the predicted prompt at the caret, also after a space in the empty box", function(context)
+    local conversation = open(context)
+    local draw_text, starts = renderer.draw_text, {}
+    renderer.draw_text = function(font, text, x, ...)
+      starts[text] = x
+      return draw_text(font, text, x, ...)
+    end
+    context.finish = function() renderer.draw_text = draw_text end
+    core.on_event("textinput", " ")
+    test.equal(conversation.box:get_text(), "")
+    local function at_caret(text)
+      local caret = conversation.box:get_caret_screen_position(1, 1)
+      test.ok(caret > conversation.box.position.x, "The space did not move the caret")
+      wait_until(function() core.redraw = true; return starts[text] == caret end, text .. " does not start at the caret")
+    end
+    at_caret("Message Pi")
+    context.pi.suggestion = "run the tests"
+    at_caret("run the tests")
   end)
 
   test.it("chooses the model and the thinking level from a list", function(context)
@@ -783,6 +819,134 @@ test.describe("Pi Conversation", function()
     test.equal(settings.open_pi_as_conversation, false)
     test.equal(command.get_status(name), false)
     test.equal(dofile(path).config.plugins.terminal.open_pi_as_conversation, false)
+  end)
+
+  -- A Pi with a batch of two subagents, and one that the first of them started.
+  local function with_agents(context)
+    local function agent(id, title, value)
+      value.id, value.title, value.model, value.created_at = id, title, {provider = "local", id = "gpt-5"}, #context.pi.agents + 1
+      value.active = value.status == "running"
+      table.insert(context.pi.agents, value)
+    end
+    context.pi.agents, context.pi.talks = {}, {}
+    agent("sa-old", "Old review", {status = "completed", managed = true, settled_at = 5000})
+    agent("sa-1", "Grid sizing", {status = "running", managed = true, batch = "b1", batch_title = "Milestone", activity = "bash — make",
+      started_at = (os.time() - 90) * 1000, context_tokens = 50, context_window = 200, cost = 0.5, thinking = "low"})
+    agent("sa-2", "Resize form", {status = "failed", managed = true, batch = "b1", batch_title = "Milestone", activity = "No credit",
+      started_at = 1000, settled_at = 5000})
+    agent("sa-3", "Read the docs", {status = "running", parent = "sa-1", started_at = os.time() * 1000})
+    context.pi.talks["sa-1"] = {{id = "s1", role = "user", text = "Size the grid"}, {id = "s2", role = "assistant", text = "Halfway"}}
+    context.pi.talks["sa-3"] = {{id = "n1", role = "user", text = "Read them"}}
+    return {
+      {id = "u1", role = "user", text = "Start two agents"},
+      {id = "a1", role = "assistant", text = tool("subagent_start", {title = "Milestone"}), tool_call_ids = {"c1"}},
+      {id = "r1", role = "toolResult", tool_name = "subagent_start", tool_call_id = "c1", text = "Started", subagents = {"sa-1", "sa-2"}},
+      {id = "a2", role = "assistant", text = "They run."},
+    }
+  end
+
+  test.it("shows the subagents where Pi started them, and the ones that run above the message box", function(context)
+    local conversation = open(context, with_agents(context))
+    zone(conversation, "agent:r1:agents:sa-1")
+    zone(conversation, "agent:r1:agents:sa-2")
+    zone(conversation, "agent:live:sa-1")
+    zone(conversation, "agent:live:sa-3")
+    local shown = {}
+    for _, row in ipairs(conversation.live_rows) do shown[#shown + 1] = row.agent and row.agent.id or row.title end
+    test.same(shown, {"Milestone", "sa-1", "sa-3", "sa-2"}, "A batch stays together, and an agent goes below its parent")
+    test.ok(command.perform("conversation:show_subagents"))
+    test.equal(#conversation.picker.rows, 4, "The list has the finished ones too")
+    press("escape")
+    context.pi.agents[2].active, context.pi.agents[2].status, context.pi.agents[2].settled_at = false, "completed", 6000
+    context.pi.agents[4].active, context.pi.agents[4].status, context.pi.agents[4].settled_at = false, "completed", 6000
+    wait_until(function() return #conversation.live_rows == 0 and conversation.live_h == 0 end, "The finished agents did not leave")
+  end)
+
+  test.it("shows nothing about subagents for a Pi without them", function(context)
+    local conversation = open(context, talk())
+    context.pi.working = true
+    wait_until(function() return conversation.working end, "Pi does not work")
+    test.same({conversation.agent_count, conversation.live_h}, {0, 0})
+    test.not_ok(command.perform("conversation:show_subagents"))
+  end)
+
+  test.it("opens a subagent's session, sends it a message and stops it", function(context)
+    local conversation, view = open(context, with_agents(context))
+    core.on_event("textinput", "For Pi")
+    click(view, zone(conversation, "agent:live:sa-1"))
+    local child = conversation.aside.view
+    wait_until(function() return #child.items == 2 end, "The session did not show")
+    test.equal(child.items[2].text:get_text(), "Halfway")
+    test.equal(core.active_view, child.box, "The keys must go to the subagent")
+    test.equal(panes.pane_for_view(child.box).current_view, view)
+    table.insert(context.pi.talks["sa-1"], {id = "s3", role = "assistant", text = "Nearly done"})
+    wait_until(function() return #child.items == 3 end, "The session did not follow the subagent")
+
+    -- Its messages go to the subagent. Commands that would change Pi stay text.
+    core.on_event("textinput", "/undo")
+    test.is_nil(child.picker, "A subagent has no /undo")
+    press("return")
+    local function sent()
+      for _, request in ipairs(context.pi.sent) do if request.method == "pi.subagent" then return request.params end end
+    end
+    wait_until(sent, "The message did not reach the subagent")
+    test.same({sent().agent, sent().operation, sent().text, sent().instance}, {"sa-1", "send", "/undo", "i1"})
+    context.pi.sent = {}
+    click(view, zone(child, "send"))
+    wait_until(sent, "The stop did not reach the subagent")
+    test.same({sent().agent, sent().operation}, {"sa-1", "stop"})
+    test.equal(#context.pi.sent, 1, "Pi itself must go on")
+
+    -- An unsent message waits for its subagent.
+    core.on_event("textinput", "Later")
+    test.ok(press("escape"))
+    test.is_nil(conversation.aside)
+    test.equal(core.active_view, conversation.box)
+    test.equal(conversation.box:get_text(), "For Pi")
+    click(view, zone(conversation, "agent:live:sa-1"))
+    test.equal(conversation.aside.view.box:get_text(), "Later")
+    click(view, zone(conversation, "aside:close"))
+    test.is_nil(conversation.aside)
+  end)
+
+  test.it("only shows the session of a subagent's own subagent, and goes back to its parent", function(context)
+    local conversation, view = open(context, with_agents(context))
+    click(view, zone(conversation, "agent:live:sa-3"))
+    local child = conversation.aside.view
+    wait_until(function() return #child.items == 1 end, "The session did not show")
+    core.on_event("textinput", "Hello")
+    press("return")
+    test.same({child.box:get_text(), child.box_h, #child.outbox}, {"", 0, 0}, "Pi cannot reach it")
+    click(view, zone(conversation, "aside:back"))
+    test.equal(conversation.aside.view.subagent, "sa-1")
+    zone(conversation.aside.view, "agent:live:sa-3")
+  end)
+
+  test.it("closes the subagent's session when Pi starts another conversation", function(context)
+    local conversation, view = open(context, with_agents(context))
+    click(view, zone(conversation, "agent:live:sa-1"))
+    local answer = context.pi.answer
+    context.pi.answer = function(pi, method, params)
+      if method == "agent_transcript" and params.instance == "i1" then return {code = "replaced", message = "Another one"} end
+      pi.agents = nil
+      return answer(pi, method, params)
+    end
+    wait_until(function() return not conversation.aside end, "The old session still shows")
+    test.equal(core.active_view, conversation.box)
+    wait_until(function() return conversation.agent_count == 0 end, "The old subagents still show")
+  end)
+
+  test.it("warns about a cold cache only after a long quiet time", function(context)
+    local entries = talk()
+    entries[5] = {id = "a2", role = "assistant", text = "Fixed", timestamp = os.date("!%Y-%m-%dT%H:%M:%S.000Z", os.time() - 600)}
+    local conversation = open(context, entries)
+    test.is_nil(conversation:cold_for())
+    table.insert(context.pi.entries, {id = "a3", role = "assistant", text = "Old", timestamp = os.date("!%Y-%m-%dT%H:%M:%S.000Z", os.time() - 3900)})
+    wait_until(function() return conversation:cold_for() end, "The warning did not show")
+    test.ok(math.abs(conversation:cold_for() - 3900) < 60)
+    context.pi.working = true
+    wait_until(function() return conversation.working end, "Pi does not work")
+    test.is_nil(conversation:cold_for(), "Pi just used the cache")
   end)
 
   test.it("shows the shell again when Pi ends", function(context)

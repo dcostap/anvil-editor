@@ -84,6 +84,7 @@ end
 
 return function(Conversation)
   local sizes = Conversation.sizes
+  Conversation.parts = {icon = draw_icon, spinner = draw_spinner, faded = draw_faded, centered = centered}
 
   -- The hover look of `id`, which fades. Returns its amount from 0 to 1.
   function Conversation:fade(id, on)
@@ -193,7 +194,7 @@ return function(Conversation)
     local ghost = box == self.focused and self:ghost()
     if not ghost then return end
     local font, line = live_fonts.body(box), #box.buffer.lines
-    local x, y = box:get_line_screen_position(line, #box.buffer.lines[line])
+    local x, y = box:get_caret_screen_position(line, #box.buffer.lines[line])
     y = y + centered(font, live_fonts.body_line_height(box))
     self.kbd = self.kbd or Kbd {keys = "tab"}
     local kbd_w = self.kbd:content_width()
@@ -210,7 +211,8 @@ return function(Conversation)
     local started = busy and self.running[step.id or ""]
     local since = started and started.since
     -- A call without a start waits for the ones before it.
-    self:draw_row(item, x, y, width, {icon = tool_icon(step.name), title = step.name, summary = item.summary or step.summary, time = step.time,
+    self:draw_row(item, x, y, width, {icon = tool_icon(step.name), title = step.name,
+      summary = step.agents and step.name ~= "subagent_start" and self:agent_titles(step.agents) or item.summary or step.summary, time = step.time,
       busy = started ~= nil and started ~= false, tone = step.failed and ui.tone_color("danger") or nil,
       trail = since and transcript.elapsed(os.time() - since / 1000)
         or step.seconds and step.seconds >= 0.1 and transcript.duration(step.seconds) or nil})
@@ -274,6 +276,7 @@ return function(Conversation)
       self:draw_row(item, x, y, width, {icon = ICONS.summary, title = item.block.title, time = item.block.time,
         summary = transcript.summary_preview(item.block.text)})
     elseif item.kind == "step" then draw_step(self, item, x, y, width)
+    elseif item.kind == "agents" then self:draw_agent_rows(item.rows, x, y, width, item.h, item.key, item)
     elseif item.kind == "run" then
       local summary, failures = transcript.run_summary(item.block, item.count)
       self:draw_row(item, x, y, width, {icon = ICONS.steps, title = item.count .. (item.count == 1 and " step" or " steps"), summary = summary,
@@ -308,6 +311,7 @@ return function(Conversation)
   -- Above the message box: the lists, the details, and what Pi does now
 
   function Conversation:draw_picker_row(picker, row, x, y, w, h, state)
+    if picker.kind == "agents" then return self:draw_agent_row(row, x, y, w, h) end
     local m, font, meta = ui.metrics(), ui.font(), ui.role_font("description")
     local left, right = x + m.pad_x, x + w - m.pad_x
     if row.current then
@@ -431,9 +435,11 @@ return function(Conversation)
     local pad, w = m.row_pad_x, math.min(self.box_w, math.floor(340 * SCALE))
     local lines, h = usage_lines(self), 0
     for _, line in ipairs(lines) do h = h + line.h end
+    local compacts = not self.subagent
     popover.button = popover.button or Button {label = "Compact", size = "small"}
     popover.model_button = popover.model_button or Button {label = "Compact with model", size = "small"}
     local model_w, button_h = popover.model_button:measure()
+    if not compacts then button_h = -m.gap end
     local box = popover.box or {}
     popover.box = box
     box.w, box.h = w, h + button_h + m.gap + 2 * pad
@@ -457,6 +463,7 @@ return function(Conversation)
       button:draw(false)
     end
     local room = w - 2 * pad
+    if not compacts then ui.pop_look(pushed); return end
     if self:compacts_with_model() then
       room = room - model_w - m.gap
       draw_button(popover.model_button, "compact_model", box.x + pad + room + m.gap, model_w, function() self:pick_compact_model() end)
@@ -501,7 +508,8 @@ return function(Conversation)
   -- background are at the right.
   local function draw_status_line(self, x, y, width)
     local font, label, color = ui.role_font("description"), nil, style.dialog_text_muted
-    local h, right = font:get_height(), x + width
+    local h = font:get_height()
+    local right = self:draw_agent_count(x + width, y)
     local jobs = self.jobs
     if jobs and #jobs > 0 then
       local job = jobs[1]
@@ -536,6 +544,8 @@ return function(Conversation)
       local tx = renderer.draw_text(font, label, x, y, style.dialog_text)
       if time then renderer.draw_text(font, time, tx + ui.metrics().gap, y, style.dialog_text_muted) end
       return
+    elseif self:cold_for() then
+      label, color = "The cache is probably cold · idle " .. transcript.span(self:cold_for()), ui.tone_color("warning")
     end
     if label then renderer.draw_text(font, ui.fit_text(font, label, right - x - ui.metrics().gap), x, y, color) end
   end
@@ -570,10 +580,11 @@ return function(Conversation)
 
     -- Records the zone of a part and draws its hover look. Returns whether the pointer is over it.
     local function part_zone(id, left, w, action)
-      local hovered = self:zone(id, left, y, w, h, action)
+      local hovered = action and self:zone(id, left, y, w, h, action)
       draw_faded("ghost_hover", self:fade(id, hovered), left, y, w, h, m.small_radius)
       return hovered
     end
+    local changes = not self.subagent
     -- `model` puts the mark of the model's maker before the label, as in the Project Sidebar.
     local function choice(id, label, action, model)
       local mark = agent_icons.provider(model) and agent_icons.width("pi", h) or 0
@@ -586,10 +597,10 @@ return function(Conversation)
     end
     if self.model then
       if self.thinking then
-        choice("thinking", self.thinking == "off" and "thinking off" or self.thinking, function() self:pick_thinking() end)
+        choice("thinking", self.thinking == "off" and "thinking off" or self.thinking, changes and function() self:pick_thinking() end)
       end
       local model = tostring(self.model.id)
-      choice("model", ui.fit_text(font, model, width * 0.4), function() self:pick_model("") end, model)
+      choice("model", ui.fit_text(font, model, width * 0.4), changes and function() self:pick_model("") end, model)
       right = right - gap
     end
 
@@ -660,6 +671,21 @@ return function(Conversation)
     end
   end
 
+  local function draw_box(self)
+    local box = self.box
+    self:draw_frame(box, self.box_x, self.box_y, self.box_w, self.box_h)
+    if box:get_text() == "" and not self:ghost() then
+      -- A space in an empty box moves only the caret.
+      local font, x, y = live_fonts.body(box), box:get_caret_screen_position(1, 1)
+      local label = "Message " .. (self.agent and tostring(self.agent.title) or "Pi")
+      renderer.draw_text(font, ui.fit_text(font, label, box.position.x + box.size.x - x), x, y + centered(font, live_fonts.body_line_height(box)),
+        style.dialog_placeholder)
+    end
+    box:draw()
+    self:draw_ghost(box)
+    self:draw_send(box, self.box_x, self.box_y, self.box_w, self.box_h)
+  end
+
   function Conversation:draw()
     self:draw_background(style.background)
     self.zones.count = 0
@@ -673,7 +699,7 @@ return function(Conversation)
       end
     end
     if #self.items == 0 then
-      local label = self.loaded and "New conversation"
+      local label = self.loaded and (self.working and "Starting" or "New conversation")
         or self.failing_since and system.get_time() - self.failing_since > 8 and self.failure or "Connecting to Pi"
       local font = ui.role_font("title")
       common.draw_text(font, style.dialog_text_muted, ui.fit_text(font, label, width), "center", x, self.position.y, width,
@@ -686,17 +712,9 @@ return function(Conversation)
       local zone = self.zones[i]
       zone.h = math.min(zone.h, bottom - zone.y)
     end
+    self:draw_live(x, width)
     draw_status_line(self, x, self.box_y - ui.role_font("description"):get_height() - m.gap, width)
-    local box = self.box
-    self:draw_frame(box, self.box_x, self.box_y, self.box_w, self.box_h)
-    if box:get_text() == "" and not self:ghost() then
-      local font, _, y = live_fonts.body(box), box:get_line_screen_position(1, 1)
-      renderer.draw_text(font, "Message Pi", box.position.x, y + centered(font, live_fonts.body_line_height(box)),
-        style.dialog_placeholder)
-    end
-    box:draw()
-    self:draw_ghost(box)
-    self:draw_send(box, self.box_x, self.box_y, self.box_w, self.box_h)
+    if not self.read_only then draw_box(self) end
     draw_footer(self, x, width)
     -- A message on its way from the box draws over the box.
     for _, item in ipairs(self.items) do

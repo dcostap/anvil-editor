@@ -74,6 +74,8 @@ function file_menu.items(picker, index)
     end
     if on_this_pc then
       add({ label = "Reveal in Explorer", icon = icons.reveal, command = "fuzzy:reveal_selected_in_explorer" })
+    elseif not folder and not foreign then
+      add(after_close("Download and Show in Explorer", icons.reveal, "machine:download_file", path))
     end
     if not foreign then
       add(after_close("Open Terminal Here", icons.terminal, "terminal:open_at_current_path"))

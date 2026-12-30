@@ -65,57 +65,6 @@ test.describe("Agent editor control", function()
     test.is_nil(panes.find(pane.id))
   end)
 
-  test.it("organizes Panes in Tab Groups once, without taking focus", function()
-    local function open() return panes.create { factory = function() return View() end } end
-    local a, b, c = open(), open(), open()
-    panes.focus(a)
-    local create = {action = "create", name = "Night", color = "green", panes = {b.id}, request_id = "g1"}
-    local made = control:call("tab_group", create, "agent")
-    test.equal(control:call("tab_group", create, "agent").group, made.group)
-    control:call("tab_group", {action = "add", group = made.group, panes = {c.id}, request_id = "g2"}, "agent")
-    local state = control:call("workspace_state", {}, "agent")
-    test.equal(#state.tab_groups, 1)
-    test.equal(state.tab_groups[1].name, "Night"); test.equal(state.tab_groups[1].color, "green")
-    test.equal(table.concat(state.tab_groups[1].panes, ","), b.id .. "," .. c.id)
-    test.equal(state.panes[b.id].tab_group, made.group); test.equal(state.panes[a.id].tab_group, nil)
-    local changed = control:call("tab_group", {action = "update", group = made.group, name = "Day", color = "none",
-      request_id = "g3"}, "agent")
-    test.equal(changed.name, "Day"); test.equal(changed.color, nil)
-    local woken = control:call("tab_group", {action = "update", group = made.group, wake_time = "09:00",
-      wake_days = {"fri", "mon"}, request_id = "w1"}, "agent")
-    test.equal(woken.wakeup.time .. " " .. table.concat(woken.wakeup.days, ","), "09:00 mon,fri")
-    test.ok(woken.wakeup.next > os.time())
-    -- A new time alone keeps the days.
-    woken = control:call("tab_group", {action = "update", group = made.group, wake_time = "7:30", request_id = "w2"}, "agent")
-    test.equal(woken.wakeup.time .. " " .. table.concat(woken.wakeup.days, ","), "07:30 mon,fri")
-    local storage = require "core.storage"
-    woken = control:call("tab_group", {action = "update", group = made.group, wake_prompt = "Go on", request_id = "w4"}, "agent")
-    test.equal(woken.wake_prompt, "Go on"); test.equal(woken.prompts_not_sent, nil)
-    storage.save("wakeups", "state", {done = {}, pending = {
-      {id = "wake-" .. made.group .. "-5", terminal = "t1", time = 5, failed = 6, error = "No API key"},
-      {id = "wake-" .. made.group .. "-5", terminal = "t2", time = 5}, {id = "wake-other-5", terminal = "t3", failed = 6}}})
-    test.same(control:call("workspace_state", {}, "agent").tab_groups[1].prompts_not_sent,
-      {{terminal = "t1", time = 5, error = "No API key"}})
-    storage.clear("wakeups")
-    test.equal(control:call("tab_group", {action = "update", group = made.group, wake_prompt = "", request_id = "w5"},
-      "agent").wake_prompt, nil)
-    test.equal(control:call("tab_group", {action = "update", group = made.group, wake_time = "none",
-      request_id = "w3"}, "agent").wakeup, nil)
-    control:call("tab_group", {action = "ungroup", panes = {b.id}, request_id = "g4"}, "agent")
-    test.equal(b.group.tab_group, nil)
-    control:call("tab_group", {action = "delete", group = made.group, request_id = "g5"}, "agent")
-    test.equal(control:call("workspace_state", {}, "agent").tab_groups, nil)
-    test.equal(panes.active(), a)
-    test.equal(#panes.ordered(), 3)
-    for index, args in ipairs {{action = "create"}, {action = "update", group = "missing", name = "x"},
-      {action = "create", name = "x", wake_time = "noon"}, {action = "create", name = "x", wake_days = {"mon"}},
-      {action = "add", group = made.group}, {action = "create", name = "x", panes = {"pane-999"}}} do
-      args.request_id = "bad" .. index
-      test.equal(pcall(control.call, control, "tab_group", args, "agent"), false)
-    end
-    test.equal(#require("core.tab_groups").list(), 0)
-  end)
-
   test.it("lists other Panes when a restored Terminal cannot open its session", function()
     local terminal = require "plugins.terminal"
     local id = "0123456789abcdef0123456789abcdef"
@@ -268,18 +217,6 @@ test.describe("Agent editor control", function()
       test.is_nil(storage.load("sidebar", "snoozes")["caller-terminal"])
       test.not_ok(panes.is_snoozed(source))
       test.equal(panes.active(), focused)
-      -- Until the group wakes needs a Tab Group with a Wakeup.
-      local groups = require "core.tab_groups"
-      local group = test.ok(groups.create({name = "Daily"}, {source}))
-      local until_wake = {action = "set", until_group_wakes = true, request_id = "early"}
-      test.equal(pcall(control.call, control, "snooze", until_wake, "caller-terminal"), false)
-      test.ok(groups.update(group.id, {wake = {minute = 540}}))
-      until_wake.request_id = "daily"
-      local daily = control:call("snooze", until_wake, "caller-terminal")
-      test.equal(os.date("%H:%M", daily.until_time), "09:00")
-      test.equal(storage.load("sidebar", "snoozes")["caller-terminal"], daily.until_time)
-      control:call("snooze", {action = "remove", pane = source.id, request_id = "wake-daily"}, "local")
-      groups.remove(group.id)
       test.equal(pcall(function()
         control:call("snooze", {action = "set", seconds = 60, pane = focused.id, request_id = "file"}, "local")
       end), false, "A file Pane cannot snooze")

@@ -42,6 +42,8 @@ local DRAFT_PAUSE = 0.2
 -- The working line and the running tools move this often. A smooth animation would draw each frame for hours.
 local WORKING_FRAME = 0.1
 local FOLD_RATE = 18
+-- Providers keep a prompt cache for up to an hour. The next message after this much quiet can cost a whole new prompt.
+local CACHE_SECONDS = 50 * 60
 
 -- Commands that the Conversation runs itself. Pi runs its prompts and skills, and Pi's Terminal the rest.
 local NATIVE = {
@@ -49,11 +51,12 @@ local NATIVE = {
   {name = "thinking", description = "Choose the thinking level"},
   {name = "undo", description = "Go back to before your last message, and edit it"},
   {name = "tree", description = "Go back to one of your messages"},
-  {name = "copy", description = "Copy Pi's last message"},
-  {name = "copy-all", description = "Copy the whole conversation"},
+  {name = "copy", description = "Copy Pi's last message", reads = true},
+  {name = "copy-all", description = "Copy the whole conversation", reads = true},
   {name = "compact", description = "Compact the context"},
-  {name = "usage", description = "Show the context and the usage limits"},
+  {name = "usage", description = "Show the context and the usage limits", reads = true},
 }
+-- The Conversation of a subagent runs only the ones with `reads`. The others change Pi itself.
 local NATIVE_NAMES = {}
 for _, item in ipairs(NATIVE) do item.source = "native"; NATIVE_NAMES[item.name] = item end
 
@@ -69,18 +72,26 @@ local function text_or_nil(value) return type(value) == "string" and value ~= ""
 ---  shown()           whether the user can see the View now
 ---  open_terminal(text)  shows Pi's Terminal, and types `text` there when given
 ---  add_box(box), remove_box(box)  follow each box that can have the focus
+---  subagent, owner  the row of a subagent to show in place of Pi, and the Conversation of that Pi
 function Conversation:new(session)
   Conversation.super.new(self)
   self.session = session
   self.scrollable = true
+  self.owner, self.agent = session.owner, session.subagent
+  self.subagent = self.agent and self.agent.id
+  -- Pi reaches only the subagents that it started itself.
+  self.read_only = self.agent ~= nil and self.agent.managed ~= true
   self.commands, self.uploads, self.files, self.zones = {}, 0, {}, {}
   self.open, self.texts, self.folds, self.moves, self.births, self.seen, self.running = {}, {}, {}, {}, {}, {}, {}
-  self.stick, self.last_max, self.content_h, self.box_h = true, 0, 0, 0
+  self.stick, self.last_max, self.content_h, self.box_h, self.live_h = true, 0, 0, 0, 0
   self.selection = Selection(self)
   -- The box below the messages, and the box that takes the keys: this one, a message that the user edits, or a list's.
   self.box = self:new_box("")
   self.focused = self.box
+  self.box.buffer.read_only = self.read_only
+  self:forget_agents()
   self:reset()
+  if self.owner then self.instance, self.setup = self.owner.instance, self.owner.setup end
   -- An unfocused window runs only background threads, and a visible conversation must still follow Pi.
   core.add_background_thread(function() self:follow() end)
 end
@@ -185,6 +196,7 @@ function Conversation:request(method, params, on_reply, bytes)
   if not client or not terminal then
     return on_reply({code = "offline", message = why or "Pi is not connected"})
   end
+  if method == "agent_transcript" then params.subagent = self.subagent end
   params.project, params.terminal = self.session.project(), terminal
   client:request(method, params, bytes, function(err, result, body)
     if self.closed then return end
@@ -220,6 +232,13 @@ function Conversation:act(method, params, on_done, on_fail)
   end)
 end
 
+-- True when Pi's Machine knows `method`.
+local function supports(self, method)
+  local client = self.session.client()
+  for _, name in ipairs(client and client.features or EMPTY) do if name == method then return true end end
+  return false
+end
+
 local function page_options(self)
   return {instance = self.instance, format = "json", include_tools = true, limit = PAGE, max_chars = PAGE_CHARS,
     tool_chars = TOOL_CHARS}
@@ -240,7 +259,7 @@ function Conversation:follow()
       while not self.closed and not self.hurry do
         now = system.get_time()
         if now >= deadline or self.draft_due and now >= self.draft_due then break end
-        if shown and self.working and now >= frame then core.redraw, frame = true, now + WORKING_FRAME end
+        if shown and (self.working or self.live_count > 0) and now >= frame then core.redraw, frame = true, now + WORKING_FRAME end
         coroutine.yield(0.05)
       end
       self.hurry = false
@@ -308,16 +327,21 @@ end
 -- Reads what is new. Returns true when Pi has more.
 function Conversation:refresh()
   local options = page_options(self)
-  options.include_partial, options.draft, options.background = true, true, ""
+  options.include_partial = true
+  if not self.subagent then
+    options.draft, options.background = true, ""
+    if supports(self, "pi.subagent") then options.subagents = self.agents_revision or 0 end
+  end
   local last = self.messages[#self.messages]
   options.after = last and last.id
   local err, result = self:call("agent_transcript", options)
   if self.closed then return end
   if err then
     local message = tostring(err.message or err.code)
-    if err.code == "replaced" then
+    if err.code == "replaced" and not self.subagent then
       -- Pi started another conversation in this Terminal.
       self:reset()
+      self:forget_agents()
       self.instance, self.setup, self.pi_context, self.rewound, self.pi_draft, self.failed_draft = nil, nil, nil, nil, nil, nil
       return true
     elseif message:find("current branch", 1, true) then
@@ -332,6 +356,11 @@ function Conversation:refresh()
     return
   end
   self.failure, self.failing_since = nil, nil
+  if self.subagent and type(result.subagent) ~= "table" then
+    -- This is Pi's own conversation.
+    self.failure, self.failing_since = "Reload this Pi to get Anvil's new extension", 0
+    return
+  end
   local more = self:receive(result)
   self:read_status()
   self:complete_messages()
@@ -364,6 +393,8 @@ function Conversation:receive(result)
     self.pi_context = context
   end
   if type(result.draft) == "string" then receive_draft(self, result.draft) end
+  local more_agents = self:receive_agents(result.subagents)
+  if self.subagent then self:receive_status(result.subagent) end
   self.jobs = type(result.background) == "table" and result.background or EMPTY
   self.suggestion = not self.working and text_or_nil(result.prompt_suggestion) or nil
   if self.suggestion == self.dismissed_suggestion then self.suggestion = nil
@@ -383,7 +414,7 @@ function Conversation:receive(result)
   end
   self.loaded = true
   core.redraw = true
-  return text_or_nil(result.next_after) ~= nil
+  return more_agents or text_or_nil(result.next_after) ~= nil
 end
 
 local function comparable(text)
@@ -453,6 +484,10 @@ end
 
 function Conversation:rebuild()
   self.blocks = transcript.blocks(self.messages, self.session.cwd())
+  self.answered = nil
+  for i = #self.messages, 1, -1 do
+    if self.messages[i].role == "assistant" then self.answered = transcript.time(self.messages[i].timestamp); break end
+  end
   self:changed()
 end
 
@@ -470,8 +505,26 @@ function Conversation:load_older()
   end)
 end
 
+-- The same for a subagent, from its row.
+function Conversation:receive_status(agent)
+  self.agent = agent
+  self.model, self.thinking = type(agent.model) == "table" and agent.model or nil, text_or_nil(agent.thinking)
+  self.running = {}
+  for _, tool in ipairs(type(agent.tools) == "table" and agent.tools or EMPTY) do
+    self.running[tool.id or ""] = {since = number(tool.since), name = tool.name}
+  end
+  self.phase = next(self.running) and "running_tools" or nil
+end
+
+---Seconds since Pi's last answer, when that is so long ago that the provider has probably dropped its prompt cache.
+function Conversation:cold_for()
+  local idle = self.answered and not self.subagent and not self.working and os.time() - self.answered or 0
+  return idle >= CACHE_SECONDS and idle or nil
+end
+
 -- Pi's model, its thinking level and what it does now. The Machine knows them without a question to Pi.
 function Conversation:read_status()
+  if self.subagent then return end
   local err, status = self:call("agent_read", {instance = self.instance})
   if err or self.closed then return end
   self.model = type(status.model) == "table" and status.model or nil
@@ -559,8 +612,13 @@ function Conversation:send(box, queue)
   box:set_text("")
   local sent = self:show_sent(text, box)
   sent.queue = queue and self.working or nil
-  self:request("chat.send", {recipient = {terminal = self.session.terminal(), instance = self.instance}, text = text,
-    queue = queue or nil, literal = true}, function(err) self:sent(sent, err, box) end)
+  local function done(err) self:sent(sent, err, box) end
+  if self.subagent then
+    self:request("pi.subagent", {instance = self.instance, agent = self.subagent, operation = "send", text = text}, done)
+  else
+    self:request("chat.send", {recipient = {terminal = self.session.terminal(), instance = self.instance}, text = text,
+      queue = queue or nil, literal = true}, done)
+  end
   return true
 end
 
@@ -585,7 +643,7 @@ end
 
 -- True when Send does something in `box`. An answer of Pi must be another text first.
 function Conversation:can_send(box)
-  if box:is_blank() or self.uploads > 0 or not self.instance then return false end
+  if box:is_blank() or self.uploads > 0 or not self.instance or self.read_only then return false end
   if box == self.box then return true end
   local block = box.block
   return block ~= nil and not block.author and not box.buffer.read_only
@@ -627,15 +685,20 @@ function Conversation:take_queue()
 end
 
 function Conversation:stop()
-  if not self.working or self.stopping then return false end
+  if not self.working or self.stopping or self.read_only then return false end
   self.stopping = true
-  self:act("agent_interrupt", {request_id = net.random_token()})
+  if self.subagent then
+    self:act("pi.subagent", {agent = self.subagent, operation = "stop"}, nil, function() self.stopping = nil end)
+  else
+    self:act("agent_interrupt", {request_id = net.random_token()})
+  end
   core.redraw = true
   return true
 end
 
 ---Runs the command `name`. Returns false for a command that goes to Pi as a message, such as a prompt.
 function Conversation:run_command(name, args)
+  if self.subagent and not (NATIVE_NAMES[name] and NATIVE_NAMES[name].reads) then return false end
   if NATIVE_NAMES[name] then
     self.box:set_text("")
     if name == "model" then self:pick_model(args)
@@ -1024,7 +1087,7 @@ local function command_rows(self)
     names[command.name] = true
     rows[#rows + 1] = {text = command.name, info = text_or_nil(command.description) or text_or_nil(command.text), command = command}
   end
-  for _, command in ipairs(NATIVE) do add(command) end
+  for _, command in ipairs(NATIVE) do if command.reads or not self.subagent then add(command) end end
   -- Prompts and skills first: Pi runs them here.
   for _, here in ipairs {true, false} do
     for _, command in ipairs(self.commands) do
@@ -1046,7 +1109,7 @@ function Conversation:pick_command()
     end
   end}
   self:open_picker(picker)
-  if not self.instance then return end
+  if not self.instance or self.subagent then return end
   core.add_thread(function()
     if self:load_commands() and self.picker == picker then
       picker.rows, picker.query = command_rows(self), nil
@@ -1237,7 +1300,7 @@ local function footer_h() return ui.role_font("meta"):get_height() + 2 * ui.metr
 Conversation.sizes = {row = row_h, button = button_size, footer = footer_h}
 
 -- Only a whole message can take the place of the old one.
-local function editable(block) return not is_cut(block.message) end
+local function editable(self, block) return not self.subagent and not is_cut(block.message) end
 
 -- The room for the send button at the right of a message. A sent message keeps it, so its text does not wrap anew.
 local function trail_w() return button_size() + ui.metrics().gap end
@@ -1340,9 +1403,9 @@ function Conversation:layout(width)
   end
   for index, block in ipairs(self.blocks) do
     if block.kind == "user" then
-      add_card({kind = "user", block = block, author = block.author, editable = editable(block)}, block.key, block.text)
+      add_card({kind = "user", block = block, author = block.author, editable = editable(self, block)}, block.key, block.text)
     elseif block.kind == "assistant" then
-      add_text({kind = "assistant", block = block, editable = editable(block)}, block.key, block.text, 0, width, 0, m.section_gap)
+      add_text({kind = "assistant", block = block, editable = editable(self, block)}, block.key, block.text, 0, width, 0, m.section_gap)
     elseif block.kind == "line" then
       add({kind = "line", key = block.key, block = block}, ui.role_font("meta"):get_height(), m.section_gap)
     elseif block.kind == "summary" then
@@ -1351,6 +1414,9 @@ function Conversation:layout(width)
         add_text({kind = "detail", copy = block.text}, block.key .. ":text", block.text, line, width - line - m.gap, m.text_gap, 0)
       end)
       y = y + m.section_gap
+    elseif block.kind == "agents" then
+      local rows = self:agent_rows(block.agents)
+      if #rows > 0 then add({kind = "agents", key = block.key, rows = rows}, #rows * line + 2 * m.text_gap, m.section_gap) end
     elseif #block.steps == 1 then
       add_step(block.steps[1], 0, self.working and index == #self.blocks)
       y = y + m.section_gap
@@ -1404,8 +1470,8 @@ function Conversation:place_text(item)
   return item.text
 end
 
--- The height below the messages: Pi's status line, the message box and the footer.
-function Conversation:composer_h() return self.box_h + footer_h() + ui.metrics().gap + row_h() end
+-- The height below the messages: the live subagents, Pi's status line, the message box and the footer.
+function Conversation:composer_h() return self.live_h + self.box_h + footer_h() + ui.metrics().gap + row_h() end
 
 function Conversation:messages_bottom() return self.position.y + self.size.y - self:composer_h() end
 function Conversation:get_scrollable_size() return self.content_h + self:composer_h() end
@@ -1445,7 +1511,7 @@ function Conversation:update()
   local box = self.box
   local rows = math.max(1, math.min(MAX_ROWS, math.floor(self.size.y * 0.4 / box:get_line_height())))
   box:place(x + m.pad_x, box.position.y, width - m.pad_x - math.max(m.pad_x, trail_w()), rows * box:get_line_height())
-  self.box_h = box.text_h + 2 * m.gap
+  self.box_h = self.read_only and 0 or box.text_h + 2 * m.gap
   self.box_x, self.box_y, self.box_w = x, self.position.y + self.size.y - footer_h() - self.box_h, width
   box:place(x + m.pad_x, self.box_y + m.gap, width - m.pad_x - math.max(m.pad_x, trail_w()), rows * box:get_line_height())
   box:update()
@@ -1704,6 +1770,8 @@ function Conversation:escape_action(box)
   elseif self.copies then return function() self:stop_editing() end
   elseif self.suggestion and box:get_text() == "" then
     return function() self.dismissed_suggestion, self.suggestion = self.suggestion, nil end
+  elseif self.owner then return function() self.owner:close_agent() end
+  elseif self.aside then return function() self:close_agent() end
   elseif self.working and not self.stopping then return function() self:stop() end end
 end
 
@@ -1716,5 +1784,6 @@ function Conversation:copy_selection()
 end
 
 require("plugins.pi_conversation.drawing")(Conversation)
+require("plugins.pi_conversation.aside")(Conversation)
 
 return Conversation

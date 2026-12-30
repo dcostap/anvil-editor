@@ -156,8 +156,6 @@ SCENARIOS["databases-dialog-empty"] = dict(SCENARIOS["image-viewer"])
 SCENARIOS["databases-dialog-windows"] = dict(SCENARIOS["image-viewer"])
 SCENARIOS["databases-dialog-light"] = dict(SCENARIOS["image-viewer"], theme="light")
 SCENARIOS["file-types-dialog"] = dict(SCENARIOS["image-viewer"])
-SCENARIOS["tab-group-dialog"] = dict(SCENARIOS["image-viewer"])
-SCENARIOS["tab-group-dialog-light"] = dict(SCENARIOS["image-viewer"], theme="light")
 SCENARIOS["machines-dialog"] = dict(SCENARIOS["image-viewer"])
 SCENARIOS["machines-dialog-others"] = dict(SCENARIOS["image-viewer"])
 SCENARIOS["machines-dialog-invites"] = dict(SCENARIOS["image-viewer"])
@@ -174,9 +172,11 @@ for _page in ("buttons", "choices", "pickers", "status"):
 SCENARIOS["keyboard-map"] = dict(SCENARIOS["image-viewer"])
 SCENARIOS["external-agent-view"] = dict(SCENARIOS["image-viewer"])
 SCENARIOS["project-chat"] = dict(SCENARIOS["external-agent-view"])
-for _name in ("pi-conversation", "pi-conversation-working", "pi-conversation-commands", "pi-conversation-usage", "pi-conversation-edit"):
+for _name in ("pi-conversation", "pi-conversation-working", "pi-conversation-commands", "pi-conversation-usage", "pi-conversation-edit",
+              "pi-conversation-agents", "pi-conversation-agents-aside"):
     SCENARIOS[_name] = dict(SCENARIOS["image-viewer"])
     SCENARIOS[_name + "-light"] = dict(SCENARIOS["image-viewer"], theme="light")
+SCENARIOS["pi-conversation-agents-aside-narrow"] = dict(SCENARIOS["image-viewer"], window_width=800)
 SCENARIOS["project-launcher"] = dict(SCENARIOS["image-viewer"])
 SCENARIOS["terminal-images"] = dict(SCENARIOS["image-viewer"])
 SCENARIOS["glyph-cache-growth"] = {
@@ -214,9 +214,9 @@ SCENARIOS["project-sidebar-drag-dark"] = dict(SCENARIOS["project-sidebar"], them
 # A loaded Project dragged part of the way over the Project above it, in the light and dark themes.
 SCENARIOS["project-sidebar-reorder"] = dict(SCENARIOS["project-sidebar"])
 SCENARIOS["project-sidebar-reorder-dark"] = dict(SCENARIOS["project-sidebar"], theme="default")
-# Tab Groups with a Wakeup, a split and a Snoozed fold, in the light and dark themes.
-SCENARIOS["project-sidebar-groups"] = dict(SCENARIOS["project-sidebar"])
-SCENARIOS["project-sidebar-groups-dark"] = dict(SCENARIOS["project-sidebar"], theme="default")
+# Terminals with tags, in the light and dark themes.
+SCENARIOS["project-sidebar-tags"] = dict(SCENARIOS["project-sidebar"])
+SCENARIOS["project-sidebar-tags-dark"] = dict(SCENARIOS["project-sidebar"], theme="default")
 SCENARIOS["focus-feedback"] = dict(SCENARIOS["project-sidebar"], window_height=500)
 # A short scrolled Sidebar with a Terminal that needs the user below the main list's edge: an Attention Pill there.
 SCENARIOS["project-sidebar-pills"] = dict(SCENARIOS["project-sidebar"], window_height=520)

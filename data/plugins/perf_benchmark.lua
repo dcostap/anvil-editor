@@ -1398,20 +1398,33 @@ local function scenario_is_ready()
   end
   if benchmark.scenario:find("^pi%-conversation") then
     -- Pi's Conversation with fixed messages. "-working" shows tools that run and a draft with the path of an image,
-    -- "-commands" the command list, "-usage" the context details, "-edit" an answer that the user edits, and the other one an open
-    -- run, a context that is nearly full, and a saved prompt that Tab completes. No scene has a Pi.
+    -- "-commands" the command list, "-usage" the context details, "-edit" an answer that the user edits after the cache got
+    -- cold, "-agents" subagents, "-agents-aside" the session of one, and the other one an open run, a context that is nearly
+    -- full, and a saved prompt that Tab completes. No scene has a Pi.
     if benchmark.conversation_open then return true end
     benchmark.conversation_open = true
     config.transitions = false
     local json = require "core.lsp.json"
-    local working = benchmark.scenario:find("working") ~= nil
+    local agents = benchmark.scenario:find("agents") ~= nil
+    local working = agents or benchmark.scenario:find("working") ~= nil
     local Conversation = require "plugins.pi_conversation.view"
     local view = Conversation {terminal = function() end, project = function() return "" end,
       client = function() return nil, "No Pi in this scene" end, cwd = function() return "D:\\Projects\\garden" end,
       shown = function() return false end, open_terminal = function() end,
       on_this_pc = function() return true end, add_box = function() end, remove_box = function() end}
     view.closed = true
-    require("core.panes").place(function() return view end, {placement = "new", focus = true, reason = "benchmark"})
+    -- The Conversation has a View around it, as in the app. It gets its whole size in each update.
+    local host = require("core.view")()
+    function host:update()
+      view.position.x, view.position.y, view.size.x, view.size.y = self.position.x, self.position.y, self.size.x, self.size.y
+      view:update()
+    end
+    function host:draw() view:draw() end
+    function host:get_name() return "Conversation" end
+    require("core.panes").place(function() return host end, {placement = "new", focus = true, reason = "benchmark"})
+    require("core.panes").register_focus_target(host, view.box)
+    core.set_active_view(view.box)
+    local now = os.time() * 1000
     local function call(name, arguments) return "\u{2192} " .. name .. " " .. json.encode(arguments) end
     view:receive({instance = "scene", active_turn = working, next_before = nil,
       context = {tokens = working and 86000 or 373000, window = 400000, percent = working and 21.5 or 93.2, auto = true,
@@ -1436,7 +1449,48 @@ local function scenario_is_ready()
         {id = "a5", role = "assistant", text = call("bash", {command = "cd tests\nfor f in quotes nested empty; do\n  ./run.sh $f\ndone"}) .. "\n"
           .. call("read", {path = "tests/parser.c"}) .. "\n" .. call("grep", {pattern = "open_quote"}), tool_call_ids = {"c5", "c6", "c7"}},
         {id = "r6", role = "toolResult", tool_name = "read", tool_call_id = "c6", text = "int main", duration_ms = 40},
+        benchmark.scenario:find("edit") and {id = "a6", role = "assistant", text = "The test is in place.",
+          timestamp = os.date("!%Y-%m-%dT%H:%M:%S.000Z", os.time() - 7230)} or nil,
       }})
+    if agents then
+      local function agent(id, title, model, value)
+        value.id, value.title, value.model, value.thinking = id, title, {provider = "local", id = model}, "high"
+        value.active, value.managed, value.created_at = value.settled_at == nil, value.parent == nil, now
+        value.context_window = 272000
+        return value
+      end
+      view:add_messages {
+        {id = "a7", role = "assistant", text = "I'll split the rest.\n" .. call("subagent_start", {batch = {title = "Parser hardening"}}), tool_call_ids = {"c8"}},
+        {id = "r8", role = "toolResult", tool_name = "subagent_start", tool_call_id = "c8", text = "Started 3 subagents", duration_ms = 300,
+          subagents = {"sa-1", "sa-2", "sa-3"}},
+        {id = "a8", role = "assistant", text = "Three agents work on it. I'll check their results when they finish."}}
+      local list = {
+        agent("sa-1", "Nested quote grammar", "gpt-6.3-astra", {status = "completed", batch = "b", batch_title = "Parser hardening",
+          started_at = now - 86000, settled_at = now - 29000, cost = 0.577, context_tokens = 54700}),
+        agent("sa-2", "Fuzz the tokenizer with every fixture in tests", "claude-opus-5-6", {status = "running", batch = "b",
+          batch_title = "Parser hardening", activity = "bash — make fuzz SECONDS=60", started_at = now - 86000, cost = 0.848, context_tokens = 77500}),
+        agent("sa-3", "Error messages", "gemini-3", {status = "failed", batch = "b", batch_title = "Parser hardening",
+          activity = "429 too many requests", started_at = now - 80000, settled_at = now - 71000, cost = 0.02, context_tokens = 9000}),
+        agent("sa-4", "Read the libFuzzer docs", "gpt-6.3-astra", {status = "running", parent = "sa-2", activity = "fetch_url — llvm.org",
+          started_at = now - 12000, cost = 0.01, context_tokens = 4000}),
+        agent("sa-5", "Changelog", "claude-haiku-5-5", {status = "queued"})}
+      for i = 6, 24 do list[i] = agent("sa-" .. i, "Earlier work " .. i, "gpt-6.3-astra", {status = "completed", started_at = 1000, settled_at = 90000}) end
+      view:receive_agents {revision = 1, agents = list}
+      if benchmark.scenario:find("aside") then
+        view:open_agent("sa-2")
+        local child = view.aside.view
+        child.closed, child.git_next = true, math.huge
+        list[2].tools = {{id = "k2", name = "bash", since = now - 21000}}
+        child:receive({instance = "scene", active_turn = true, subagent = list[2],
+          context = {tokens = 77500, window = 272000, percent = 28.5, auto = true, turn_since = now - 86000, usage = {cost = 0.848}},
+          messages = {
+            {id = "k-u", role = "user", text = "Fuzz the tokenizer with every fixture in `tests/`. Report each crash with a small input."},
+            {id = "k-a", role = "assistant", text = "I'll build the fuzz target first.\n" .. call("bash", {command = "make fuzz-target"}), tool_call_ids = {"k1"}},
+            {id = "k-r", role = "toolResult", tool_name = "bash", tool_call_id = "k1", text = "ok", duration_ms = 8200},
+            {id = "k-b", role = "assistant", text = "It builds. **24 fixtures** seed the corpus, and one agent reads the options of libFuzzer.\n"
+              .. call("bash", {command = "make fuzz SECONDS=60"}), tool_call_ids = {"k2"}}}})
+      end
+    end
     view.loaded, view.model, view.thinking = true, {provider = "local", id = "claude-opus-5-6"}, "high"
     view.git, view.git_next, view.commands = {branch = "master", files = 3, added = 48, removed = 12}, math.huge, {
       {name = "mean", source = "prompt", text = "Get what I mean?"},
@@ -1503,15 +1557,6 @@ local function scenario_is_ready()
     view.field:on_text("And the installer.")
     view.field:on_text("\n")
     view.field:on_text("Then stop.")
-    return false
-  end
-  if benchmark.scenario:find("^tab%-group%-dialog") then
-    if require("core.ui.dialog").current() then return true end
-    config.transitions = false
-    local group = assert(require("core.tab_groups").create {name = "Daily", color = "green",
-      wake = {minute = 540, days = {2, 3, 4, 5, 6}},
-      prompt = "Check the overnight builds and fix what broke.\nReport only what needs my decision."})
-    require("core.tab_group_dialog").open(group.id)
     return false
   end
   if benchmark.scenario == "file-types-dialog" then

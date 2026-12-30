@@ -68,6 +68,9 @@ test.describe("File Tree on a Machine", function()
   end)
 
   test.after_each(function(context)
+    if context.restore then context.restore() end
+    core.nag_view.queue = {}
+    if core.nag_view.visible then core.nag_view:next() end
     panes.reset_for_tests()
     shown = nil
     core.active_view = context.active
@@ -130,6 +133,130 @@ test.describe("File Tree on a Machine", function()
       local buffer = core.buffer_registry:find(path)
       return buffer and not buffer:is_loading() and table.concat(buffer.lines) == "Ignored\n"
     end), "The ignored file did not load the Machine's text")
+  end)
+
+  -- Opens a Machine file whose name does not tell its type, and returns the actions of the question.
+  local function ask(context, name, bytes)
+    write_file(machine_copy(context, context.project .. PATHSEP .. name), bytes)
+    -- A Terminal link names its file with forward slashes.
+    core.open_file(((context.project .. PATHSEP .. name):gsub("\\", "/")))
+    test.ok(wait_until(function() return core.nag_view.visible end), "Anvil did not ask how to open the file")
+    local actions = {}
+    for _, option in ipairs(core.nag_view.options) do actions[option.action] = true end
+    return actions
+  end
+
+  local function choose(action)
+    for i, option in ipairs(core.nag_view.options) do
+      if option.action == action then
+        core.nag_view:change_hovered(i)
+        return command.perform("core:select_dialog_entry")
+      end
+    end
+    error("The question has no option " .. action)
+  end
+
+  -- Downloads go to a folder of the test. `context.shown` and `context.opened` name what Windows got.
+  local function capture_downloads(context)
+    local download = require "core.machine_download"
+    local folder, show, open = download.folder, system.show_in_folder, common.open_in_system
+    context.downloads = context.root .. PATHSEP .. "downloads"
+    download.folder = function() return context.downloads end
+    system.show_in_folder = function(path) context.shown = path return true end
+    common.open_in_system = function(path) context.opened = path return true end
+    context.restore = function()
+      download.folder, system.show_in_folder, common.open_in_system = folder, show, open
+    end
+  end
+
+  local function read_file(path)
+    local file = assert(raw_open(path, "rb"))
+    local bytes = file:read("*a")
+    file:close()
+    return bytes
+  end
+
+  test.it("asks how to open a Machine's program, and downloads it to show it in File Explorer", function(context)
+    capture_downloads(context)
+    -- Longer than one part and than the limit of a whole file read.
+    local bytes = "MZ\0" .. string.rep("0123456789abcdef", 1100000) .. "end"
+    local actions = ask(context, "tool.exe", bytes)
+    test.equal(panes.count(), 0)
+    test.ok(actions.download and actions.text)
+    test.not_ok(actions.download_open, "The question must not offer to run a program away from its folder")
+    choose("download")
+    test.ok(wait_until(function() return context.shown end), "The download did not finish")
+    test.equal(context.shown, context.downloads .. PATHSEP .. "tool.exe")
+    test.ok(read_file(context.shown) == bytes, "The download changed the file")
+    test.is_nil(context.opened)
+
+    -- A second download keeps the first file.
+    context.shown = nil
+    require("core.machine_download").start(((context.project .. PATHSEP .. "tool.exe"):gsub("\\", "/")))
+    test.ok(wait_until(function() return context.shown end), "The second download did not finish")
+    test.equal(context.shown, context.downloads .. PATHSEP .. "tool (1).exe")
+    test.equal(#system.list_dir(context.downloads), 2, "A partial file stayed")
+  end)
+
+  test.it("opens a downloaded document with its app, or the Machine's file as text", function(context)
+    capture_downloads(context)
+    ask(context, "report.pdf", "%PDF\0body")
+    choose("download_open")
+    test.ok(wait_until(function() return context.opened end), "The download did not open")
+    test.equal(read_file(context.opened), "%PDF\0body")
+    test.is_nil(context.shown)
+
+    core.open_file(context.project .. PATHSEP .. "report.pdf")
+    test.ok(wait_until(function() return core.nag_view.visible end))
+    choose("text")
+    test.equal(panes.count(), 1)
+    local buffer = panes.active().current_view.buffer
+    test.ok(common.path_equals(buffer.abs_filename, context.project .. PATHSEP .. "report.pdf"))
+    test.ok(wait_until(function() return not buffer:is_loading() end))
+    core.buffer_registry:remove(buffer, true)
+  end)
+
+  test.it("opens a Machine's text file with an unknown name without a question", function(context)
+    write_file(machine_copy(context, context.project .. PATHSEP .. "LICENCE.unknown"), "Text\n")
+    core.open_file(context.project .. PATHSEP .. "LICENCE.unknown")
+    test.ok(wait_until(function() return panes.count() == 1 end), "The file did not open")
+    test.not_ok(core.nag_view.visible)
+    local buffer = panes.active().current_view.buffer
+    test.ok(wait_until(function() return not buffer:is_loading() end))
+    test.equal(buffer.lines[1], "Text\n")
+    core.buffer_registry:remove(buffer, true)
+  end)
+
+  test.it("keeps the View that replaced a Pane's View while the Machine answered", function(context)
+    write_file(machine_copy(context, context.project .. PATHSEP .. "slow.unknown"), "Text\n")
+    local tree = open_tree(context)
+    panes.focus(panes.pane_for_view(tree))
+    core.open_file(context.project .. PATHSEP .. "slow.unknown")
+    local other = assert(core.open_text("other", { placement = "current" }))
+    -- A later request gets its reply after the read of the file.
+    test.is_nil(fs.wait(fs.stat, { context.project }))
+    test.equal(panes.active().current_view, other)
+    test.is_nil(core.buffer_registry:find(context.project .. PATHSEP .. "slow.unknown"))
+  end)
+
+  test.it("removes the partial file of a failed download", function(context)
+    capture_downloads(context)
+    local errors, error_log = {}, core.error
+    core.error = function(fmt, ...) errors[#errors + 1] = string.format(fmt, ...) end
+    local ok, err = pcall(function()
+      require("core.machine_download").start(context.project .. PATHSEP .. "gone.exe")
+      test.ok(wait_until(function() return #errors > 0 end), "The failed download showed no error")
+      write_file(machine_copy(context, context.project .. PATHSEP .. "big.bin"), string.rep("\0", 12 * 1024 * 1024))
+      require("core.machine_download").start(context.project .. PATHSEP .. "big.bin")
+      local part = context.downloads .. PATHSEP .. "big.bin.part"
+      test.ok(wait_until(function() return system.get_file_info(part) end), "The download did not start")
+      machine_server.stop(context.server)
+      test.ok(wait_until(function() return #errors > 1 end), "The lost connection showed no error")
+      test.same(system.list_dir(context.downloads), {})
+    end)
+    core.error = error_log
+    test.ok(ok, err)
+    test.is_nil(context.shown)
   end)
 
   test.it("restores its folders before the Machine's listings arrive", function(context)

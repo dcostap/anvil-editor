@@ -360,6 +360,14 @@ New Directory starts a relative name at the Project. Save As of a new Buffer che
 
 `common.path_suggest` lists Machine folders through `common.machine_listing`, which `fs.use_machine` sets. The listings arrive later, so the first suggestions can be empty.
 
+### Downloads
+
+`core.machine_download` copies a Machine's file to this PC's Downloads folder, then shows it in File Explorer or opens it with its default app. The command is `machine:download_file`. The File Tree, File Search, Terminal link menus and the [Binary File dialog](editing.md#binary-files) offer it. **Reveal in Explorer** is only for files of this PC.
+
+It reads parts of 1 MiB with `files.read.range`, so the 16 MiB limit does not apply. An older Machine sends the whole file, up to that limit. The `download_part` worker writes a `.part` file next to the target. A name that exists gets a number.
+
+The download fails if the size or time of the file changes before the end. A failed download removes its partial file and does not continue later. Run `ui/machine_filetree.lua` after changes.
+
 ### Markdown and images
 
 A Markdown attachment on a Machine uploads the file from this PC into the note's attachment folder. The Obsidian attachment setting comes from the Machine. A file URI link to this PC is refused.
@@ -536,6 +544,14 @@ The Machine accepts settled Pi text from the Terminal's authenticated loopback e
 During compaction, Anvil's Pi extension accepts messages into a queue for that conversation. Pi's Terminal queues typed input itself, but its extension API rejects prompts during manual compaction. The extension sends the messages in order after compaction ends, fails or stops. The first message starts a turn if Pi is idle. Messages that reach a running turn steer it. Pi looks idle while it prepares a user message's turn, so later messages wait until that turn starts, at most 10 seconds; they never start a second turn first. The queue lives in the Pi process and does not transfer to a replacement conversation. Slash commands keep their idle checks.
 
 Run `tests/pi-control.test.cjs`, `runtime/machine_terminal.lua`, `runtime/machine_external.lua`, and `ui/external_agent_view.lua` after changes. Use the `project-chat` render scenario for a selected reply target and a draft.
+
+### Pi subagents
+
+An optional Pi extension can run subagents. Anvil's Pi extension (`pi-subagents.cjs`) asks for them on Pi's event bus. `subagents:read` with `{id}` gets `agents` synchronously: a row for each subagent with its title, status, model, times, cost, context and `session_file`. The row of `id` also has its live `text` and running `tools`. `subagents:act` with `{id, action, text, accepted: false, done}` sends `text` to a subagent or stops it. The extension sets `accepted` for a subagent that it runs, and calls `done(error)` once.
+
+A JSON `agent_transcript` takes two more options from a device; the MCP tool does not have them. `subagents` is the `revision` of the last answer, or 0. The reply then has `subagents` with the rows that changed since, `revision`, and `more` when another read has the rest. `subagent` names one: the reply is that subagent's own conversation from its session file, with its row in `subagent`. A reply without `subagent` comes from an older extension and holds Pi's own conversation. Session file paths stay on the Machine. Tool results and notices about subagents have the IDs in `subagents`.
+
+`pi.subagent {project, terminal, instance, agent, operation, text}` sends `text` to a subagent (`send`) or stops it (`stop`). A finished subagent goes on with the message. It fails for a subagent of another subagent.
 
 ## Companion (Android)
 

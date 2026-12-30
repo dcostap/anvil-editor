@@ -2935,14 +2935,14 @@ local link_menu = require "core.context_menu"
 local file_link_menu = require "core.file_link_menu"
 
 command.add(function(view, point)
-  return view and point and point.path and not fs.machine
+  return view and point and point.path
 end, {
   ["terminal:open_link_in_anvil"] = function(view, point) open_location(view, point) end,
 })
 
 -- Build actions from the resolved target, not the label printed by the program.
 local function file_link_items(view, point, right_click)
-  if fs.machine or view.host or not point or not point.path then return end
+  if view.host or not point or not point.path then return end
   return file_link_menu.items(point.path, {
     open = { command = "terminal:open_link_in_anvil", args = { view, point } },
     text = point.heading ~= nil,

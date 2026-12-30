@@ -12,6 +12,8 @@ Settings → Terminal → Open Pi in Conversation View (`config.plugins.terminal
 | `data/plugins/pi_conversation/message_box.lua` | The editable form of a message: the message box, and a message that the user edits in its place |
 | `data/plugins/pi_conversation/selection.lua` | One selection across messages |
 | `data/plugins/pi_conversation/transcript.lua` | Turns transcript entries into blocks, without a View |
+| `data/plugins/pi_conversation/subagents.lua` | What the rows of subagents say, without a View |
+| `data/plugins/pi_conversation/aside.lua` | Draws the subagents, and shows the session of one in the aside |
 | `data/core/markdown/message_text.lua` | One Markdown message, shared with External Agent Views |
 
 The View takes a `session` table, not a Terminal View, so another owner can show a Conversation.
@@ -54,6 +56,18 @@ The Conversation runs `/model`, `/thinking`, `/undo`, `/tree`, `/copy`, `/copy-a
 
 A saved prompt of one line completes while the user types its start, anywhere in the message. Tab accepts it. In an empty box, Tab accepts the next prompt that an optional extension predicts. Without that extension, nothing shows.
 
+## Subagents
+
+An optional Pi extension runs subagents, each a Pi of its own. Without it, nothing about subagents shows. The View learns of them through [`subagents` of `agent_transcript`](machines.md#pi-subagents). They show where Pi started them, and above the message box while they run and for a minute after. At most six rows show there; `conversation:show_subagents` or the count in the status line lists all of them.
+
+A click opens the subagent's session in the aside: beside the messages, or over them in a View narrower than two sides of 440 pixels. The aside is a second Conversation whose `session` has `subagent` and `owner`. It reads the subagent's transcript in place of Pi's, sends messages and stops to the subagent, and keeps an unsent message until it opens again. It has no commands that change Pi, no shared draft and no message editing. Pi reaches only the subagents that it started itself, so the session of a deeper one has no message box. The Workspace does not save the aside.
+
+The Conversation in the Terminal View owns the aside, gives it its place and passes it the pointer. `focus_box()` is the box that has the keys, on either side.
+
+## Cold cache
+
+Providers keep a prompt cache for up to an hour. When Pi is idle and its last answer is 50 minutes old, the status line says that the cache is probably cold. The time comes from the entries, so it needs no extension.
+
 ## Checks
 
-Run `runtime/pi_transcript.lua`, `ui/pi_conversation.lua` and `tests/pi-control.test.cjs`. Use the `pi-conversation`, `pi-conversation-working`, `pi-conversation-commands`, `pi-conversation-usage` and `pi-conversation-edit` render scenarios, each also with `-light`. For path links, also run `runtime/path_links.lua`.
+Run `runtime/pi_transcript.lua`, `runtime/pi_subagents.lua`, `ui/pi_conversation.lua` and `tests/pi-control.test.cjs`. Use the `pi-conversation`, `pi-conversation-working`, `pi-conversation-commands`, `pi-conversation-usage`, `pi-conversation-edit`, `pi-conversation-agents` and `pi-conversation-agents-aside` render scenarios, each also with `-light`, and `pi-conversation-agents-aside-narrow`. For path links, also run `runtime/path_links.lua`.

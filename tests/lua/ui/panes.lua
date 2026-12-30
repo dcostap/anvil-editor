@@ -119,6 +119,15 @@ test.describe("Pane manager", function()
     test.same(names(panes.ordered()), { "moved", "split", "two", "one" })
   end)
 
+  test.it("puts a View that cannot open in its Pane first in the Project", function()
+    local one = panes.create { factory = factory("one") }
+    panes.create { factory = factory("two") }
+    -- A Terminal with a running program keeps its Pane.
+    one.current_view.can_open_view = function() return false end
+    test.ok(panes.place(factory("three"), { pane = one }))
+    test.same(names(panes.ordered()), { "three", "two", "one" })
+  end)
+
   test.it("splits next to the source in deterministic order", function()
     local one = panes.create { factory = factory("one") }
     local two = panes.split(one, "right", { factory = factory("two") })

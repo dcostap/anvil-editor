@@ -93,7 +93,7 @@ function pane_report.set_session_closed(id, marked)
 end
 
 -- The report: one Tab item per Pane in Pane order, each with its Pane Group's one-based index and the time it last
--- took focus, `snoozed` for a Snoozed Pane, its Tab Group's ID, and the branch of a Tab outside the Project's own checkout. `tab_groups` lists the Tab Groups in order.
+-- took focus, `snoozed` for a Snoozed Pane, and the branch of a Tab outside the Project's own checkout.
 -- `active` is the active Pane's position and `visible` the visible Pane Group's index. `held` lists the Terminal Sessions that Panes keep in their history but do not show. `history` holds
 -- the Project's Pane History entries.
 -- A Project on a Machine also sends `terminals`, the Machine's Terminal Sessions of the Project. The shell's scan
@@ -109,7 +109,7 @@ function pane_report.build()
     end
     local item = tab.describe(pane)
     item.group, item.focused = groups[pane.group], recent_panes.focused_at(pane)
-    item.snoozed, item.tab_group, item.branch = pane.group.snoozed, pane.group.tab_group, panes.branch(pane)
+    item.snoozed, item.branch = pane.group.snoozed, panes.branch(pane)
     local tree = item.dir and item.branch and panes.tree(pane)
     -- The branch's row already tells the worktree's folder.
     if tree then
@@ -122,14 +122,6 @@ function pane_report.build()
     for _, view in ipairs(panes.views(pane)) do
       if view.terminal_view and view ~= pane.current_view then held[#held + 1] = view.session_id end
     end
-  end
-  for _, group in ipairs(panes.tab_groups) do
-    report.tab_groups = report.tab_groups or {}
-    -- The Pane that follows an empty Tab Group gives its place. The row shows only that a prompt exists.
-    local before = panes.groups_by_id[group.before]
-    report.tab_groups[#report.tab_groups + 1] = {id = group.id, name = group.name, color = group.color,
-      wake = group.wake, prompt = group.prompt and true or nil,
-      before = before and require("core.pane_layout").leaves(before.root)[1].id or nil}
   end
   if #held > 0 then report.held = held end
   if #closed > 0 then report.closed = closed end

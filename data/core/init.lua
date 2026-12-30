@@ -2194,22 +2194,36 @@ end
 local executable_extensions = { exe = true, com = true, msi = true, scr = true }
 
 ---Ask how to open a binary file. The default app runs a program.
+---This PC's apps cannot reach a Machine's file, so they get a downloaded copy. A program stays closed, because it
+---can need the other files of its folder.
 local function ask_binary_open(abs_filename, opts)
   local extension = (abs_filename:match("%.([^%.\\/]+)$") or ""):lower()
   core.log_quiet("Binary file: asking how to open %s", abs_filename)
+  local options
+  if require("core.fs").on_machine(abs_filename) then
+    options = { { text = "Download and Show in Explorer", action = "download" } }
+    if not require("core.system_link").can_run_program(abs_filename) then
+      table.insert(options, 1, { text = "Download and Open", action = "download_open" })
+    end
+    options[#options + 1] = { text = "Open as Text", action = "text" }
+  else
+    options = {
+      { text = executable_extensions[extension] and "Run" or "Open with Default App", action = "system" },
+      { text = "Open as Text", action = "text" },
+      { text = "Show in File Explorer", action = "show_in_folder" },
+    }
+  end
+  options[1].default_yes = true
+  options[#options + 1] = { text = "Cancel", action = "cancel", default_no = true }
   core.nag_view:show(
     "Binary File",
     string.format("How do you want to open \"%s\"?", common.basename(abs_filename)),
-    {
-      { text = executable_extensions[extension] and "Run" or "Open with Default App", action = "system",
-        default_yes = true },
-      { text = "Open as Text", action = "text" },
-      { text = "Show in File Explorer", action = "show_in_folder" },
-      { text = "Cancel", action = "cancel", default_no = true },
-    },
+    options,
     function(option)
       core.log_quiet("Binary file: chose %s for %s", option.action, abs_filename)
-      if option.action == "system" then
+      if option.action == "download" or option.action == "download_open" then
+        require("core.machine_download").start(abs_filename, option.action == "download_open")
+      elseif option.action == "system" then
         if not common.open_in_system(abs_filename) then core.error("Could not open %s", abs_filename) end
       elseif option.action == "text" then
         core.open_file(abs_filename, common.merge(opts, { as_text = true }))
@@ -2223,8 +2237,33 @@ local function ask_binary_open(abs_filename, opts)
 end
 
 
+-- Reads the start of a Machine's file, then opens it as text or asks how to open it.
+local function open_unknown_machine_file(abs_filename, opts)
+  local panes = require "core.panes"
+  opts = common.merge(opts)
+  local current = (opts.placement or "current") == "current"
+  local active = panes.active()
+  local pane = opts.pane and panes.find(opts.pane) or active
+  local view = pane and pane.current_view
+  local keeps_focus = opts.focus == false or opts.preserve_focus
+  require("core.fs").read_part(abs_filename, 0, 8000, function(err, bytes)
+    -- The user went on during the wait. Do not replace another View or take focus back.
+    if current and (pane and (panes.find(pane.id) ~= pane or pane.current_view ~= view)
+        or not keeps_focus and panes.active() ~= active) then
+      core.log_quiet("Machine file open discarded after navigation: %s", abs_filename)
+      return
+    end
+    if bytes and common.is_binary(bytes) then return ask_binary_open(abs_filename, opts) end
+    -- The load of the Buffer reports an error of the Machine.
+    if err then core.log_quiet("Machine file type is unknown: %s: %s", abs_filename, tostring(err.message or err.code)) end
+    core.open_file(abs_filename, common.merge(opts, { pane = current and pane or opts.pane, as_text = true }))
+  end)
+end
+
+
 ---Opens the given file path in its appropriate View in the Root Panel.
 ---A binary file opens a dialog that asks how to open it, and the result is false.
+---The result is also false for a Machine's file whose name does not tell its type. It opens after the Machine answers.
 ---`opts.as_text` opens a binary file as text without the dialog.
 ---`opts.as_table` opens a delimited file in Tabular Data Preview instead of the Editor.
 ---@param filename string Path to the file to open
@@ -2235,7 +2274,6 @@ function core.open_file(filename, opts)
   local total_stage = operation and file_open_stage_begin("core_open_file")
   local path_stage = file_open_stage_begin("open_file_stat")
   local abs_filename = core.root_project():absolute_path(filename)
-  -- A Machine's file opens as text or as an image, without a local probe.
   local remote = require("core.fs").on_machine(abs_filename)
   local info = require("core.project_files").info(abs_filename)
   -- Before the Machine's file list arrives, a path counts as a file. A wrong path fails its load.
@@ -2264,6 +2302,13 @@ function core.open_file(filename, opts)
     ask_binary_open(abs_filename, opts)
     file_open_stage_end(total_stage)
     file_open_fail("binary")
+    return false
+  end
+  if remote and not (opts and (opts.as_text or opts.as_table)) and not core.buffer_registry:find(abs_filename)
+      and not require("core.file_link_menu").is_text(abs_filename) then
+    open_unknown_machine_file(abs_filename, opts)
+    file_open_stage_end(total_stage)
+    file_open_fail("machine_probe")
     return false
   end
   local result
