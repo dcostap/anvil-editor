@@ -1972,6 +1972,8 @@ function M.restore(snapshot, opts)
   return result
 end
 
+function M.can_reopen() return #closed_panes > 0 end
+
 function M.reopen_last_closed()
   local snapshot = table.remove(closed_panes)
   if not snapshot then return nil, "No closed Pane is available" end

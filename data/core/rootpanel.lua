@@ -915,7 +915,9 @@ function RootPanel:on_mouse_left()
 end
 
 function RootPanel:on_mouse_wheel(...)
-  return call_view(self.overlapping_view or self:view_at(self.mouse.x, self.mouse.y), "on_mouse_wheel", ...)
+  local view = self.overlapping_view or self:view_at(self.mouse.x, self.mouse.y)
+  if not view then return launcher().on_mouse_wheel(self.mouse.x, self.mouse.y, ...) end
+  return call_view(view, "on_mouse_wheel", ...)
 end
 
 function RootPanel:keyboard_target()

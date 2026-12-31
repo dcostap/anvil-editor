@@ -36,15 +36,19 @@ Run `ui/panes.lua`, `ui/recent_panes.lua`, `ui/snoozed_panes.lua`, `ui/pane_requ
 
 ## Project Launcher
 
-The Project Launcher (`core.project_launcher`) shows while no Pane Group shows. A new Project starts empty, with the Launcher. A click on a Project row in the Sidebar also shows it; the Panes stay, and a Pane focus shows its group again. The Root Panel draws it over the wallpaper: the Project's badge and name (only the name for Scratch), and a row of buttons: File Tree, Terminal, Pi and Open in OS File Explorer.
+The Project Launcher (`core.project_launcher`) shows while no Pane Group shows. A new Project starts empty, with the Launcher. A click on a Project row in the Sidebar also shows it; the Panes stay, and a Pane focus shows its group again. The Root Panel draws it over the wallpaper: the Project's badge and name (only the name for Scratch), a row of buttons: File Tree, Terminal, Pi and Open in OS File Explorer, and the Launcher Guide.
 
 Each button runs its command in a new Pane. Open in OS File Explorer opens the Project's folder. The Scratch Project has no folder buttons, and a Project on a Machine has no Open in OS File Explorer button.
 
+The Launcher Guide (`GUIDE`) is a short tutorial for a new user: Terminals, agents, Tabs and Projects. Keep it to the things that a new user needs first. Each row names a thing to do and shows the user's current shortcut for its command. A click runs a bright row. A dim `tip` row only teaches, because its command needs a Pane. A row hides when its command does not exist, when it can neither run nor show a shortcut, and when Simple Mode, Scratch or a Window without the shell has no use for it.
+
+The Guide takes two columns when they fit. The whole Launcher is the child of a `core.ui.layout` Scroll, so it scrolls when its area is too short.
+
 With no View to take keys, the Root Panel sends unused keys to the Launcher. It uses the bindings of Dialog focus, confirmation, Point of Interest Activation, prompt submission and caret moves. The Launcher starts with no keyboard selection.
 
-The first move key selects the first button, and confirmation does nothing until then. Keyboard activation of a Sidebar Project row keeps the active Pane. If the Launcher shows, it selects the first button immediately. A forwarded Sidebar key also selects it if the key gives the Project the keyboard and leaves its Launcher showing.
+The first move key selects the first button, and confirmation does nothing until then. After that, Tab goes through the buttons and the Guide's bright rows, and a caret move selects the nearest one in its direction. Keyboard activation of a Sidebar Project row keeps the active Pane. If the Launcher shows, it selects the first button immediately. A forwarded Sidebar key also selects it if the key gives the Project the keyboard and leaves its Launcher showing.
 
-Mouse entry does not select a button. Run `ui/project_launcher.lua` after changes. Check the `project-launcher` render scenario after visual changes.
+Mouse entry does not select a button. Run `ui/project_launcher.lua` after changes. Check the `project-launcher`, `project-launcher-light`, `project-launcher-narrow` and `project-launcher-end` render scenarios after visual changes.
 
 ## Sidebar rows and menus
 

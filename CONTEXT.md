@@ -826,8 +826,12 @@ A named set of colors for Anvil's interface and language text. The chosen Color 
 _Avoid_: Color scheme
 
 **Project Launcher**:
-What a Project shows in place of its Panes while no Pane Group shows: its badge and name, and buttons for File Tree, Terminal, Pi and Open in OS File Explorer. In Simple Mode, a New File button replaces the Terminal and Pi buttons. Each button opens its View in a new Pane, or the Project's folder in File Explorer. A new Project starts with it. A click on the Project's Sidebar row shows it too.
+What a Project shows in place of its Panes while no Pane Group shows: its badge and name, buttons for File Tree, Terminal, Pi and Open in OS File Explorer, and the Launcher Guide. In Simple Mode, a New File button replaces the Terminal and Pi buttons. Each button opens its View in a new Pane, or the Project's folder in File Explorer. A new Project starts with it. A click on the Project's Sidebar row shows it too.
 _Avoid_: start page, welcome screen, empty state
+
+**Launcher Guide**:
+The short tutorial in the Project Launcher. Each row names a thing to do with Terminals, agents, Tabs or Projects, and shows the user's current shortcut for it. A click runs a row that can run without a Tab.
+_Avoid_: onboarding, cheat sheet, help page
 
 **Wallpaper**:
 An optional image behind the content of an Anvil Window. None shows the window without an image.

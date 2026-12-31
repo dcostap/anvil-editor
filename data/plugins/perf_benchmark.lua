@@ -1379,12 +1379,21 @@ local function scenario_is_ready()
     updater.open()
     return false
   end
-  if benchmark.scenario == "project-launcher" then
-    -- The Project Launcher of an empty Project.
+  if benchmark.scenario:find("^project%-launcher") then
+    -- The Project Launcher of an empty Project, with the Guide's rows for the Project Sidebar. "-end" shows its end in a
+    -- low Window.
     local panes = require "core.panes"
     if panes.count() == 0 then return true end
     config.transitions = false
     for _, pane in ipairs(panes.ordered()) do panes.close(pane, { force = true }) end
+    system.is_hosted_surface = function() return true end
+    for _, name in ipairs { "core:focus_project_sidebar", "core:toggle_project_sidebar" } do
+      command.map[name].predicate = function() return true end
+    end
+    if benchmark.scenario:find("end") then
+      local rect = core.root_panel.content_rect
+      require("core.project_launcher").on_mouse_wheel(rect.x + 1, rect.y + 1, -100)
+    end
     return false
   end
   if benchmark.scenario == "keyboard-map" then
