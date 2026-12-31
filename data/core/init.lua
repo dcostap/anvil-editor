@@ -2191,13 +2191,10 @@ function core.open_image(filename, opts)
 end
 
 
-local executable_extensions = { exe = true, com = true, msi = true, scr = true }
-
 ---Ask how to open a binary file. The default app runs a program.
 ---This PC's apps cannot reach a Machine's file, so they get a downloaded copy. A program stays closed, because it
 ---can need the other files of its folder.
 local function ask_binary_open(abs_filename, opts)
-  local extension = (abs_filename:match("%.([^%.\\/]+)$") or ""):lower()
   core.log_quiet("Binary file: asking how to open %s", abs_filename)
   local options
   if require("core.fs").on_machine(abs_filename) then
@@ -2208,7 +2205,7 @@ local function ask_binary_open(abs_filename, opts)
     options[#options + 1] = { text = "Open as Text", action = "text" }
   else
     options = {
-      { text = executable_extensions[extension] and "Run" or "Open with Default App", action = "system" },
+      { text = require("core.system_link").is_program(abs_filename) and "Run" or "Open with Default App", action = "system" },
       { text = "Open as Text", action = "text" },
       { text = "Show in File Explorer", action = "show_in_folder" },
     }

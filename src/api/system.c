@@ -2225,6 +2225,20 @@ static int f_default_app_name(lua_State *L) {
   return 0;
 }
 
+// Like Explorer, start a file in its own folder. A program can need the files beside it.
+// Returns NULL for a URL, a folder or a relative path. The caller frees the result.
+static LPWSTR file_directory(LPCWSTR path) {
+  DWORD attributes = PathIsRelativeW(path) ? INVALID_FILE_ATTRIBUTES : GetFileAttributesW(path);
+  if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY)) return NULL;
+  LPWSTR directory = SDL_wcsdup(path);
+  if (!directory) return NULL;
+  size_t length = SDL_wcslen(directory);
+  while (length && directory[length - 1] != L'\\' && directory[length - 1] != L'/') length--;
+  // Keep the separator: "C:" without it is not the root folder.
+  directory[length] = L'\0';
+  return directory;
+}
+
 static int f_open_in_system(lua_State *L) {
   const char *resource = luaL_checkstring(L, 1);
   LPWSTR wide = utfconv_utf8towc(resource);
@@ -2240,7 +2254,9 @@ static int f_open_in_system(lua_State *L) {
     if (SUCCEEDED(com)) CoUninitialize();
     opened = SUCCEEDED(hr) || hr == HRESULT_FROM_WIN32(ERROR_CANCELLED);
   } else {
-    opened = (INT_PTR)ShellExecuteW(NULL, L"open", wide, NULL, NULL, SW_SHOWNORMAL) > 32;
+    LPWSTR directory = file_directory(wide);
+    opened = (INT_PTR)ShellExecuteW(NULL, L"open", wide, NULL, directory, SW_SHOWNORMAL) > 32;
+    SDL_free(directory);
   }
   SDL_free(wide);
   lua_pushboolean(L, opened);

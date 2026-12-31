@@ -19,9 +19,19 @@ for extension in ("exe com bat cmd scr pif msi msp mst cpl msc hta js jse vbs vb
   executable_extensions[extension] = true
 end
 
+local function file_extension(path)
+  return (path:gsub("[ .]+$", ""):match("%.([^./\\]+)$") or ""):lower()
+end
+
 function system_link.can_run_program(path)
-  local extension = path:gsub("[ .]+$", ""):match("%.([^./\\]+)$")
-  return extension and executable_extensions[extension:lower()] == true
+  return executable_extensions[file_extension(path)] == true
+end
+
+local program_extensions = { exe = true, com = true, msi = true, scr = true }
+
+---True for a program that Windows runs, not a script that can also open as text.
+function system_link.is_program(path)
+  return PLATFORM == "Windows" and program_extensions[file_extension(path)] == true
 end
 
 local function file_path(uri)

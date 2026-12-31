@@ -1,5 +1,5 @@
 -- The Context Menu of a link to a local file or folder: open it in Anvil or with its default app,
--- or show it in its folder. Terminal and Markdown links use the same menu.
+-- run a program, or show it in its folder. Terminal and Markdown links use the same menu.
 local core = require "core"
 local command = require "core.command"
 local common = require "core.common"
@@ -37,6 +37,12 @@ command.add(local_path, {
   end,
   ["file_link:show_in_folder"] = function(path)
     if not common.show_in_folder(path) then core.warn("Could not show %s in its folder", path) end
+  end,
+})
+
+command.add(function(path) return local_path(path) and system_link.is_program(path) end, {
+  ["file_link:run_program"] = function(path)
+    if not common.open_in_system(path) then core.warn("Could not run %s", path) end
   end,
 })
 
@@ -116,6 +122,7 @@ function file_link_menu.items(path, opts)
       "open_file", open.command, open.args)
   end
   if external and not external_first then default_app() end
+  if system_link.is_program(path) then add("Run", "run", "file_link:run_program") end
   add("Show in OS File Explorer", "reveal", "file_link:show_in_folder")
   return items
 end

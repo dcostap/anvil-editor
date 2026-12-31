@@ -2027,7 +2027,7 @@ test.describe("Terminal View", function()
     test.equal(view:point_of_interest_at(10, 0, true), nil, "decoded controls are not file paths")
   end)
 
-  test.it("offers the associated app or app chooser for a local drawing without launching on click", function(context)
+  test.it("offers the associated app, the app chooser or Run for a local file without launching on click", function(context)
     context.link_cwd = system.getcwd()
     context.link_folder = USERDIR .. PATHSEP .. "terminal-drawing-link"
     test.ok(common.mkdirp(context.link_folder))
@@ -2067,8 +2067,12 @@ test.describe("Terminal View", function()
     menu.close()
     assert(io.open(context.link_folder .. PATHSEP .. "task.exe", "wb")):close()
     view.session.hyperlink_uri = "task.exe"
+    opened = nil
     click()
-    test.same(menu.labels(), { "task.exe", "-", "Show in OS File Explorer" })
+    test.same(menu.labels(), { "task.exe", "-", "Run", "Show in OS File Explorer" })
+    test.is_nil(opened)
+    test.ok(menu.choose("Run"))
+    test.ok(common.path_equals(opened, context.link_folder .. PATHSEP .. "task.exe"))
   end)
 
   test.it("opens a line or an inclusive range from a Terminal hyperlink", function(context)
