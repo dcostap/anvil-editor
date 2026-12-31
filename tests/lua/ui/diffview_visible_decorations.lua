@@ -2,6 +2,7 @@ local core = require "core"
 local config = require "core.config"
 local test = require "core.test"
 local diffview = require "plugins.diffview"
+local linewrapping = require "core.linewrapping"
 local style = require "core.style"
 
 local function wait_for_diff(view)
@@ -10,6 +11,21 @@ local function wait_for_diff(view)
     test.ok(system.get_time() < deadline, "diff computation did not finish")
     coroutine.yield(0.01)
   end
+end
+
+-- A wrap that takes more than one slice finishes in the background, and can then change the layout again.
+local function settle_wrapping(view)
+  local pending
+  repeat
+    view:update()
+    pending = false
+    for _, side in ipairs { view.buffer_view_a, view.buffer_view_b } do
+      if side.__async_wrap_reconstruction then
+        pending = true
+        linewrapping.complete_async_reconstruction(side)
+      end
+    end
+  until not pending
 end
 
 local function open_diff(context, before, after)
@@ -191,7 +207,14 @@ test.describe("Diff View visible decorations", function()
       view.buffer_view_a:set_wrapping_enabled(true)
       view.buffer_view_b:set_wrapping_enabled(true)
       view:update()
-      view:update()
+      settle_wrapping(view)
+      -- The slices decide where the scroll ends, so show the first change from a fixed place.
+      for _, side in ipairs { view.buffer_view_a, view.buffer_view_b } do
+        local _, y = side:get_line_screen_position(20)
+        side.scroll.y = side.scroll.y + y - side.position.y - 100
+        side.scroll.to.y = side.scroll.y
+      end
+      test.ok(#capture(view, "draw_divider_changes") > 0, "the wrapped change must be visible")
     end },
     { "folding", function(view) view:toggle_folding(); view:update() end },
     { "font changes", function(view)
